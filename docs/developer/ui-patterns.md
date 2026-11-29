@@ -378,8 +378,9 @@ row's left ordinal and left-aligned title. In-list preview ordinals use
 the landing target changes. Folder/Home targets preview the destination
 ordinal as well. Cancelling restores the original ordinals without saving.
 
-The empty sidebar chrome slot reserves space for AppKit controls; no DOM
-imitation is rendered, including under Brutal. Pond, Sand and Stage retain the
+The sidebar reserves a row for AppKit controls in windowed mode. Fullscreen
+replaces the row with a 12px top inset. Exiting fullscreen restores the row.
+Pond, Sand and Stage retain the
 window's actual standard controls and titlebar group; Brutal's borderless frame
 uses the existing AppKit factory overlay. Window restoration excludes
 `DECORATIONS` as well as `VISIBLE`, so stale persisted state cannot override the

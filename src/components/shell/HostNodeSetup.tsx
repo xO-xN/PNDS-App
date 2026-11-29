@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { PerformanceRoleButton } from './PerformanceRoleButton'
-import { TrafficLights } from './TrafficLights'
+import { SidebarTrafficLights } from './TrafficLights'
 
 function NodeNameForm({ id, children }: { id: string; children?: ReactNode }) {
   const { t } = useTranslation()
@@ -108,9 +108,7 @@ export function HostNodeSetupSidebar() {
   const { t } = useTranslation()
   return (
     <aside className="host-setup-sidebar">
-      <div data-tauri-drag-region className="desktop-sidebar-chrome">
-        <TrafficLights />
-      </div>
+      <SidebarTrafficLights />
       <div className="performance-sidebar-identity">
         <PerformanceRoleButton />
       </div>

@@ -1,4 +1,5 @@
 import { beforeEach as beforeHostTest } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useUpdaterStore } from '@/store/updater-store'
@@ -971,24 +972,66 @@ describe('AppShell', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('keeps the start-page sidebar permanently visible in fullscreen (§7.4)', () => {
-    // Windowed: sidebar present.
-    const windowed = render(<AppShell />)
-    expect(screen.getByTestId('sidebar')).toBeInTheDocument()
-    windowed.unmount()
-
-    // Fullscreen: the start page KEEPS its sidebar (only loaded sessions
-    // retract it); welcome fills the rest of the window.
-    useWindowStore.setState({
-      fullscreen: true,
-      showCustomTrafficLights: false,
-      generation: 1,
+  it('leaves a compact sidebar top inset on native fullscreen changes', async () => {
+    vi.mocked(commands.getSessionState).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        ...readySnapshot,
+        status: 'idle',
+        projectPath: null,
+        projectName: null,
+        health: null,
+      },
     })
-    render(<AppShell />)
-    expect(screen.getByTestId('sidebar')).toBeInTheDocument()
+    await act(async () => {
+      render(
+        <>
+          <style>
+            {readFileSync('src/components/shell/desktop.css', 'utf8')}
+          </style>
+          <AppShell />
+        </>
+      )
+    })
+    const sidebar = screen.getByTestId('sidebar')
+    const identity = screen.getByTestId('sidebar-identity')
+    const windowedPadding = getComputedStyle(sidebar).paddingBlockStart
+    expect(windowedPadding).not.toBe('12px')
+    expect(identity.previousElementSibling).toHaveClass(
+      'desktop-sidebar-chrome'
+    )
+
+    const event = 'window-state-event'
+    const [, handler] =
+      vi.mocked(listen).mock.calls.find(([name]) => name === event) ?? []
+    if (!handler) throw new Error('Missing native window state listener')
+    const applyFullscreen = (fullscreen: boolean, generation: number) =>
+      act(() =>
+        handler({
+          event,
+          id: 1,
+          payload: {
+            snapshot: {
+              fullscreen,
+              showCustomTrafficLights: !fullscreen,
+              generation,
+            },
+          },
+        })
+      )
+
+    applyFullscreen(true, 1)
+    expect(sidebar.firstElementChild).toBe(identity)
+    expect(getComputedStyle(sidebar).paddingBlockStart).toBe('12px')
     expect(
       screen.getByRole('heading', { name: 'Hi! Welcome to PNDS' })
     ).toBeInTheDocument()
+
+    applyFullscreen(false, 2)
+    expect(getComputedStyle(sidebar).paddingBlockStart).toBe(windowedPadding)
+    expect(identity.previousElementSibling).toHaveClass(
+      'desktop-sidebar-chrome'
+    )
   })
 
   it('subscribes to session events at shell level and survives transitions', () => {

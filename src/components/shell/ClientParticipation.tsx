@@ -29,7 +29,7 @@ import {
   isSessionBusy,
   useSessionStore,
 } from '@/store/session-store'
-import { TrafficLights } from './TrafficLights'
+import { SidebarTrafficLights } from './TrafficLights'
 import { PerformanceRoleButton } from './PerformanceRoleButton'
 import { ClientScoreView } from './ClientScoreView'
 import { DesktopActionGlass } from './DesktopActionGlass'
@@ -666,9 +666,7 @@ export function ParticipationSidebar({
       className="participation-sidebar"
       aria-label={t('participation.ui.sidebarLabel')}
     >
-      <div data-tauri-drag-region className="desktop-sidebar-chrome">
-        <TrafficLights />
-      </div>
+      <SidebarTrafficLights />
       {role && (
         <div className="performance-sidebar-identity">
           <PerformanceRoleButton />

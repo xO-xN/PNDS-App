@@ -68,7 +68,7 @@ import {
   ContextMenuLabel,
   ContextMenuSeparator,
 } from '@/components/ui/context-menu'
-import { TrafficLights } from './TrafficLights'
+import { SidebarTrafficLights } from './TrafficLights'
 import { cn } from '@/lib/utils'
 import { hasOpenOverlay, isEditableTarget } from '@/hooks/use-command-keyboard'
 import { useCreationStore } from '@/store/creation-store'
@@ -895,9 +895,7 @@ export function Sidebar({
           'h-full border border-(--pnds-border) bg-(--pnds-sidebar-bg) shadow-(--pnds-popover-shadow)'
       )}
     >
-      <div data-tauri-drag-region className="desktop-sidebar-chrome">
-        <TrafficLights />
-      </div>
+      <SidebarTrafficLights />
 
       <div
         data-testid="sidebar-identity"
