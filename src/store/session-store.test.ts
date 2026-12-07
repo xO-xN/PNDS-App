@@ -7,7 +7,6 @@ import {
   isSessionBusy,
   isSessionLive,
   isSessionRunning,
-  DEFAULT_SESSION_VOLUME,
   ENTRY_OFF,
   DNS_MAPPING_OFF,
   mainSessionFacts,
@@ -30,7 +29,7 @@ const snapshot = (overrides: Partial<SessionSnapshot>): SessionSnapshot => ({
   health: null,
   error: null,
   outputTail: [],
-  volume: 80,
+  volume: 100,
   startupStage: 0,
   channelPlan: null,
   outputDevice: null,
@@ -55,6 +54,18 @@ describe('session-store', () => {
   it('starts idle', () => {
     expect(useSessionStore.getState().sessionStatus).toBe('idle')
     expect(useSessionStore.getState().health).toBeNull()
+    expect(useSessionStore.getState().volume).toBe(100)
+  })
+
+  it('presents native audio settings errors with their diagnostic detail', () => {
+    const failed = snapshot({
+      status: 'error',
+      error: 'audio.errors.sampleRate: 48000 Hz',
+    })
+    useSessionStore.getState().applySnapshot(failed)
+    expect(useSessionStore.getState().sessionError).toMatch(
+      /Audio MIDI Setup\. 48000 Hz$/
+    )
   })
 
   it.each([
@@ -687,16 +698,14 @@ describe('session-store', () => {
       })
     })
 
-    it('falls back to the 80% default when unmuting with nothing recorded', () => {
+    it('falls back to 100% when unmuting with nothing recorded', () => {
       // Volume already 0 with no recorded prevVolume (e.g. a backend
       // snapshot reported 0): unmute must not stay silent forever.
       useSessionStore.setState({ volume: 0, muted: true, prevVolume: 0 })
 
-      expect(useSessionStore.getState().toggleMute()).toBe(
-        DEFAULT_SESSION_VOLUME
-      )
+      expect(useSessionStore.getState().toggleMute()).toBe(100)
       expect(useSessionStore.getState()).toMatchObject({
-        volume: DEFAULT_SESSION_VOLUME,
+        volume: 100,
         muted: false,
       })
     })
@@ -735,7 +744,7 @@ describe('session-store', () => {
 
       useSessionStore.getState().resetSession()
       expect(useSessionStore.getState()).toMatchObject({
-        volume: DEFAULT_SESSION_VOLUME,
+        volume: 100,
         muted: false,
         prevVolume: 0,
       })
@@ -747,10 +756,9 @@ describe('session-store', () => {
       useSessionStore.getState().applySnapshot(snapshot({ status: 'ready' }))
       expect(useSessionStore.getState().muted).toBe(true)
 
-      useSessionStore
-        .getState()
-        .applySnapshot(snapshot({ status: 'starting', volume: 80 }))
+      useSessionStore.getState().applySnapshot(snapshot({ status: 'starting' }))
       expect(useSessionStore.getState()).toMatchObject({
+        volume: 100,
         muted: false,
         prevVolume: 0,
       })

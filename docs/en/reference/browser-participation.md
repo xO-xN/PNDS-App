@@ -1,23 +1,34 @@
 # Browser Participation and Performance Entry
 
-## Browser participation protocol 1
+## Direct project entry
 
-The Host's public LAN entry is separate from the project's actual performer port. `GET /` shows the current project and performance, or waits when idle. `GET /__pnds/participation` provides `protocolVersion: 1`. Compatible performances add `browserParticipation: 1`. An unadapted project displays a notice.
+The Host shares the full performer URL of the ready performance from the bottom bar. Creation mode shares the same kind of URL for a ready test. Copy and QR use the same URL and lead directly to the project's performer page. The project owns admission, seating and recovery. Use the actual listener port or the effective trusted HTTPS URL.
 
-The App uses the selected LAN IPv4 and excludes recognized VPN interfaces. It selects the sole available address automatically, or prompts when several are available and the current choice is invalid. The public entry reuses its last port, allocating and publishing an alternative on conflict. The Host verifies health forwarding before accepting joins. On fault, `clientEntryError` reports the issue and HTTP/WS forwarding closes. Local audio and the project continue. Restart the entry to recover. Stopping the project revokes forwarding. An online entry can report `performance: null`.
+From beta.6, upgrade the Host and Client together. The shared proxy, browser waiting page and old public links have retired. Older projects with a working direct address remain playable in a browser.
 
-1. On confirmation the entry sends `POST /__pnds/enter/<hostId>/<projectId>/<performanceId>`. A current compatible performance returns 303 to `/__pnds/run/<opaque-grant>/`. Stale confirmation returns 409. Stop or replacement revokes the grant and active tunnels.
-2. Load `./__pnds/context.js` first. Read `protocolVersion`, `hostId`, `projectId`, `performanceId`, `basePath`, `storagePrefix`, `resource(relative)`, `storageKey(key)` and `socketOptions` from `globalThis.PNDS_PARTICIPATION`. Connect with `io(location.origin, {...context.socketOptions})`.
-3. Pages, assets, Worker loads and fetches, Socket.IO polling and WebSockets use the confirmed prefix. Resolve resources with `resource(relative)` and Worker requests relative to the Worker script URL. The Host validates and strips the prefix before forwarding. Confirmed native pages get the same context with a `/` base. Standalone Blank runs without Host context.
-4. Long-lived browser keys use `pnds:<hostId>:<projectId>:` across performances. This namespace separates project data. Storage sharing depends on origin, browser profile and saved-app instance.
+## Native Client direct connection
 
-Once required resources and initialization are ready, call `reportPrepared()`. It saves `preparation`, emits `pnds:prepared` and posts `{type:'pnds:prepared',protocolVersion:1,hostId,projectId,performanceId,resourceScope:'page'}` to a same-origin parent. Blank reports after performer admission and claim persistence.
+Bonjour and manual discovery use the Host address. Its `GET /__pnds/participation` returns protocol version `2`, the Host identity, its role and its current performance. Idle nodes return `performance: null`. The performance describes the project identity, performance identity, project name and invitation URL. It supplies `nativePerformerUrl` or `venueUrl` when the corresponding capability is available. Every run has a distinct performance identity. The Client requires explicit confirmation before opening the score.
 
-On required-resource or initialization failure, call `reportPreparationFailed()`. It saves `preparationFailure` and sends `pnds:preparation-failed` with the same identity fields. Missing scripts, fatal initialization errors and unhandled initialization rejections report automatically before preparation. The Host validates the candidate window, all three identities and current performance before replacing the page. Failure or cancellation keeps the existing page. Retry creates a new candidate. Stop, connection loss and discovery of another performance preserve open documents.
+`scoreServer.directParticipation: 1` declares native Client support. The App injects the performance identity in `PNDS_PARTICIPATION_RUN_ID`. The project's actual performer listener serves JSON `{"performanceId":"<current performance identity>"}` at `GET /__pnds/performance` when ready. When pages, assets, polling or WebSocket requests carry `X-PNDS-Performance-Id`, require a match to this performance and reject stale requests. Ordinary browser requests may omit this header.
+
+The native Client keeps a private WebView origin on its own computer and connects directly to the verified project. A score can load `./__pnds/context.js` and read `hostId`, `projectId`, `performanceId`, `storageKey(key)` and `socketOptions` from `globalThis.PNDS_PARTICIPATION`. Report score readiness using `reportPrepared()` or `reportPreparationFailed()`. The native resource base is `/`. Ordinary browsers run without this context and a project may serve an empty script at the same path.
+
+A temporary state query failure leaves the existing score and healthy connection in place. Confirmed stop, performance replacement or a different Host revokes admission for the old performance. The retained document follows the project's own offline behavior. A new performance requires explicit confirmation. A project missing native verification displays “Project needs adaptation.”
+
+## Client projection
+
+`scoreServer.clientProjection: 1` declares a shared audience view for Host and Client projection. When the operator starts projection, the App loads `/__pnds/venue?surface=venue&pndsPerformanceId=<performance identity>` from the project's actual performer listener. The Host connects over loopback and the Client uses the verified Host address. Validate the performance identity for both the document and its realtime connection.
+
+The audience view reads published state and renders automatically. The App owns window controls and input, and the Host monitor owns conducting, recording management and media capture. Projection needs no performer seat.
+
+After the initial picture for the current performance is ready to display, send `{type:'pnds:venue-ready', performanceId}` through `window.parent.postMessage()`. A valid empty stage can report readiness. The App checks the current page, origin and performance before switching from the introduction to the audience view. After ten seconds without readiness, the introduction stays visible and the main window offers “Retry Projection.”
+
+Send `{type:'pnds:venue-connection', performanceId, connected}` through `window.parent.postMessage()` on connection and disconnection. This tracks the realtime connection. A displayed audience view stays open during temporary loss and waits for recovery. The Client's QR overlay is withdrawn if both the state query and the audience connection fail. Confirmed stop or a new selection returns to standby.
 
 ## Full performer URL and trusted HTTPS
 
-See [HTTPS](./https.md) for certificate, domain and port setup. Ordinary LAN performances use the browser protocol above.
+See [HTTPS](./https.md) for certificate, domain and port setup. Ordinary LAN performances use the actual performer listener.
 
 ### The variable and the capability declaration
 
@@ -27,7 +38,7 @@ Use `PNDS_PERFORMER_URL` as supplied, falling back to `http://<PNDS_HOST_IP>:<pe
 
 ### Project identity and the entry access context
 
-The entry binds `manifest.id` and the current performance. The server determines the page role. When used, `__config.js` carries the server's `role`. A shared external port does not identify the role. Monitor uses the internal project listener. The project owns performer [admission and recovery](../modules/players.md).
+Host verification uses a project identity derived from the actual project directory. The project's health endpoint uses `manifest.id` as its `projectId`. The server determines the page role. When used, `__config.js` carries the server's `role`. Monitor uses the internal project listener. The project owns performer [admission and recovery](../modules/players.md).
 
 ### Claim tokens and origins
 
@@ -35,7 +46,7 @@ Claim tokens live in localStorage scoped to the browser origin. A protocol, doma
 
 ### Faults, retries and isolation
 
-Bind, material validation or gateway creation failures fail startup. The entry reports an error and retains its URL if its probe has not passed 10 seconds after project readiness or the entry fails during a run. Local service and audio continue. Restart the performance to recover. Configuration changes apply at the next start. Ending the performance closes its entry and revokes old invitations.
+Bind, material validation or gateway creation failures fail startup. The entry reports an error and retains its URL if its probe has not passed 10 seconds after project readiness or the entry fails during a run. Local service and audio continue. Restart the performance to recover. Configuration changes apply at the next start. Ending the performance closes its service and retires native admission. When a browser address is reused, the device follows the project’s own admission rules.
 
 ## Connected performer roster
 

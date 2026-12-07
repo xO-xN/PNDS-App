@@ -19,7 +19,9 @@ use zip::write::SimpleFileOptions;
 use zip::ZipArchive;
 use zip::ZipWriter;
 
-use crate::project::manifest::Manifest;
+use crate::commands::creation::CreationState;
+use crate::project::manifest::{load_manifest_lenient, Manifest};
+use crate::project::session::SessionManager;
 
 /// The bundle format version this App writes and accepts .
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
@@ -51,6 +53,27 @@ pub struct BundleOutputInfo {
 pub struct PackResult {
     pub output_path: String,
     pub sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackErrorCode {
+    InvalidProject,
+    InvalidOutput,
+    TargetExists,
+    PackFailed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PackError {
+    pub code: PackErrorCode,
+    pub detail: String,
+}
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
+    }
 }
 
 // ───────────────────────────── packing ─────────────────────────────
@@ -203,14 +226,35 @@ pub fn pack_project_at_with_libraries(
     packed_with: &str,
     libraries: Option<&Path>,
 ) -> Result<PackResult, String> {
-    let (manifest, default_output) = validate_packable_with_libraries(project_root, libraries)?;
+    pack_saved_project(project_root, output, overwrite, packed_with, libraries)
+        .map_err(|error| error.detail)
+}
+
+pub fn pack_saved_project(
+    project_root: &Path,
+    output: Option<&Path>,
+    overwrite: bool,
+    packed_with: &str,
+    libraries: Option<&Path>,
+) -> Result<PackResult, PackError> {
+    let (manifest, default_output) = validate_packable_with_libraries(project_root, libraries)
+        .map_err(|detail| PackError {
+            code: PackErrorCode::InvalidProject,
+            detail,
+        })?;
     let output = output.unwrap_or(&default_output);
-    validate_output_location(project_root, output)?;
+    validate_output_location(project_root, output).map_err(|detail| PackError {
+        code: PackErrorCode::InvalidOutput,
+        detail,
+    })?;
     if output.exists() && !overwrite {
-        return Err(format!(
-            "A bundle already exists at {}.\nConfirm the overwrite to replace it.",
-            output.display()
-        ));
+        return Err(PackError {
+            code: PackErrorCode::TargetExists,
+            detail: format!(
+                "A bundle already exists at {}.\nConfirm the overwrite to replace it.",
+                output.display()
+            ),
+        });
     }
     pack_staged(
         project_root,
@@ -220,19 +264,6 @@ pub fn pack_project_at_with_libraries(
         overwrite,
         libraries,
     )
-}
-
-/// Packs `project_root` to the caller-chosen `output` path (v1.4.0, #59:
-/// the setlist export's entry into the packer — its artifacts land in the
-/// chosen export directory, not beside the project). Same validations and
-/// staging isolation as [`pack_project`]; an existing output is always
-/// replaced, because a re-export owns its directory's artifacts.
-pub fn pack_project_to(
-    project_root: &Path,
-    output: &Path,
-    packed_with: &str,
-) -> Result<PackResult, String> {
-    pack_project_at(project_root, Some(output), true, packed_with)
 }
 
 /// The staging-isolated pack core shared by both pack entries: copy the
@@ -245,31 +276,36 @@ fn pack_staged(
     packed_with: &str,
     overwrite: bool,
     libraries: Option<&Path>,
-) -> Result<PackResult, String> {
+) -> Result<PackResult, PackError> {
+    let failed = |detail| PackError {
+        code: PackErrorCode::PackFailed,
+        detail,
+    };
     // stage in the system temp dir so the source tree is never touched.
-    let staging =
-        tempfile::tempdir().map_err(|e| format!("Failed to create the staging directory: {e}"))?;
+    let staging = tempfile::tempdir()
+        .map_err(|e| failed(format!("Failed to create the staging directory: {e}")))?;
     let root_name = zip_root_name(manifest);
     let staged_root = staging.path().join(&root_name);
-    copy_runtime_tree(project_root, project_root, &staged_root)?;
+    copy_runtime_tree(project_root, project_root, &staged_root).map_err(failed)?;
     // Exclusions and materialized links must still leave a runnable saved
     // project. A declaration into root docs/tests cannot silently disappear.
-    let (staged_manifest, _) = validate_packable_with_libraries(&staged_root, libraries)?;
+    let (staged_manifest, _) =
+        validate_packable_with_libraries(&staged_root, libraries).map_err(failed)?;
     if staged_manifest.id != manifest.id
         || staged_manifest.version != manifest.version
         || staged_manifest.shared_libraries != manifest.shared_libraries
     {
-        return Err("Project identity, version or shared references changed during packaging; retry from saved files".into());
+        return Err(failed("Project identity, version or shared references changed during packaging; retry from saved files".into()));
     }
 
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+            .map_err(|e| failed(format!("Failed to create {}: {e}", parent.display())))?;
     }
     let temp = tempfile::NamedTempFile::new_in(output.parent().expect("validated parent"))
-        .map_err(|e| format!("Failed to create the bundle temporary file: {e}"))?;
-    write_bundle_zip(&staged_root, &root_name, packed_with, temp.path())?;
-    let sha256 = sha256_hex(temp.path())?;
+        .map_err(|e| failed(format!("Failed to create the bundle temporary file: {e}")))?;
+    write_bundle_zip(&staged_root, &root_name, packed_with, temp.path()).map_err(failed)?;
+    let sha256 = sha256_hex(temp.path()).map_err(failed)?;
     if overwrite {
         temp.persist(output)
     } else {
@@ -277,7 +313,14 @@ fn pack_staged(
         // confirmation. Failure also removes this operation's temporary file.
         temp.persist_noclobber(output)
     }
-    .map_err(|e| format!("Failed to finalize {}: {e}", output.display()))?;
+    .map_err(|e| PackError {
+        code: if !overwrite && e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            PackErrorCode::TargetExists
+        } else {
+            PackErrorCode::PackFailed
+        },
+        detail: format!("Failed to finalize {}: {e}", output.display()),
+    })?;
     Ok(PackResult {
         output_path: output.to_string_lossy().into_owned(),
         sha256,
@@ -575,11 +618,66 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+#[derive(Debug, Deserialize, Type)]
+pub struct BundleIdentity {
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledBundleIdentity {
+    pub path: String,
+    pub id: String,
+    pub version: String,
+    pub name: String,
+}
+
+pub(crate) fn installed_bundle_identities(
+    bundles_root: &Path,
+    paths: Vec<String>,
+) -> Vec<InstalledBundleIdentity> {
+    let Ok(root) = bundles_root.canonicalize() else {
+        return Vec::new();
+    };
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let target = managed_install_path(&root, Path::new(&path)).ok()??;
+            let manifest = load_manifest_lenient(&target).ok()?;
+            Some(InstalledBundleIdentity {
+                path,
+                id: manifest.id,
+                version: manifest.version,
+                name: manifest.name,
+            })
+        })
+        .collect()
+}
+
+fn managed_install_path(
+    canonical_root: &Path,
+    project_path: &Path,
+) -> std::io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(project_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+        Ok(metadata) if !metadata.is_dir() => Ok(None),
+        Ok(_) => {
+            let target = project_path.canonicalize()?;
+            Ok((target.parent() == Some(canonical_root)).then_some(target))
+        }
+    }
+}
+
+// Plan an install slot and publish/reclaim it under one lock. The per-session
+// guard inside publication also protects the actual active project directory.
+static BUNDLE_MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // ──────────────────────────── installing ───────────────────────────
 
 /// Validates the bundle at `bundle_path` and installs it into
-/// `<bundles_root>/<id>-<version>/` (always a full reinstall when the
-/// directory already exists). Returns the installed project directory.
+/// the exact manifest identity slot. Returns the installed project directory.
 #[cfg(test)]
 pub fn install_bundle(bundles_root: &Path, bundle_path: &Path) -> Result<PathBuf, String> {
     install_bundle_with_libraries(bundles_root, bundle_path, None)
@@ -588,11 +686,34 @@ pub fn install_bundle(bundles_root: &Path, bundle_path: &Path) -> Result<PathBuf
 pub(crate) fn install_bundle_for_session(
     bundles_root: &Path,
     bundle_path: &Path,
-    session: &crate::project::session::SessionManager,
+    session: &SessionManager,
+    creation: Option<&CreationState>,
+    expected_identity: Option<&BundleIdentity>,
 ) -> Result<PathBuf, String> {
-    install_bundle_with_publication(bundles_root, bundle_path, None, |staged, target| {
-        session.with_inactive_project(target, || publish_install(staged, target))
-    })
+    install_bundle_with_publication(
+        bundles_root,
+        bundle_path,
+        None,
+        expected_identity,
+        |staged, target| {
+            with_available_bundle_slot(target, session, creation, || {
+                publish_install(staged, target)
+            })
+        },
+    )
+}
+
+fn with_available_bundle_slot<T>(
+    target: &Path,
+    session: &SessionManager,
+    creation: Option<&CreationState>,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let publish = || session.with_inactive_project(target, operation);
+    match creation {
+        Some(creation) => creation.with_unopened_bundle(target, publish),
+        None => publish(),
+    }
 }
 
 #[cfg(test)]
@@ -601,41 +722,97 @@ pub fn install_bundle_with_libraries(
     bundle_path: &Path,
     libraries: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    install_bundle_with_publication(bundles_root, bundle_path, libraries, publish_install)
+    install_bundle_with_publication(bundles_root, bundle_path, libraries, None, publish_install)
 }
 
 fn install_bundle_with_publication(
     bundles_root: &Path,
     bundle_path: &Path,
     libraries: Option<&Path>,
+    expected_identity: Option<&BundleIdentity>,
     publish: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    let file = File::open(bundle_path)
-        .map_err(|e| format!("Cannot open the bundle {}: {e}", bundle_path.display()))?;
-    let mut archive =
-        ZipArchive::new(file).map_err(|e| format!("Not a valid .pnds bundle (zip): {e}"))?;
-    let (root, id, version) = archive_identity(&mut archive)?;
-
     fs::create_dir_all(bundles_root)
         .map_err(|e| format!("Failed to create {}: {e}", bundles_root.display()))?;
-    let target = bundles_root.join(format!("{id}-{version}"));
     let staging = tempfile::Builder::new()
         .prefix(".pnds-install-")
         .tempdir_in(bundles_root)
         .map_err(|error| format!("Failed to stage bundle installation: {error}"))?;
     let staged_root = staging.path().join("project");
-    extract_root_entries(&mut archive, &root, &staged_root)?;
-    let manifest = validate_runtime_tree(&staged_root, libraries)?;
-    if manifest.id != id || manifest.version != version {
-        return Err("The extracted manifest identity differs from the archive identity".into());
+    let manifest = extract_validated_bundle(bundle_path, &staged_root, libraries)?;
+    if expected_identity
+        .is_some_and(|expected| manifest.id != expected.id || manifest.version != expected.version)
+    {
+        return Err(
+            "The selected bundle's project ID or version no longer matches the setlist".into(),
+        );
     }
-    publish(&staged_root, &target)?;
+    let target = {
+        let _mutation = BUNDLE_MUTATION
+            .lock()
+            .map_err(|_| "Bundle installation lock is poisoned")?;
+        let target = install_target(bundles_root, &manifest.id, &manifest.version)?;
+        publish(&staged_root, &target)?;
+        target
+    };
     // After a replacement the old directory is now under staging. Failure to
     // remove it never damages the newly installed, fully validated project.
     if let Err(error) = staging.close() {
         log::warn!("Installed bundle but could not remove previous install staging: {error}");
     }
     Ok(target)
+}
+
+/// Extracts and validates the project in a caller-owned private staging directory.
+pub(crate) fn extract_validated_bundle(
+    bundle_path: &Path,
+    target: &Path,
+    libraries: Option<&Path>,
+) -> Result<Manifest, String> {
+    let file = File::open(bundle_path)
+        .map_err(|e| format!("Cannot open the bundle {}: {e}", bundle_path.display()))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| format!("Not a valid .pnds bundle (zip): {e}"))?;
+    let (root, id, version) = archive_identity(&mut archive)?;
+
+    extract_root_entries(&mut archive, &root, target)?;
+    let manifest = validate_runtime_tree(target, libraries)?;
+    if manifest.id != id || manifest.version != version {
+        return Err("The extracted manifest identity differs from the archive identity".into());
+    }
+    Ok(manifest)
+}
+
+/// Keep a legacy slot by exact manifest identity. If another identity
+/// owns the same filename, the alternate slot encodes both identity fields.
+fn install_target(bundles_root: &Path, id: &str, version: &str) -> Result<PathBuf, String> {
+    let digest = Sha256::digest(format!("{id}\0{version}"));
+    let alternate = bundles_root.join(format!(".pnds-bundle-{digest:x}"));
+    let matches_identity = |target: &Path| -> Result<Option<bool>, String> {
+        match fs::symlink_metadata(target) {
+            Ok(metadata) if !metadata.is_dir() => Err(format!(
+                "Bundle install target is not a regular directory: {}",
+                target.display()
+            )),
+            Ok(_) => {
+                let existing = load_manifest_lenient(target)?;
+                Ok(Some(existing.id == id && existing.version == version))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("Cannot inspect bundle install target: {error}")),
+        }
+    };
+    match matches_identity(&alternate)? {
+        Some(true) => return Ok(alternate),
+        Some(false) => return Err("Bundle install identity does not match its slot".into()),
+        None => {}
+    }
+    let legacy = bundles_root.join(format!("{id}-{version}"));
+    if matches_identity(&legacy)? == Some(false) {
+        Ok(alternate)
+    } else {
+        Ok(legacy)
+    }
 }
 
 /// Publish a completely validated directory. Existing installs are exchanged
@@ -817,15 +994,7 @@ fn extract_root_entries(
         let Some(rel) = name.strip_prefix(&prefix) else {
             continue; // pnds-bundle.json and any root dir entry itself
         };
-        if entry.is_dir() {
-            // An explicit `<root>/` (or deeper) directory entry — the empty
-            // rel case is the root itself; parents are also created lazily
-            // by the file branches below.
-            if !rel.is_empty() {
-                let dest = target.join(rel);
-                fs::create_dir_all(&dest)
-                    .map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
-            }
+        if rel.is_empty() && entry.is_dir() {
             continue;
         }
         if entry.is_symlink() {
@@ -845,6 +1014,11 @@ fn extract_root_entries(
             ));
         }
         let dest = target.join(rel_path);
+        if entry.is_dir() {
+            fs::create_dir_all(&dest)
+                .map_err(|error| format!("Failed to create {}: {error}", dest.display()))?;
+            continue;
+        }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
@@ -864,26 +1038,66 @@ fn extract_root_entries(
 
 // ─────────────────────────── reclaiming ──────────────────────────
 
-/// Deletes the extracted bundle directory behind a history entry, but only
-/// when it is a direct child of the App-managed `bundles/` root. Every other
-/// path (user disk projects) is left untouched — `Ok(false)`.
+/// Reclaim an installed version while holding its creation and performance guards.
+pub(crate) fn reclaim_bundle_dir_for_session(
+    bundles_root: &Path,
+    project_path: &Path,
+    session: &SessionManager,
+    creation: &CreationState,
+) -> Result<bool, String> {
+    reclaim_with_publication(bundles_root, project_path, |source, target| {
+        with_available_bundle_slot(source, session, Some(creation), || {
+            retire_install(source, target)
+        })
+    })
+}
+
+#[cfg(test)]
 pub fn reclaim_bundle_dir(bundles_root: &Path, project_path: &Path) -> Result<bool, String> {
-    let Ok(canonical_root) = bundles_root.canonicalize() else {
-        return Ok(false); // no bundles dir installed yet — nothing managed
+    reclaim_with_publication(bundles_root, project_path, retire_install)
+}
+
+fn reclaim_with_publication(
+    bundles_root: &Path,
+    project_path: &Path,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<bool, String> {
+    // Retire the directory as one operation so an interrupted cleanup never
+    // leaves a partially deleted install at the listed path.
+    let retirement = {
+        let _mutation = BUNDLE_MUTATION
+            .lock()
+            .map_err(|_| "Bundle installation lock is poisoned")?;
+        let canonical_root = match bundles_root.canonicalize() {
+            Ok(root) => root,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("Cannot open the bundle installation root: {error}")),
+        };
+        let Some(source) = managed_install_path(&canonical_root, project_path)
+            .map_err(|error| format!("Cannot inspect the installed bundle: {error}"))?
+        else {
+            return Ok(false);
+        };
+        let retirement = tempfile::Builder::new()
+            .prefix(".pnds-reclaim-")
+            .tempdir_in(&canonical_root)
+            .map_err(|error| format!("Cannot stage bundle removal: {error}"))?;
+        publish(&source, &retirement.path().join("project"))?;
+        retirement
     };
-    let Ok(canonical_project) = project_path.canonicalize() else {
-        return Ok(false); // already gone (idempotent removal)
-    };
-    if canonical_project.parent() != Some(&canonical_root) {
-        return Ok(false); // not an App-managed install
+    if let Err(error) = retirement.close() {
+        log::warn!("Retired bundle but could not clean its old files: {error}");
     }
-    fs::remove_dir_all(&canonical_project).map_err(|e| {
-        format!(
-            "Failed to remove the installed bundle {}: {e}",
-            canonical_project.display()
-        )
-    })?;
     Ok(true)
+}
+
+fn retire_install(source: &Path, target: &Path) -> Result<(), String> {
+    fs::rename(source, target).map_err(|error| {
+        format!(
+            "Failed to retire the installed bundle {}: {error}",
+            source.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1603,7 +1817,7 @@ mod tests {
             )
             .unwrap();
         let output = temp.path().join("score.pnds");
-        pack_project_to(&root, &output, APP_VERSION).unwrap();
+        pack_project_at(&root, Some(&output), true, APP_VERSION).unwrap();
         let installed = install_bundle(&temp.path().join("bundles"), &output).unwrap();
         assert_eq!(
             fs::read_to_string(installed.join("README.md")).unwrap(),
@@ -1802,6 +2016,62 @@ mod tests {
     }
 
     #[test]
+    fn colliding_legacy_install_names_keep_exact_bundle_identities() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("source");
+        let bundles = parent.path().join("bundles");
+        fs::create_dir_all(&source).unwrap();
+        fixture_project(&source);
+        let make_bundle = |id: &str, version: &str, file: &str| {
+            let mut manifest = load_manifest_lenient(&source).unwrap();
+            manifest.id = id.into();
+            manifest.version = version.into();
+            fs::write(
+                source.join("manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            fs::write(source.join("server.js"), id).unwrap();
+            let output = parent.path().join(file);
+            pack_project_at(&source, Some(&output), false, APP_VERSION).unwrap();
+            output
+        };
+        let first = make_bundle("score-beta", "1.0.0", "first.pnds");
+        let second = make_bundle("score", "beta-1.0.0", "second.pnds");
+        let first_install = install_bundle(&bundles, &first).unwrap();
+        let second_install = install_bundle(&bundles, &second).unwrap();
+
+        assert_eq!(first_install, bundles.join("score-beta-1.0.0"));
+        assert_ne!(second_install, first_install);
+        let identity = installed_bundle_identities(
+            &bundles,
+            [&source, &first_install, &second_install]
+                .map(|path| path.to_string_lossy().into_owned())
+                .to_vec(),
+        );
+        let pairs: Vec<_> = identity
+            .iter()
+            .map(|item| (item.id.as_str(), item.version.as_str()))
+            .collect();
+        assert_eq!(pairs, [("score-beta", "1.0.0"), ("score", "beta-1.0.0")]);
+        assert_eq!(
+            fs::read_to_string(first_install.join("server.js")).unwrap(),
+            "score-beta"
+        );
+        assert_eq!(
+            fs::read_to_string(second_install.join("server.js")).unwrap(),
+            "score"
+        );
+        assert!(reclaim_bundle_dir(&bundles, &first_install).unwrap());
+        assert!(first.is_file());
+        assert_eq!(
+            install_bundle(&bundles, &second).unwrap(),
+            second_install,
+            "reinstall must still reuse the exact slot when the collision is gone"
+        );
+    }
+
+    #[test]
     fn install_same_id_version_always_reinstalls() {
         let parent = tempfile::tempdir().unwrap();
         let output = pack_fixture(parent.path());
@@ -1886,6 +2156,41 @@ mod tests {
             "sourcePlatform": "macos-aarch64"
         })
         .to_string()
+    }
+
+    #[test]
+    fn expected_setlist_identity_is_checked_before_publication() {
+        let parent = tempfile::tempdir().unwrap();
+        let archive = parent.path().join("selection.pnds");
+        handcraft_zip(
+            &archive,
+            &[
+                (METADATA_ENTRY, &valid_metadata_json(), false),
+                ("p/manifest.json", &valid_project_manifest_json(), false),
+                ("p/s.js", "// selected project", false),
+            ],
+        );
+        let root = parent.path().join("bundles");
+        let session = SessionManager::default();
+        let expected = BundleIdentity {
+            id: "different-piece".into(),
+            version: "1.0.0".into(),
+        };
+        let failure = install_bundle_for_session(&root, &archive, &session, None, Some(&expected))
+            .unwrap_err();
+        assert!(failure.contains("matches the setlist"), "{failure}");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let expected = BundleIdentity {
+            id: "p".into(),
+            version: "1.0.0".into(),
+        };
+        let installed =
+            install_bundle_for_session(&root, &archive, &session, None, Some(&expected)).unwrap();
+        assert_eq!(
+            fs::read_to_string(installed.join("s.js")).unwrap(),
+            "// selected project"
+        );
     }
 
     #[test]
@@ -2091,12 +2396,15 @@ mod tests {
                 monitor_port: 2,
                 supports_performer_url: None,
                 browser_participation: None,
+                direct_participation: None,
+                client_projection: None,
                 needs_https: None,
             },
             audio: crate::project::manifest::AudioConfig {
                 default_mode: crate::types::AudioMode::None,
                 supported_modes: vec![crate::types::AudioMode::None],
                 output_channels: 2,
+                input_channels: None,
                 synthdefs: None,
                 scsynth: None,
                 standalone_target: None,

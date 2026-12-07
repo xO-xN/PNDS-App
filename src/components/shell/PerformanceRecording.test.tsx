@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import {
@@ -128,13 +128,13 @@ async function expandPasses(count = 2) {
     await userEvent.click(button)
 }
 function pendingRecordDeletion(record = savedRecord()) {
-  const [button] = screen.getAllByRole('button', {
+  return screen.getByRole('button', {
     name: 'Click again to delete ' + name(record),
   })
-  if (!button) throw new Error('Missing inline recording deletion control')
-  return button
 }
 let publish: (value: RecordingSnapshot) => void
+
+afterEach(() => vi.restoreAllMocks())
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -208,7 +208,7 @@ it('opens a recording from the list and rerecords the whole selected multi-perfo
   )
 })
 
-it('requires a second click on the same row to delete a recording and refreshes the list', async () => {
+it('keeps the date as an open target and deletes only through the confirmation button', async () => {
   render(<PerformanceRecording />)
   await openPanel()
   const deletion = await screen.findByRole('button', {
@@ -216,10 +216,12 @@ it('requires a second click on the same row to delete a recording and refreshes 
   })
   const row = deletion.closest('li')
   if (!row) throw new Error('Recording deletion must belong to a record row')
+  const open = within(row).getByRole('button', { name: 'Open ' + name() })
   await userEvent.click(deletion)
   expect(commands.deletePerformanceRecord).not.toHaveBeenCalled()
-  expect(pendingRecordDeletion().closest('li')).toBe(row)
-  expect(row).toHaveTextContent('Click again to delete')
+  expect(pendingRecordDeletion()).toBe(deletion)
+  expect(deletion).toHaveTextContent('Click again to delete')
+  expect(open).toHaveTextContent(name())
   expect(
     screen.queryByRole('button', { name: 'Cancel' })
   ).not.toBeInTheDocument()
@@ -228,8 +230,15 @@ it('requires a second click on the same row to delete a recording and refreshes 
   expect(
     screen.getByRole('button', { name: 'Open ' + name() })
   ).toBeInTheDocument()
+  await userEvent.click(deletion)
+  await userEvent.click(open)
+  expect(screen.getByRole('heading', { name: name() })).toBeVisible()
+  expect(commands.deletePerformanceRecord).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Back' }))
   await userEvent.click(
-    screen.getByRole('button', { name: 'Delete recording ' + name() })
+    await screen.findByRole('button', {
+      name: 'Delete recording ' + name(),
+    })
   )
   vi.mocked(commands.listPerformanceRecords).mockResolvedValue({
     status: 'ok',
@@ -261,9 +270,13 @@ it('deletes one pass without deleting the recording and keeps its detail open', 
   await openPanel()
   await openRecord()
   await expandPasses()
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Delete Recording pass: 1' })
-  )
+  const deletion = screen.getByRole('button', {
+    name: 'Delete Recording pass: 1',
+  })
+  const row = deletion.closest('li')
+  if (!row) throw new Error('Pass deletion must belong to a pass row')
+  await userEvent.click(deletion)
+  fireEvent.click(within(row).getByText('Recording pass: 1'))
   expect(commands.deleteRecordingPass).not.toHaveBeenCalled()
   vi.mocked(commands.deleteRecordingPass).mockResolvedValue({
     status: 'ok',
@@ -273,10 +286,11 @@ it('deletes one pass without deleting the recording and keeps its detail open', 
     status: 'ok',
     data: [savedRecord({ passes: [] })],
   })
-  const [confirmation] = screen.getAllByRole('button', {
-    name: /Click again to delete/,
+  const confirmation = within(row).getByRole('button', {
+    name: 'Click again to delete Recording pass: 1',
   })
-  if (!confirmation) throw new Error('Missing inline pass deletion control')
+  expect(confirmation).toBe(deletion)
+  expect(confirmation).toHaveTextContent('Click again to delete')
   await userEvent.click(confirmation)
   expect(commands.deleteRecordingPass).toHaveBeenCalledWith(
     '/score',
@@ -320,6 +334,8 @@ it('keeps an active recording running through list navigation and prevents delet
   await openRecord()
   await expandPasses()
   await userEvent.click(screen.getByRole('button', { name: 'Overdub' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await openPanel()
   expect(
     screen.getByRole('button', { name: 'Delete Recording pass: 1' })
   ).toBeDisabled()
@@ -344,7 +360,7 @@ it('keeps an active recording running through list navigation and prevents delet
   expect(screen.getByTestId('recording-bar-status')).toHaveTextContent('0:05')
 })
 
-it('enters the new recording detail immediately and stays there after automatically saving', async () => {
+it('dismisses a new recording and reopens its detail without closing on native updates or completion', async () => {
   vi.mocked(commands.listPerformanceRecords).mockResolvedValue({
     status: 'ok',
     data: [],
@@ -359,8 +375,11 @@ it('enters the new recording detail immediately and stays there after automatica
       elapsedMs: 5000,
     }),
   })
-  render(<PerformanceRecording />)
+  const onOpenChange = vi.fn()
+  render(<PerformanceRecording onOpenChange={onOpenChange} />)
   await openPanel()
+  expect(onOpenChange).toHaveBeenLastCalledWith(true)
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(1)
   await userEvent.click(screen.getByRole('button', { name: 'New recording' }))
   expect(commands.beginPerformanceRecording).toHaveBeenCalledWith(
     'recording',
@@ -369,24 +388,217 @@ it('enters the new recording detail immediately and stays there after automatica
     true,
     null
   )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
+    'Recording · 0:05'
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Performance recordings' })
+    ).toHaveFocus()
+  )
+  expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()
+  await openPanel()
   expect(
     screen.getByRole('heading', { name: 'Current recording' })
   ).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Stop and save' })).toBeEnabled()
+  act(() =>
+    publish(
+      snapshot({
+        revision: 2,
+        operationId: 'first',
+        recordId: 'new-record',
+        status: 'recording',
+        elapsedMs: 6000,
+      })
+    )
+  )
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  expect(onOpenChange).toHaveBeenLastCalledWith(true)
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(1)
   vi.mocked(commands.listPerformanceRecords).mockResolvedValue({
     status: 'ok',
     data: [savedRecord({ id: 'new-record' })],
   })
-  act(() => publish(snapshot({ revision: 2, recordId: 'new-record' })))
+  act(() => publish(snapshot({ revision: 3, recordId: 'new-record' })))
   expect(
     await screen.findByRole('heading', { name: name() })
   ).toBeInTheDocument()
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(2)
   expect(
     screen.getByRole('button', { name: 'Play from beginning' })
   ).toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'New recording' })
   ).not.toBeInTheDocument()
+})
+
+it('keeps a panel reopened during startup open and shows the active recording there', async () => {
+  const operation =
+    deferred<Awaited<ReturnType<typeof commands.beginPerformanceRecording>>>()
+  vi.mocked(commands.beginPerformanceRecording).mockReturnValueOnce(
+    operation.promise
+  )
+  const onOpenChange = vi.fn()
+  render(<PerformanceRecording onOpenChange={onOpenChange} />)
+  await openPanel()
+  await userEvent.click(screen.getByRole('button', { name: 'New recording' }))
+  expect(commands.beginPerformanceRecording).toHaveBeenCalledOnce()
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Close recordings' })
+  )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await openPanel()
+  expect(screen.getByRole('button', { name: 'New recording' })).toBeDisabled()
+
+  await act(async () =>
+    operation.resolve({
+      status: 'ok',
+      data: snapshot({
+        revision: 1,
+        operationId: 'first',
+        recordId: 'new-record',
+        status: 'recording',
+      }),
+    })
+  )
+
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'Current recording' })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Stop and save' })).toBeEnabled()
+  expect(onOpenChange).toHaveBeenLastCalledWith(true)
+  expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()
+})
+
+it('retains the initial catalog read when restoring an already active recording', async () => {
+  const catalog =
+    deferred<Awaited<ReturnType<typeof commands.listPerformanceRecords>>>()
+  vi.mocked(commands.listPerformanceRecords).mockReturnValueOnce(
+    catalog.promise
+  )
+  vi.mocked(commands.getRecordingState).mockResolvedValueOnce({
+    status: 'ok',
+    data: snapshot({
+      revision: 1,
+      operationId: 'restored-recording',
+      recordId: 'record-one',
+      status: 'recording',
+    }),
+  })
+  render(<PerformanceRecording />)
+  await openPanel()
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(1)
+  await act(async () =>
+    catalog.resolve({ status: 'ok', data: [savedRecord()] })
+  )
+  await openRecord()
+  expect(screen.getByRole('button', { name: 'Stop and save' })).toBeEnabled()
+  expect(commands.listPerformanceRecords).toHaveBeenCalledTimes(1)
+})
+
+it.each([false, true])(
+  'fades the original recording list before showing the active detail (reopen during exit: %s)',
+  async reopenDuringExit => {
+    // jsdom has no CSS animation timeline; expose the live computed animation
+    // name that Radix Presence reads in the real WebKit exit path.
+    const readStyle = window.getComputedStyle
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      (element, pseudo) => {
+        const style = readStyle(element, pseudo)
+        if (element.classList.contains('recording-panel'))
+          Object.defineProperty(style, 'animationName', {
+            get: () =>
+              element.getAttribute('data-state') === 'closed'
+                ? 'recording-panel-fade-out'
+                : 'pnds-glide-pop-in',
+          })
+        return style
+      }
+    )
+    vi.mocked(commands.beginPerformanceRecording).mockResolvedValueOnce({
+      status: 'ok',
+      data: snapshot({
+        revision: 1,
+        operationId: 'recording-operation',
+        recordId: 'new-record',
+        status: 'recording',
+      }),
+    })
+    render(<PerformanceRecording />)
+    await openPanel()
+    const panel = screen.getByRole('dialog')
+    const list = panel.querySelector('.recording-list-scroll')
+    expect(list).not.toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'New recording' }))
+    expect(panel).toHaveAttribute('data-state', 'closed')
+    expect(list).toBeInTheDocument()
+    expect(panel.querySelector('.recording-detail-scroll')).toBeNull()
+    expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
+      'Recording · 0:00'
+    )
+    const end = new Event('animationend', { bubbles: true })
+    Object.defineProperty(end, 'animationName', {
+      value: 'recording-panel-fade-out',
+    })
+    if (!reopenDuringExit) {
+      fireEvent(panel, end)
+      await waitFor(() => expect(panel).not.toBeInTheDocument())
+    }
+    await openPanel()
+    expect(
+      screen.getByRole('heading', { name: 'Current recording' })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop and save' })).toBeEnabled()
+    if (reopenDuringExit) {
+      fireEvent(panel, end)
+      expect(panel).toHaveAttribute('data-state', 'open')
+      expect(panel).toBeInTheDocument()
+    }
+    expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()
+  }
+)
+
+it.each(['project', 'workspace'] as const)(
+  'does not reopen a deferred recording detail after changing the %s owner',
+  async owner => {
+    if (owner === 'workspace') creationWorkspace()
+    vi.mocked(commands.beginPerformanceRecording).mockResolvedValueOnce({
+      status: 'ok',
+      data: snapshot({
+        revision: 1,
+        operationId: 'recording-operation',
+        recordId: 'new-record',
+        status: 'recording',
+      }),
+    })
+    render(<PerformanceRecording />)
+    await openPanel()
+    await userEvent.click(screen.getByRole('button', { name: 'New recording' }))
+    act(() => {
+      if (owner === 'project')
+        useSessionStore.setState({ sessionProjectPath: '/other' })
+      else creationWorkspace('replacement-workspace')
+    })
+    await openPanel()
+    expect(
+      screen.queryByRole('button', { name: 'Back' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Recordings' })).toBeInTheDocument()
+  }
+)
+
+it('disables recordings with no open project', async () => {
+  useSessionStore.setState({ sessionStatus: 'idle', sessionProjectPath: null })
+  render(<PerformanceRecording />)
+  const entry = screen.getByRole('button', { name: 'Performance recordings' })
+  expect(entry).toBeDisabled()
+  await userEvent.click(entry)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
 it('saves and refreshes the selected recording without returning to the list', async () => {
@@ -404,6 +616,7 @@ it('saves and refreshes the selected recording without returning to the list', a
   await openPanel()
   await openRecord()
   await userEvent.click(screen.getByRole('button', { name: 'Overdub' }))
+  await openPanel()
   await userEvent.click(screen.getByRole('button', { name: 'Stop and save' }))
   expect(commands.stopPerformanceRecording).toHaveBeenCalledWith(false)
   expect(screen.getByRole('heading', { name: name() })).toBeInTheDocument()
@@ -459,6 +672,7 @@ it('plays legacy content directly through the current compatible project in one 
   expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
     'Playing'
   )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
 it.each(['overdub', 'rerecord'] as const)(
@@ -499,6 +713,44 @@ it.each(['overdub', 'rerecord'] as const)(
         name: 'Use the current compatible project',
       })
     ).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  }
+)
+
+it.each(['command', 'snapshot', 'rejection'] as const)(
+  'keeps the panel open while starting and after a %s failure so recording can be retried',
+  async failure => {
+    const pending =
+      deferred<Awaited<ReturnType<typeof commands.beginPerformanceRecording>>>()
+    vi.mocked(commands.beginPerformanceRecording).mockReturnValueOnce(
+      pending.promise
+    )
+    const onOpenChange = vi.fn()
+    render(<PerformanceRecording onOpenChange={onOpenChange} />)
+    await openPanel()
+    await userEvent.click(screen.getByRole('button', { name: 'New recording' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New recording' })).toBeDisabled()
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    await act(async () => {
+      const error = 'recording.adapterUnavailable'
+      if (failure === 'rejection') pending.reject(new Error(error))
+      else
+        pending.resolve(
+          failure === 'command'
+            ? { status: 'error', error }
+            : {
+                status: 'ok',
+                data: snapshot({ revision: 1, status: 'error', error }),
+              }
+        )
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      i18n.t('recording.operationFailed')
+    )
+    expect(screen.getByRole('button', { name: 'New recording' })).toBeEnabled()
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    expect(notifications.flow.succeed).not.toHaveBeenCalled()
   }
 )
 
@@ -708,8 +960,9 @@ it('rejects the previous project catalog after clearing the project', async () =
   expect(
     screen.queryByRole('button', { name: 'Open ' + name() })
   ).not.toBeInTheDocument()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Import recording' })
+    screen.getByRole('button', { name: 'Performance recordings' })
   ).toBeDisabled()
 })
 
@@ -743,6 +996,7 @@ it('retains newer command state when the initial restore arrives late', async ()
   expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
     'Recording · 0:07'
   )
+  await openPanel()
   expect(screen.getByRole('button', { name: 'Stop and save' })).toBeEnabled()
 })
 
@@ -1000,6 +1254,29 @@ it('reports discarded pass changes separately from a saved pass', async () => {
     expect.any(String),
     i18n.t('recording.feedback.save.success')
   )
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Overdub' })).toBeEnabled()
+})
+
+it('keeps the selected detail open after stopping playback', async () => {
+  vi.mocked(commands.getRecordingState).mockResolvedValueOnce({
+    status: 'ok',
+    data: snapshot({
+      revision: 1,
+      operationId: 'replay',
+      recordId: 'record-one',
+      status: 'playback',
+    }),
+  })
+  render(<PerformanceRecording />)
+  await openPanel()
+  await openRecord()
+  await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(commands.stopPerformanceRecording).toHaveBeenCalledWith(false)
+  expect(screen.getByRole('heading', { name: name() })).toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Play from beginning' })
+  ).toBeEnabled()
 })
 
 it('does not report a native error snapshot as a successful pass save', async () => {
@@ -1067,6 +1344,7 @@ it('dismisses feedback immediately on project ownership loss and ignores a late 
     })
   )
   expect(notifications.flow.succeed).not.toHaveBeenCalled()
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
   view.unmount()
 })
 
@@ -1101,7 +1379,7 @@ it('hides its entry and closes the panel without cancelling a native recording r
   const id = vi.mocked(notifications.flow.step).mock.calls.at(-1)?.[0]
 
   view.rerender(
-    <PerformanceRecording visible={false} onOpenChange={onOpenChange} />
+    <PerformanceRecording showWhenIdle={false} onOpenChange={onOpenChange} />
   )
   expect(
     screen.queryByRole('button', { name: 'Performance recordings' })
@@ -1126,19 +1404,21 @@ it('hides its entry and closes the panel without cancelling a native recording r
     expect.any(String)
   )
 
-  view.rerender(<PerformanceRecording visible onOpenChange={onOpenChange} />)
   expect(
     screen.getByRole('button', { name: 'Performance recordings' })
   ).toBeVisible()
   expect(screen.getByTestId('recording-bar-status')).toHaveTextContent('0:00')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(onOpenChange).toHaveBeenLastCalledWith(false)
   expect(commands.getRecordingState).toHaveBeenCalledOnce()
   expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()
 })
 
-it('continues receiving native recording snapshots while its entry is hidden', async () => {
-  const view = render(<PerformanceRecording visible={false} />)
+it('temporarily shows native playback when the idle entry is hidden and opens it only on click', async () => {
+  render(<PerformanceRecording showWhenIdle={false} />)
   await waitFor(() => expect(commands.getRecordingState).toHaveBeenCalledOnce())
+  const label = 'Performance recordings'
+  expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
   act(() =>
     publish(
       snapshot({
@@ -1150,11 +1430,16 @@ it('continues receiving native recording snapshots while its entry is hidden', a
       })
     )
   )
-  expect(
-    screen.queryByRole('button', { name: 'Performance recordings' })
-  ).not.toBeInTheDocument()
-  view.rerender(<PerformanceRecording visible />)
-  expect(screen.getByTestId('recording-bar-status')).toHaveTextContent('0:02')
+  expect(screen.getByRole('button', { name: label })).toBeVisible()
+  expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
+    'Playing · 0:02'
+  )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await openPanel()
+  expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+
+  act(() => publish(snapshot({ revision: 5 })))
+  expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(commands.getRecordingState).toHaveBeenCalledOnce()
   expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()

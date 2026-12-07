@@ -92,6 +92,12 @@ const navigationGroups = [
   },
 ] as const
 
+const accessDestinations = [
+  { id: 'https', label: 'settings.https' },
+  { id: 'dns', label: 'settings.dns.title' },
+  { id: 'ports', label: 'settings.ports' },
+] as const
+
 function settingsPage(section: SettingsSection | null): SettingsPage {
   switch (section) {
     case 'github':
@@ -113,19 +119,30 @@ export function SettingsPanel() {
   const { t } = useTranslation()
   const settingsOpen = useSettingsStore(state => state.settingsOpen)
   const focusSection = useSettingsStore(state => state.focusSection)
+  const focusRevision = useSettingsStore(state => state.focusRevision)
   const checkingUpdates = useUpdaterStore(state => state.checking)
   const activeSection = settingsPage(focusSection)
   const [search, setSearch] = useState('')
   const [visited, setVisited] = useState<SettingsPage[]>(() => [activeSection])
   const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const matchesSearch = (label: string, id: SettingsSection) => {
+    const text =
+      `${t(label)} ${t(`settings.presentation.keywords.${id}`)}`.toLocaleLowerCase()
+    return terms.every(term => text.includes(term))
+  }
+  const accessMatches = terms.length
+    ? accessDestinations.filter(({ label, id }) => matchesSearch(label, id))
+    : []
+  const accessDestination =
+    accessMatches.length === 1 ? accessMatches[0]?.id : undefined
   const groups = navigationGroups
     .map(group => ({
       ...group,
-      sections: group.sections.filter(section => {
-        const text =
-          `${t(section.label)} ${t(`settings.presentation.keywords.${section.id}`)}`.toLocaleLowerCase()
-        return terms.every(term => text.includes(term))
-      }),
+      sections: group.sections.filter(
+        ({ label, id }) =>
+          matchesSearch(label, id) ||
+          (id === 'access' && accessMatches.length > 0)
+      ),
     }))
     .filter(group => group.sections.length > 0)
 
@@ -140,7 +157,11 @@ export function SettingsPanel() {
               : [...current, section]
             : ['general']
         )
-        if (!state.settingsOpen || state.focusSection !== previous.focusSection)
+        if (
+          !state.settingsOpen ||
+          state.focusRevision !== previous.focusRevision ||
+          state.focusSection !== previous.focusSection
+        )
           setSearch('')
       }),
     []
@@ -158,7 +179,7 @@ export function SettingsPanel() {
         ?.scrollIntoView({ block: 'start' })
     })
     return () => cancelAnimationFrame(raf)
-  }, [settingsOpen, focusSection])
+  }, [settingsOpen, focusSection, focusRevision])
 
   return (
     <Dialog
@@ -184,6 +205,40 @@ export function SettingsPanel() {
           <nav
             aria-label={t('settings.title')}
             className="desktop-settings-nav"
+            onKeyDown={event => {
+              if (
+                !terms.length ||
+                event.nativeEvent.isComposing ||
+                event.keyCode === 229 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey ||
+                !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)
+              )
+                return
+              const fromSearch = event.target instanceof HTMLInputElement
+              const results = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                  '[data-settings-category]'
+                )
+              )
+              const index = results.findIndex(result => result === event.target)
+              if (!results.length || (!fromSearch && index < 0)) return
+              if (event.key === 'Enter') {
+                if (!fromSearch) return
+                event.preventDefault()
+                results[0]?.focus()
+                results[0]?.click()
+                return
+              }
+              event.preventDefault()
+              const offset = event.key === 'ArrowDown' ? 1 : -1
+              const current = fromSearch && offset < 0 ? 0 : index
+              results[
+                (current + offset + results.length) % results.length
+              ]?.focus()
+            }}
           >
             <SearchField
               className="desktop-settings-nav-search"
@@ -204,8 +259,15 @@ export function SettingsPanel() {
                     type="button"
                     key={id}
                     className="desktop-settings-nav-item pnds-focus-ring"
+                    data-settings-category=""
                     aria-current={activeSection === id ? 'page' : undefined}
-                    onClick={() => useSettingsStore.getState().openSettings(id)}
+                    onClick={() =>
+                      useSettingsStore
+                        .getState()
+                        .openSettings(
+                          id === 'access' ? (accessDestination ?? id) : id
+                        )
+                    }
                   >
                     <Icon aria-hidden="true" />
                     <span>{t(label)}</span>

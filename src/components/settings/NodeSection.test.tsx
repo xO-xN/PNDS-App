@@ -82,6 +82,33 @@ describe('NodeSection (#58)', () => {
     expect(screen.queryByText('secret-token')).not.toBeInTheDocument()
   })
 
+  it.each([
+    [/node name/i, 'nodeName', 'Concert-MacBook'],
+    [/hub address/i, 'hubUrl', 'wss://hub.example.org:3000'],
+    [/token/i, 'hubToken', 'stage-token'],
+  ] as const)('commits %s on Enter', async (label, key, value) => {
+    const user = userEvent.setup()
+    render(
+      <>
+        <GeneralSection />
+        <NodeSection section="node" />
+      </>
+    )
+    const field = screen.getByLabelText(label)
+    await user.type(field, value)
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    expect(field).toHaveFocus()
+    expect(commands.savePreferences).not.toHaveBeenCalled()
+
+    await user.keyboard('{Enter}')
+    expect(field).not.toHaveFocus()
+    await waitFor(() =>
+      expect(commands.savePreferences).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ [key]: value })
+      )
+    )
+  })
+
   it('commits General identity and network edits without clobbering each other', async () => {
     const user = userEvent.setup()
     let preferences: AppPreferences = { theme: 'system', language: null }
@@ -431,6 +458,7 @@ describe('project connection settings scope', () => {
     useCreationStore.setState({ active: false, workspace: null })
     useCreationTestStore.setState({
       manifest: null,
+      mergeCandidate: null,
       audioMode: 'none',
       oscTarget: '127.0.0.1:4444',
       loading: false,
@@ -506,46 +534,70 @@ describe('project connection settings scope', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('edits the creation workspace target and room without touching performance configuration', async () => {
-    useCreationStore.setState({
-      active: true,
-      workspace: {
-        project: {
-          identity: 'draft-workspace',
-          root: '/draft',
-          name: 'Creation draft',
-          source: 'folder',
+  it.each([false, true])(
+    'scopes creation OSC autosave to the workspace (merge candidate: %s)',
+    async candidate => {
+      useCreationStore.setState({
+        active: true,
+        workspace: {
+          project: {
+            identity: 'draft-workspace',
+            root: '/draft',
+            name: 'Creation draft',
+            source: 'folder',
+          },
+          files: [],
         },
-        files: [],
-      },
-    })
-    useCreationTestStore.setState({
-      manifest: { ...manifest, id: 'draft-project' },
-      audioMode: 'external',
-      oscTarget: '127.0.0.1:4444',
-    })
-    render(<NodeSection section="node" />)
-    const details = await openConnections()
-    expect(within(details).getAllByText(/Creation draft/)).toHaveLength(2)
-    expect(
-      within(details).queryByText(/Selected stage/)
-    ).not.toBeInTheDocument()
-    const target = within(details).getByLabelText('OSC Target')
-    expect(target).toHaveValue('127.0.0.1:4444')
-    fireEvent.change(target, { target: { value: '127.0.0.1:6666' } })
-    fireEvent.blur(target)
-    expect(useCreationTestStore.getState().oscTarget).toBe('127.0.0.1:6666')
-    expect(useSessionStore.getState().oscTargetInput).toBe('127.0.0.1:3333')
-    expect(commands.savePreferences).not.toHaveBeenCalled()
-    await userEvent.click(
-      within(details).getByRole('combobox', { name: 'Room' })
-    )
-    await userEvent.click(screen.getByRole('option', { name: '2' }))
-    await waitFor(() =>
-      expect(preferences.hubRooms).toEqual({ another: 2, 'draft-project': 2 })
-    )
-    expect(preferences.oscTargets).toEqual({ another: '127.0.0.1:7777' })
-  })
+      })
+      useCreationTestStore.setState({
+        manifest: { ...manifest, id: 'draft-project' },
+        mergeCandidate: candidate
+          ? {
+              id: 'candidate',
+              identity: 'draft-workspace',
+              revision: 1,
+              projectRoot: '/candidate',
+              canTest: true,
+              fast: false,
+            }
+          : null,
+        audioMode: 'external',
+        oscTarget: '127.0.0.1:4444',
+      })
+      render(<NodeSection section="node" />)
+      const details = await openConnections()
+      expect(within(details).getAllByText(/Creation draft/)).toHaveLength(2)
+      expect(
+        within(details).queryByText(/Selected stage/)
+      ).not.toBeInTheDocument()
+      const target = within(details).getByLabelText('OSC Target')
+      expect(target).toHaveValue('127.0.0.1:4444')
+      const user = userEvent.setup()
+      await user.clear(target)
+      await user.type(target, '127.0.0.1:6666{Enter}')
+      expect(useCreationTestStore.getState().oscTarget).toBe('127.0.0.1:6666')
+      expect(useSessionStore.getState().oscTargetInput).toBe('127.0.0.1:3333')
+      const expectedTargets = {
+        another: '127.0.0.1:7777',
+        ...(candidate ? {} : { 'draft-project': '127.0.0.1:6666' }),
+      }
+      if (candidate) expect(commands.savePreferences).not.toHaveBeenCalled()
+      else
+        await waitFor(() =>
+          expect(preferences.oscTargets).toEqual(expectedTargets)
+        )
+      await userEvent.click(
+        within(details).getByRole('combobox', { name: 'Room' })
+      )
+      await userEvent.click(screen.getByRole('option', { name: '2' }))
+      await waitFor(() =>
+        expect(preferences.hubRooms).toEqual({ another: 2, 'draft-project': 2 })
+      )
+      expect(preferences.oscTargets).toEqual(expectedTargets)
+      expect(commands.startProject).not.toHaveBeenCalled()
+      expect(commands.stopProject).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('NodeSection LAN change — Change-button parity (#58)', () => {

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { SearchField } from '@/components/ui/search-field'
 import {
   Dialog,
   DialogContent,
@@ -40,6 +41,8 @@ export function AssistantFileReferences({
   > | null>(null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [search, setSearch] = useState('')
+  const title = useRef<HTMLHeadingElement>(null)
+  const filter = useRef<HTMLInputElement>(null)
   const existing = new Set(references.map(assistantFileReferenceKey))
   const limit =
     references.length + checked.size >= MAX_ASSISTANT_FILE_REFERENCES
@@ -53,6 +56,10 @@ export function AssistantFileReferences({
       current = false
     }
   }, [open, identity])
+  useEffect(() => {
+    if (open && catalog && document.activeElement === title.current)
+      filter.current?.focus({ preventScroll: true })
+  }, [open, catalog])
   const visible = catalog?.references.filter(reference =>
     assistantFileReferenceName(reference)
       .toLowerCase()
@@ -74,13 +81,20 @@ export function AssistantFileReferences({
         }}
       >
         <DialogContent
+          onOpenAutoFocus={event => {
+            event.preventDefault()
+            const target = filter.current ?? title.current
+            target?.focus({ preventScroll: true })
+          }}
           onCloseAutoFocus={event => {
             event.preventDefault()
             onReturnFocus()
           }}
         >
           <DialogHeader>
-            <DialogTitle>{t('assistant.reference.add')}</DialogTitle>
+            <DialogTitle ref={title} tabIndex={-1}>
+              {t('assistant.reference.add')}
+            </DialogTitle>
             <DialogDescription>
               {t('assistant.reference.description')}
             </DialogDescription>
@@ -94,13 +108,14 @@ export function AssistantFileReferences({
               {catalog.unavailable && (
                 <p role="status">{t('assistant.reference.partial')}</p>
               )}
-              <input
-                type="search"
+              <SearchField
+                ref={filter}
+                variant="inset"
+                size="sm"
                 aria-label={t('assistant.reference.search')}
                 placeholder={t('assistant.reference.search')}
-                className="pnds-focus-ring rounded-md border p-2"
                 value={search}
-                onChange={event => setSearch(event.target.value)}
+                onValueChange={setSearch}
               />
               <div className="max-h-[45vh] space-y-2 overflow-auto">
                 {!visible?.length && <p>{t('assistant.reference.empty')}</p>}

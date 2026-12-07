@@ -115,6 +115,8 @@ fn confirmed_client_identity_restores_only_its_mapping_and_rejects_retired_input
             project_name: "Same project name".into(),
             performer_url: "http://example.local/".into(),
             supports_performer_url: true,
+            native_performer_url: None,
+            venue_url: None,
         }),
     };
     let first = ControllerScope::client(&host("peer:a", "project", "show-a")).unwrap();

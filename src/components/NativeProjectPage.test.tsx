@@ -601,6 +601,50 @@ it('preserves the full test viewport and rounded corners beneath a single App re
   )
 })
 
+it('fills the supplied viewport while preserving the page size from the zoom frame', async () => {
+  const viewportRef = { current: null as HTMLDivElement | null }
+  render(
+    <div ref={viewportRef}>
+      <NativeProjectPage
+        target={target}
+        title="Project monitor"
+        viewportRef={viewportRef}
+      />
+    </div>
+  )
+  if (!viewportRef.current) throw new Error('Missing monitor viewport')
+  mockBoundingClientRect(viewportRef.current, {
+    left: 0,
+    top: 0,
+    width: 1000,
+    height: 650,
+  })
+  const surface = screen.getByTitle('Project monitor')
+  mockBoundingClientRect(surface, {
+    left: 0,
+    top: 0,
+    width: 1000,
+    height: 649.96875,
+  })
+  Object.defineProperties(surface, {
+    clientWidth: { value: 500, configurable: true },
+    clientHeight: { value: 325, configurable: true },
+  })
+  fireEvent.resize(window)
+  await waitFor(() =>
+    expect(commands.syncProjectMediaView).toHaveBeenLastCalledWith(
+      target,
+      expect.any(Number),
+      expect.objectContaining({
+        width: 1000,
+        height: 650,
+        pageWidth: 500,
+        pageHeight: 325,
+      })
+    )
+  )
+})
+
 it('routes only intersecting App notice input regions while the score keeps its full viewport', async () => {
   const copy = vi.fn()
   const { rerender } = render(

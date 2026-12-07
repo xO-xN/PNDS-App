@@ -16,6 +16,136 @@ fn observed_fixture_bind(address: std::net::SocketAddr) -> std::io::Result<TcpLi
     result
 }
 
+#[test]
+fn external_volume_and_score_osc_share_the_applied_target() {
+    use rosc::{OscMessage, OscPacket, OscType};
+    use std::io::ErrorKind;
+
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let _lease = setup_adapted_fixture(root.path());
+    let app = tauri::test::mock_app().handle().clone();
+    crate::events::events_builder().mount_events(&app);
+    let receiver = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let next_receiver = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let target = format!("localhost:{}", receiver.local_addr().unwrap().port());
+    let next_target = next_receiver.local_addr().unwrap().to_string();
+    app.manage(crate::commands::preferences::PreferencesCache::for_test(
+        Default::default(),
+    ));
+    let manager = SessionManager::default();
+    let _cleanup = SessionCleanup(&manager, app.clone());
+    let manifest_path = root.path().join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["audio"] = serde_json::json!({
+        "defaultMode": "external", "supportedModes": ["external", "none"]
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let start = |mode, target: &str| {
+        manager
+            .start(
+                app.clone(),
+                data.path().to_owned(),
+                StartRequest::new(
+                    root.path().to_string_lossy().into_owned(),
+                    mode,
+                    "192.0.2.1".into(),
+                    Some(target.to_owned()),
+                )
+                .private(),
+            )
+            .unwrap();
+        let snapshot = wait_finished(&manager);
+        assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
+        snapshot
+    };
+    let no_packet = |socket: &UdpSocket| {
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.recv(&mut [0; 128]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        socket.set_nonblocking(false).unwrap();
+    };
+    let receive = |socket: &UdpSocket| {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut bytes = [0; 128];
+        let size = socket.recv(&mut bytes).unwrap();
+        let (_, packet) = rosc::decoder::decode_udp(&bytes[..size]).unwrap();
+        let OscPacket::Message(message) = packet else {
+            panic!("Expected one OSC message");
+        };
+        message
+    };
+    let note = OscMessage {
+        addr: "/fixture/note".into(),
+        args: vec![OscType::Float(0.25)],
+    };
+
+    let live = start(AudioMode::External, &target);
+    assert_eq!(live.osc_target.as_deref(), Some(target.as_str()));
+    let initial = live.external_volume.unwrap();
+    assert_eq!(initial.last_sent_percent, None);
+    assert_eq!(receive(&receiver), note);
+    no_packet(&receiver);
+    for (percent, gain, restore) in [
+        (0.0, 0.0, None),
+        (80.0, 0.501_187_2, Some(80.0)),
+        (0.0, 0.0, Some(80.0)),
+        (80.0, 0.501_187_2, Some(80.0)),
+        (100.0, 1.0, Some(100.0)),
+    ] {
+        let changed = manager
+            .set_external_master_volume(&app, &live.runtime_generation, percent)
+            .unwrap()
+            .external_volume
+            .unwrap();
+        assert_eq!(changed.last_sent_percent, Some(percent));
+        assert_eq!(changed.restore_percent, restore);
+        assert!(!changed.send_failed);
+        let OscMessage { addr, args } = receive(&receiver);
+        assert_eq!(addr, "/pnds/v1/master/gain");
+        let [OscType::Float(actual)] = args.as_slice() else {
+            panic!("Expected one OSC float32: {args:?}");
+        };
+        assert!((actual - gain).abs() < 0.000_001);
+    }
+    assert!(manager
+        .set_external_master_volume(&app, &live.runtime_generation, f32::NAN)
+        .is_err());
+    manager.stop(&app).unwrap();
+    no_packet(&receiver);
+    let next = start(AudioMode::External, &next_target);
+    assert_eq!(next.osc_target.as_deref(), Some(next_target.as_str()));
+    assert_eq!(receive(&next_receiver), note);
+    assert!(manager
+        .set_external_master_volume(&app, &live.runtime_generation, 100.0)
+        .is_err());
+    no_packet(&next_receiver);
+    manager
+        .set_external_master_volume(&app, &next.runtime_generation, 0.0)
+        .unwrap();
+    assert_eq!(
+        receive(&next_receiver),
+        OscMessage {
+            addr: "/pnds/v1/master/gain".into(),
+            args: vec![OscType::Float(0.0)],
+        }
+    );
+    no_packet(&receiver);
+    manager.stop(&app).unwrap();
+
+    let none = start(AudioMode::None, &next_target);
+    assert!(none.external_volume.is_none());
+    assert!(manager
+        .set_external_master_volume(&app, &none.runtime_generation, 100.0)
+        .is_err());
+    no_packet(&next_receiver);
+}
+
 #[tokio::test]
 async fn adapted_public_start_avoids_foreign_preferred_ports_and_releases_actual_services() {
     let app = tauri::test::mock_app().handle().clone();
@@ -174,6 +304,89 @@ impl Drop for SessionCleanup<'_> {
     fn drop(&mut self) {
         let _ = self.0.stop(&self.1);
     }
+}
+
+#[test]
+fn installed_versions_only_switch_the_running_document_after_an_explicit_start() {
+    use crate::project::bundle::{install_bundle_for_session, pack_project_at};
+    use std::fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let source = temporary.path().join("source");
+    let data = temporary.path().join("app-data");
+    let bundles = data.join("bundles");
+    fs::create_dir(&source).unwrap();
+    let _ports = setup_adapted_fixture(&source);
+    let app = fixture_app();
+    let manager = SessionManager::default();
+    let _cleanup = SessionCleanup(&manager, app.clone());
+    let manifest_path = source.join("manifest.json");
+    let pack = |version: &str, document: &str| {
+        let mut manifest = crate::project::manifest::load_manifest(&source).unwrap();
+        manifest.version = version.into();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(source.join("browser-page.html"), document).unwrap();
+        let archive = temporary.path().join(format!("score-{version}.pnds"));
+        pack_project_at(&source, Some(&archive), false, env!("CARGO_PKG_VERSION")).unwrap();
+        archive
+    };
+    let start = |path: &Path| {
+        manager
+            .start(
+                app.clone(),
+                data.clone(),
+                StartRequest::new(
+                    path.to_string_lossy().into_owned(),
+                    AudioMode::None,
+                    "192.0.2.1".into(),
+                    None,
+                )
+                .private(),
+            )
+            .unwrap();
+        let ready = wait_finished(&manager);
+        assert_eq!(ready.status, SessionStatus::Ready, "{ready:?}");
+        ready
+    };
+    let first_archive = pack("1.9.0", "first performance");
+    let first = install_bundle_for_session(&bundles, &first_archive, &manager, None, None).unwrap();
+    let initial = start(&first);
+    let performer_port = |snapshot: &SessionSnapshot| {
+        snapshot
+            .health
+            .as_ref()
+            .unwrap()
+            .score_server
+            .as_ref()
+            .unwrap()
+            .performer_port
+            .unwrap()
+    };
+    let read_page = |port| {
+        ureq::get(format!("http://127.0.0.1:{port}/"))
+            .call()
+            .unwrap_or_else(|error| {
+                panic!("Reading performer page: {error}; {:?}", manager.snapshot())
+            })
+            .into_body()
+            .read_to_string()
+            .unwrap()
+    };
+    let second_archive = pack("1.10.0", "next performance");
+    let second =
+        install_bundle_for_session(&bundles, &second_archive, &manager, None, None).unwrap();
+    assert_eq!(manager.snapshot().project_path, initial.project_path);
+    assert_eq!(
+        manager.snapshot().runtime_generation,
+        initial.runtime_generation
+    );
+    assert_eq!(read_page(performer_port(&initial)), "first performance");
+    manager.stop(&app).unwrap();
+
+    let updated = start(&second);
+    assert_ne!(updated.runtime_generation, initial.runtime_generation);
+    assert_eq!(read_page(performer_port(&updated)), "next performance");
+    manager.stop(&app).unwrap();
 }
 
 #[test]
@@ -341,60 +554,84 @@ fn public_start_keeps_a_still_managed_child_and_refuses_new_allocation() {
 }
 
 #[test]
-fn public_start_rejects_invalid_reports_or_foreign_health_and_retry_has_no_leaked_ports() {
-    for behavior in [
-        "wrong-report-run",
-        "wrong-role",
-        "report-error",
-        "wrong-project",
-        "wrong-mode",
-        "wrong-health-run",
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let _ports = setup_adapted_fixture(root.path());
-        std::fs::write(
-            root.path().join("behavior.json"),
-            serde_json::to_string(behavior).unwrap(),
-        )
-        .unwrap();
-        let app = fixture_app();
-        let manager = SessionManager::default();
-        let _cleanup = SessionCleanup(&manager, app.clone());
-        let _ = start_fixture(&manager, &app, root.path(), data.path());
-        let snapshot = wait_finished(&manager);
-        assert_eq!(
-            snapshot.status,
-            SessionStatus::Error,
-            "{behavior}: {snapshot:?}"
-        );
+fn public_start_retries_after_report_from_another_run() {
+    assert_invalid_runtime_report_can_be_retried("wrong-report-run");
+}
+
+#[test]
+fn public_start_retries_after_report_for_the_wrong_role() {
+    assert_invalid_runtime_report_can_be_retried("wrong-role");
+}
+
+#[test]
+fn public_start_retries_after_a_binding_report_error() {
+    assert_invalid_runtime_report_can_be_retried("report-error");
+}
+
+#[test]
+fn public_start_retries_after_health_from_another_project() {
+    assert_invalid_runtime_report_can_be_retried("wrong-project");
+}
+
+#[test]
+fn public_start_retries_after_health_with_the_wrong_audio_mode() {
+    assert_invalid_runtime_report_can_be_retried("wrong-mode");
+}
+
+#[test]
+fn public_start_retries_after_health_from_another_run() {
+    assert_invalid_runtime_report_can_be_retried("wrong-health-run");
+}
+
+fn assert_invalid_runtime_report_can_be_retried(behavior: &'static str) {
+    let root = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let _ports = setup_adapted_fixture(root.path());
+    std::fs::write(
+        root.path().join("behavior.json"),
+        serde_json::to_string(behavior).unwrap(),
+    )
+    .unwrap();
+    let app = fixture_app();
+    let manager = SessionManager::default();
+    let _cleanup = SessionCleanup(&manager, app.clone());
+    let invalid = crate::test_timing::Span::start(behavior, "ports.invalid_start");
+    let _ = start_fixture(&manager, &app, root.path(), data.path());
+    let snapshot = wait_finished(&manager);
+    drop(invalid);
+    assert_eq!(
+        snapshot.status,
+        SessionStatus::Error,
+        "{behavior}: {snapshot:?}"
+    );
+    assert!(
+        snapshot
+            .error
+            .unwrap()
+            .starts_with("participation.errors.runtimePorts"),
+        "{behavior}"
+    );
+    let ports: Vec<u16> =
+        serde_json::from_slice(&std::fs::read(root.path().join("observed-ports.json")).unwrap())
+            .unwrap();
+    assert!(manager.active_child_pids().is_empty(), "{behavior}");
+    for port in ports {
         assert!(
-            snapshot
-                .error
-                .unwrap()
-                .starts_with("participation.errors.runtimePorts"),
-            "{behavior}"
+            observed_fixture_bind(([0, 0, 0, 0], port).into()).is_ok(),
+            "{behavior}: port {port}"
         );
-        let ports: Vec<u16> = serde_json::from_slice(
-            &std::fs::read(root.path().join("observed-ports.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(manager.active_child_pids().is_empty(), "{behavior}");
-        for port in ports {
-            assert!(
-                observed_fixture_bind(([0, 0, 0, 0], port).into()).is_ok(),
-                "{behavior}: port {port}"
-            );
-        }
-        std::fs::write(root.path().join("behavior.json"), "\"normal\"").unwrap();
-        start_fixture(&manager, &app, root.path(), data.path()).unwrap();
-        assert_eq!(
-            wait_finished(&manager).status,
-            SessionStatus::Ready,
-            "{behavior}"
-        );
-        manager.stop(&app).unwrap();
     }
+    std::fs::write(root.path().join("behavior.json"), "\"normal\"").unwrap();
+    let retry = crate::test_timing::Span::start(behavior, "ports.retry_ready");
+    start_fixture(&manager, &app, root.path(), data.path()).unwrap();
+    assert_eq!(
+        wait_finished(&manager).status,
+        SessionStatus::Ready,
+        "{behavior}"
+    );
+    drop(retry);
+    let _timing = crate::test_timing::Span::start(behavior, "ports.retry_cleanup");
+    manager.stop(&app).unwrap();
 }
 
 #[test]
@@ -407,7 +644,7 @@ fn cancelling_public_start_before_report_releases_inherited_listeners_and_ignore
     let manager = Arc::new(SessionManager::default());
     let _cleanup = SessionCleanup(&manager, app.clone());
     let entry = manager.prepare_host_entry(data.path(), "Stage", std::net::Ipv4Addr::LOCALHOST);
-    let public_url = entry.url.unwrap();
+    let control_url = entry.control_url.unwrap();
     let worker_manager = manager.clone();
     let worker_app = app.clone();
     let path = root.path().to_owned();
@@ -424,7 +661,7 @@ fn cancelling_public_start_before_report_releases_inherited_listeners_and_ignore
         PublicEntryStatus::Preparing
     );
     let waiting: serde_json::Value = serde_json::from_str(
-        &ureq::get(format!("{public_url}__pnds/participation"))
+        &ureq::get(format!("{control_url}__pnds/participation"))
             .call()
             .unwrap()
             .into_body()
@@ -448,9 +685,10 @@ fn cancelling_public_start_before_report_releases_inherited_listeners_and_ignore
         PublicEntryStatus::Waiting
     );
     assert_eq!(
-        manager.public_entry_snapshot().url.as_deref(),
-        Some(public_url.as_str())
+        manager.public_entry_snapshot().control_url.as_deref(),
+        Some(control_url.as_str())
     );
+    assert!(manager.public_entry_snapshot().url.is_none());
     assert!(manager.active_child_pids().is_empty());
     for port in ports {
         assert!(observed_fixture_bind(([0, 0, 0, 0], port).into()).is_ok());
@@ -461,11 +699,16 @@ fn cancelling_public_start_before_report_releases_inherited_listeners_and_ignore
 }
 
 #[test]
-fn public_start_publishes_actual_host_entry_for_assets_polling_websocket_and_revokes_old_context() {
+fn direct_performance_uses_the_applied_port_for_assets_polling_and_websocket() {
     let root = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let mut lease = reserve_adapted_fixture(root.path());
     let foreign = lease.take_listeners();
+    let path = root.path().join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["scoreServer"]["directParticipation"] = 1.into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules");
     std::fs::write(
         root.path().join("io-module.json"),
@@ -519,11 +762,18 @@ fn public_start_publishes_actual_host_entry_for_assets_polling_websocket_and_rev
     )
     .unwrap();
     let performance = metadata.performance.unwrap();
+    let direct = performance.native_performer_url.unwrap();
+    assert_eq!(
+        manager.public_entry_snapshot().url.as_deref(),
+        Some(direct.as_str())
+    );
+    assert_eq!(
+        reqwest::Url::parse(&direct).unwrap().port(),
+        snapshot.applied_ports.map(|ports| ports.performer_port)
+    );
     let request = |path: &str| {
         agent
-            .get(format!("{entry}{path}"))
-            .header("X-PNDS-Host-Id", &metadata.host_id)
-            .header("X-PNDS-Project-Id", &performance.project_id)
+            .get(format!("{direct}{path}"))
             .header("X-PNDS-Performance-Id", &performance.performance_id)
             .call()
     };
@@ -534,7 +784,7 @@ fn public_start_publishes_actual_host_entry_for_assets_polling_websocket_and_rev
         );
     }
     let client = modules.join("socket.io-client");
-    let options = serde_json::json!({"url":entry,"module":client,"headers":{"X-PNDS-Host-Id":metadata.host_id,"X-PNDS-Project-Id":performance.project_id,"X-PNDS-Performance-Id":performance.performance_id}});
+    let options = serde_json::json!({"url":direct,"module":client,"headers":{"X-PNDS-Performance-Id":performance.performance_id}});
     let script = r#"const options=JSON.parse(process.argv[1]);const {io}=require(options.module);const timeout=setTimeout(()=>{console.error('transport deadline');process.exit(1)},7000);(async()=>{for(const transport of ['polling','websocket'])await new Promise((resolve,reject)=>{const socket=io(options.url,{transports:[transport],extraHeaders:options.headers,reconnection:false});socket.on('connect',()=>socket.emit('echo',transport));socket.on('echo',value=>{if(value!==transport)reject(new Error('wrong echo'));socket.close();resolve()});socket.on('connect_error',reject)});clearTimeout(timeout);console.log('polling and websocket echo passed')})().catch(error=>{console.error(error);process.exit(1)});"#;
     let output = Command::new(node_binary_path().unwrap())
         .args(["-e", script, &options.to_string()])
@@ -547,12 +797,12 @@ fn public_start_publishes_actual_host_entry_for_assets_polling_websocket_and_rev
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("polling and websocket echo passed"));
     manager.stop(&app).unwrap();
-    assert!(request("score.js").is_err(), "ended run cannot forward");
+    assert!(request("score.js").is_err(), "ended run cannot answer");
     start().unwrap();
     assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
     assert!(
         request("socket.io/?EIO=4&transport=polling").is_err(),
-        "old confirmation cannot enter new performance on reused entry"
+        "old confirmation cannot enter a new performance even when its port is reused"
     );
     for listener in foreign {
         assert!(listener.local_addr().is_ok());
@@ -602,266 +852,6 @@ fn legacy_public_start_keeps_fixed_ports_and_rejects_wrong_project_health() {
     let actual = ready.applied_ports.unwrap();
     assert_eq!([actual.performer_port, actual.monitor_port], preferred);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-}
-
-#[test]
-fn public_entry_rejects_foreign_forwarded_health_at_startup_and_while_running() {
-    for startup in [true, false] {
-        let root = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let _lease = setup_adapted_fixture(root.path());
-        if startup {
-            std::fs::write(
-                root.path().join("behavior.json"),
-                "\"entry-health-mismatch\"",
-            )
-            .unwrap();
-        }
-        let app = fixture_app();
-        let manager = SessionManager::default();
-        let _cleanup = SessionCleanup(&manager, app.clone());
-        let entry =
-            manager.prepare_host_entry(data.path(), "Entry Host", std::net::Ipv4Addr::LOCALHOST);
-        start_fixture(&manager, &app, root.path(), data.path()).unwrap();
-        assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
-        if !startup {
-            assert!(manager.snapshot().client_entry_error.is_none());
-            std::fs::write(root.path().join("mismatch-entry"), "yes").unwrap();
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let failed = loop {
-            let snapshot = manager.snapshot();
-            if snapshot.client_entry_error.is_some() {
-                break snapshot;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "foreign forwarded health was accepted (startup={startup}): {snapshot:?}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(failed.status, SessionStatus::Ready);
-        assert!(!manager.active_child_pids().is_empty());
-        assert_eq!(failed.client_entry_url, entry.url);
-        let detail = if startup {
-            "forwarded health did not match this ready project"
-        } else {
-            "forwarded health no longer matches this performance"
-        };
-        assert!(failed.client_entry_error.unwrap().contains(detail));
-        assert_eq!(
-            manager.public_entry_snapshot().status,
-            PublicEntryStatus::Error
-        );
-    }
-}
-
-#[test]
-fn delayed_public_entry_failure_cannot_fault_a_stopped_or_replacement_performance() {
-    for restart in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let _lease = setup_adapted_fixture(root.path());
-        let app = fixture_app();
-        let manager = SessionManager::default();
-        let _cleanup = SessionCleanup(&manager, app.clone());
-        let url = manager
-            .prepare_host_entry(data.path(), "Entry Host", std::net::Ipv4Addr::LOCALHOST)
-            .url
-            .unwrap();
-        start_fixture(&manager, &app, root.path(), data.path()).unwrap();
-        assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
-        let (generation, entry) = {
-            let inner = manager.lock();
-            (inner.generation, inner.participation_host.clone().unwrap())
-        };
-        std::fs::write(root.path().join("fail-entry"), "yes").unwrap();
-        // Hold an actual failed HTTP observation before applying it. Stop can
-        // cancel in-flight forwarding, so delaying only the network request
-        // would not deterministically exercise a late result's ownership gate.
-        let failure = entry.probe().expect_err("forwarding must really fail");
-        manager.stop(&app).unwrap();
-        if restart {
-            std::fs::remove_file(root.path().join("fail-entry")).unwrap();
-            start_fixture(&manager, &app, root.path(), data.path()).unwrap();
-            assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
-        }
-        let before = manager.snapshot();
-        let pids = manager.active_child_pids();
-        let public = manager.public_entry_snapshot();
-        let metadata = || -> serde_json::Value {
-            serde_json::from_str(
-                &ureq::get(format!("{url}__pnds/participation"))
-                    .call()
-                    .unwrap()
-                    .into_body()
-                    .read_to_string()
-                    .unwrap(),
-            )
-            .unwrap()
-        };
-        let before_metadata = metadata();
-        assert_eq!(
-            public.status,
-            if restart {
-                PublicEntryStatus::Ready
-            } else {
-                PublicEntryStatus::Waiting
-            }
-        );
-        assert!(Arc::ptr_eq(
-            manager.lock().participation_host.as_ref().unwrap(),
-            &entry
-        ));
-        assert!(!SessionManager::apply_public_entry_probe(
-            &app,
-            &manager.inner,
-            generation,
-            SessionStatus::Ready,
-            &entry,
-            Err(failure),
-        ));
-        assert_eq!(manager.snapshot().status, before.status);
-        assert!(manager.snapshot().client_entry_error.is_none());
-        assert_eq!(manager.active_child_pids(), pids);
-        assert_eq!(manager.public_entry_snapshot().status, public.status);
-        assert_eq!(
-            manager.public_entry_snapshot().url.as_deref(),
-            Some(url.as_str())
-        );
-        assert_eq!(metadata(), before_metadata);
-        if restart {
-            assert_ne!(before.runtime_generation, generation.to_string());
-            assert!(!pids.is_empty());
-            assert_eq!(entry.probe().unwrap(), before.health.unwrap());
-        }
-    }
-}
-
-#[test]
-fn intermittent_public_entry_probe_failures_preserve_forwarding_and_reset_on_success() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let _lease = setup_adapted_fixture(root.path());
-    let sequence = [200, 503, 503, 200, 503, 503, 200];
-    std::fs::write(
-        root.path().join("entry-health-sequence.json"),
-        serde_json::to_vec(&sequence).unwrap(),
-    )
-    .unwrap();
-    let app = fixture_app();
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let entry = manager
-        .prepare_host_entry(data.path(), "Entry Host", std::net::Ipv4Addr::LOCALHOST)
-        .url
-        .unwrap();
-    start_fixture(&manager, &app, root.path(), data.path()).unwrap();
-    assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
-    let owned = manager.active_child_pids();
-    let observations = root.path().join("entry-health-observations");
-    let deadline = Instant::now() + Duration::from_secs(22);
-    loop {
-        let public = manager.public_entry_snapshot();
-        assert_eq!(public.status, PublicEntryStatus::Ready, "{public:?}");
-        assert_eq!(public.url.as_deref(), Some(entry.as_str()));
-        let observed = std::fs::read_to_string(&observations).unwrap();
-        if observed.lines().count() == sequence.len() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "observed probes: {observed}");
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert_eq!(manager.active_child_pids(), owned);
-    let public = manager.lock().participation_host.clone().unwrap();
-    assert_eq!(public.probe().unwrap(), manager.snapshot().health.unwrap());
-}
-
-#[test]
-fn host_entry_failure_is_separate_from_local_ready_and_requires_explicit_restart() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let _lease = setup_adapted_fixture(root.path());
-    let app = tauri::test::mock_app().handle().clone();
-    crate::events::events_builder().mount_events(&app);
-    app.manage(crate::commands::preferences::PreferencesCache::for_test(
-        crate::types::AppPreferences {
-            node_name: Some("Entry Host".into()),
-            ..Default::default()
-        },
-    ));
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let lan = list_lan_addresses()
-        .unwrap()
-        .into_iter()
-        .next()
-        .expect("usable LAN interface");
-    let start = || {
-        manager.start(
-            app.clone(),
-            data.path().to_owned(),
-            StartRequest::new(
-                root.path().to_string_lossy().into_owned(),
-                AudioMode::None,
-                lan.clone(),
-                None,
-            ),
-        )
-    };
-    std::fs::write(root.path().join("behavior.json"), "\"entry-unavailable\"").unwrap();
-    start().unwrap();
-    let first = wait_finished(&manager);
-    assert_eq!(
-        first.status,
-        SessionStatus::Ready,
-        "entry failure cannot stop a healthy local performance"
-    );
-    assert!(
-        first.client_entry_error.is_some(),
-        "an unverified entry cannot be advertised as ready"
-    );
-    assert!(!manager.active_child_pids().is_empty());
-    let entry = first.client_entry_url.unwrap();
-    manager.stop(&app).unwrap();
-    std::fs::write(root.path().join("behavior.json"), "\"normal\"").unwrap();
-    start().unwrap();
-    let ready = wait_finished(&manager);
-    assert_eq!(ready.status, SessionStatus::Ready);
-    assert!(ready.client_entry_error.is_none());
-    assert_eq!(ready.client_entry_url.as_deref(), Some(entry.as_str()));
-    let owned = manager.active_child_pids();
-    std::fs::write(root.path().join("fail-entry"), "yes").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let failed = loop {
-        let snapshot = manager.snapshot();
-        if snapshot.client_entry_error.is_some() {
-            break snapshot;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "runtime entry fault never reported"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(failed.status, SessionStatus::Ready);
-    assert_eq!(manager.active_child_pids(), owned);
-    assert_eq!(failed.client_entry_url, ready.client_entry_url);
-    let inspected =
-        manager.prepare_host_entry(data.path(), "Next node", "192.0.2.99".parse().unwrap());
-    assert_eq!(inspected.status, PublicEntryStatus::Error);
-    assert_eq!(inspected.url, ready.client_entry_url);
-    assert_eq!(manager.public_entry_snapshot().url, ready.client_entry_url);
-
-    std::fs::remove_file(root.path().join("fail-entry")).unwrap();
-    std::thread::sleep(Duration::from_millis(1200));
-    assert!(
-        manager.snapshot().client_entry_error.is_some(),
-        "a failed entry cannot hot-recover or migrate"
-    );
-    manager.stop(&app).unwrap();
-    start().unwrap();
-    assert!(wait_finished(&manager).client_entry_error.is_none());
 }
 
 #[test]
@@ -918,7 +908,7 @@ fn adapted_public_start_avoids_a_preferred_number_owned_only_on_ipv6_loopback() 
 }
 
 #[test]
-fn public_entry_stays_bound_through_stop_creation_and_client_activity() {
+fn native_discovery_stays_bound_through_stop_creation_and_client_activity() {
     let root = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let _ports = setup_adapted_fixture(root.path());
@@ -926,7 +916,7 @@ fn public_entry_stays_bound_through_stop_creation_and_client_activity() {
     let manager = SessionManager::default();
     let _cleanup = SessionCleanup(&manager, app.clone());
     let entry = manager.prepare_host_entry(data.path(), "Stage", std::net::Ipv4Addr::LOCALHOST);
-    let url = entry.url.unwrap();
+    let url = entry.control_url.unwrap();
     let metadata = || -> serde_json::Value {
         serde_json::from_str(
             &ureq::get(format!("{url}__pnds/participation"))
@@ -950,7 +940,7 @@ fn public_entry_stays_bound_through_stop_creation_and_client_activity() {
     manager.stop(&app).unwrap();
     assert!(metadata()["performance"].is_null());
     assert_eq!(
-        manager.public_entry_snapshot().url.as_deref(),
+        manager.public_entry_snapshot().control_url.as_deref(),
         Some(url.as_str())
     );
     std::fs::write(root.path().join("README.zh-CN.md"), "# 创作中的工程\n").unwrap();
@@ -970,20 +960,8 @@ fn public_entry_stays_bound_through_stop_creation_and_client_activity() {
         )
         .unwrap();
     assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
-    assert!(
-        metadata()["performance"].is_null(),
-        "Creation tests must not become browser performances"
-    );
-    let native: serde_json::Value = serde_json::from_str(
-        &ureq::get(format!("{url}__pnds/participation"))
-            .header("X-PNDS-Native-Client", "1")
-            .call()
-            .unwrap()
-            .into_body()
-            .read_to_string()
-            .unwrap(),
-    )
-    .unwrap();
+    let native = metadata();
+    assert!(manager.public_entry_snapshot().url.is_none());
     assert_eq!(native["hostId"], identity);
     assert_eq!(native["role"], "creation");
     let project = native["performance"]["projectId"].as_str().unwrap();
@@ -1058,7 +1036,7 @@ fn public_entry_stays_bound_through_stop_creation_and_client_activity() {
     );
     assert_eq!(metadata()["hostId"], identity);
     assert_eq!(
-        manager.public_entry_snapshot().url.as_deref(),
+        manager.public_entry_snapshot().control_url.as_deref(),
         Some(url.as_str())
     );
 }
@@ -1084,12 +1062,13 @@ fn public_bind_failure_does_not_reject_a_healthy_local_project_start() {
     assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
     assert!(!manager.active_child_pids().is_empty());
     let entry = manager.public_entry_snapshot();
-    assert_eq!(entry.status, PublicEntryStatus::Error);
+    assert_eq!(entry.status, PublicEntryStatus::Ready);
     assert!(
-        entry.url.is_none(),
-        "No address can be published before actual binding"
+        entry.url.is_some(),
+        "Browser invitation is independent of discovery"
     );
-    assert!(entry.error.unwrap().contains("hostEntryBind"));
+    assert!(entry.control_url.is_none());
+    assert!(entry.control_error.unwrap().contains("hostEntryBind"));
     assert_eq!(
         std::fs::read_to_string(saved).unwrap(),
         "invalid saved port"

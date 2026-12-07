@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  BrushCleaning,
   FilePlus2,
   FileText,
   ImageIcon,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react'
 import { open as pickFile } from '@tauri-apps/plugin-dialog'
 import { useCreationStore } from '@/store/creation-store'
-import { timeLabel } from '@/lib/creation-test-audio'
+import { pendingAudioFormatLabel, timeLabel } from '@/lib/creation-test-audio'
 import { useCreationMaterialsStore } from '@/store/creation-materials-store'
 import {
   pendingDraftDirty,
@@ -20,6 +21,7 @@ import {
 import { useCreationReadingStore } from '@/store/creation-reading-store'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
+import { TooltipHint } from '@/components/ui/tooltip'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +34,7 @@ import {
   cancelAssistantMaterialDrag,
 } from '@/lib/assistant-material-drag'
 import { toast } from 'sonner'
+import { useCreationMediaIntegration } from './use-creation-media-integration'
 
 /** Private pending documents use the file area's main editor, never project paths. */
 export function CreationMaterials({
@@ -42,6 +45,14 @@ export function CreationMaterials({
   disabled: boolean
 }) {
   const { t, i18n } = useTranslation()
+  const rowLabelId = useId()
+  const integration = useCreationMediaIntegration(identity, disabled)
+  const integratedIds = new Set(integration.integrated.map(source => source.id))
+  const clearLabel = integration.integrated.length
+    ? t('creation.pending.integration.clearCount', {
+        count: integration.integrated.length,
+      })
+    : t('creation.pending.integration.clear')
   const documents = useCreationPendingStore(state => state.documents)
   const media = useCreationPendingStore(state => state.media)
   const drafts = useCreationPendingStore(state => state.drafts)
@@ -183,6 +194,21 @@ export function CreationMaterials({
     >
       <div className="creation-tree-heading">
         <strong>{t('creation.pending.title')}</strong>
+        <TooltipHint content={clearLabel}>
+          <button
+            type="button"
+            className="creation-icon-button pnds-focus-ring"
+            aria-label={clearLabel}
+            disabled={integration.clearDisabled}
+            onClick={() => {
+              void integration.clear().then(cleared => {
+                if (cleared && owns()) addButton.current?.focus()
+              })
+            }}
+          >
+            <BrushCleaning aria-hidden="true" />
+          </button>
+        </TooltipHint>
         <DropdownMenu dir={i18n.dir()}>
           <DropdownMenuTrigger asChild disabled={disabled}>
             <button
@@ -235,6 +261,35 @@ export function CreationMaterials({
         </DropdownMenu>
       </div>
       <div className="creation-pending-list">
+        {integration.submission && (
+          <div className="creation-media-integration">
+            {typeof integration.failure === 'string' ? (
+              <>
+                <div role="alert">
+                  <p>{t('creation.pending.integration.checkFailed')}</p>
+                  {integration.failure && <p>{integration.failure}</p>}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={disabled}
+                  onClick={integration.retryCheck}
+                >
+                  {t('creation.pending.integration.retryCheck')}
+                </Button>
+              </>
+            ) : (
+              <p role="status">
+                {t(
+                  integration.submission.checking
+                    ? 'creation.pending.integration.checking'
+                    : 'creation.pending.integration.queued'
+                )}
+              </p>
+            )}
+          </div>
+        )}
         {(error || importError || importFailures.length > 0) && (
           <div role="alert" className="px-3 text-xs text-(--pnds-danger)">
             {(importError || error) &&
@@ -343,6 +398,11 @@ export function CreationMaterials({
                 type="button"
                 className="creation-pending-row pnds-focus-ring min-w-0 flex-1"
                 aria-label={entry.name || t('creation.pending.untitled')}
+                aria-describedby={
+                  integratedIds.has(entry.id)
+                    ? `${rowLabelId}-${entry.id}`
+                    : undefined
+                }
                 aria-pressed={activeId === entry.id && reading === 'pending'}
                 disabled={disabled}
                 draggable={!disabled && !!entry.savedVersion}
@@ -405,7 +465,7 @@ export function CreationMaterials({
                   {entry.kind === 'audio' && (
                     <span className="truncate text-[10px] text-muted-foreground">
                       {t('creation.pending.audioMetadata', {
-                        format: entry.mime === 'audio/wav' ? 'WAV' : 'MP3',
+                        format: pendingAudioFormatLabel(entry.mime),
                         size: new Intl.NumberFormat(i18n.language, {
                           style: 'unit',
                           unit: 'megabyte',
@@ -416,6 +476,14 @@ export function CreationMaterials({
                     </span>
                   )}
                 </span>
+                {integratedIds.has(entry.id) && (
+                  <span
+                    id={`${rowLabelId}-${entry.id}`}
+                    className="ms-auto shrink-0 text-[10px] text-muted-foreground"
+                  >
+                    {t('creation.pending.integration.integrated')}
+                  </span>
+                )}
                 {drafts[entry.id] && pendingDraftDirty(drafts[entry.id]) && (
                   <span
                     className="creation-dirty-dot"

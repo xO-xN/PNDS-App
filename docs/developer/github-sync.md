@@ -157,16 +157,20 @@ Add the new repository to the existing PNDS GitHub App installation, then
 refresh the repository list in PNDS and select the target.
 
 `githubVerifyTemplateBackup` checks the authorized target by repository ID and
-requires push permission. The authorized target's REST response must identify
-its template as `xO-xN/PNDS-Template` (repository ID `1326767366`). PNDS reads
-the published tag from the official Git remote. The target's default branch
-must contain a single root commit. A new-generation snapshot declares
-`template: "Blank"` and its version in `docs/template-source.json`. The complete
-Git tree of the root commit must equal the tree of the official tag
-`pnds-blank-v<version>` for that declared version. Publish and retain that tag
-for each template snapshot, including when updating the template's default
-branch. The target version can differ from the version used to create the local
-project.
+requires push permission. The App reads the original Blank mode from
+`docs/template-source.json` in the local project's initial commit. Records without
+`audioMode` use the Internal template route. Both in-App repository creation
+and the browser's first-backup link use that route.
+
+The target's REST response must identify the official template for the same audio
+mode. Internal uses `xO-xN/PNDS-Template` (repository ID `1326767366`). External and
+None use `xO-xN/PNDS-Template-External` and `xO-xN/PNDS-Template-None`, with their
+repository IDs resolved from GitHub. The target's default branch must contain a
+single root commit. Its full Git tree must match the tag in the official
+repository for its version and mode. Internal `1.7.0` with an explicit
+`audioMode` uses `pnds-blank-v1.7.0-audio-modes`. Other snapshots use
+`pnds-blank-v<version>`. Keep published tags attached to their original trees
+when the default branches advance.
 
 The verification result names the selected repository and default branch. A
 verified target requires a local branch with that exact name. Verification

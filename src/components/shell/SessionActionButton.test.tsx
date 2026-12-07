@@ -59,6 +59,8 @@ describe('SessionActionButton', () => {
       recentProjectPaths: ['/p'],
       preflightStatus: 'ready',
       preflightError: null,
+      pendingPreflightPath: null,
+      activePreflight: null,
     })
     useSettingsStore.setState({
       settingsOpen: false,
@@ -183,7 +185,7 @@ describe('SessionActionButton', () => {
     })
     render(<SessionActionButton />)
 
-    const close = screen.getByRole('button', { name: 'Close' })
+    const close = screen.getByRole('button', { name: 'Stop performance' })
     expect(close).toBeEnabled()
     expect(close).toHaveClass('desktop-performance-action')
     expect(close).toHaveAttribute('data-desktop-tone', 'danger')
@@ -273,7 +275,9 @@ describe('SessionActionButton', () => {
     expect(screen.getByRole('button', { name: 'Starting…' })).toBe(button)
 
     act(() => useSessionStore.setState({ sessionStatus: 'ready' }))
-    expect(screen.getByRole('button', { name: 'Close' })).toBe(button)
+    expect(screen.getByRole('button', { name: 'Stop performance' })).toBe(
+      button
+    )
     expect(button).toBeEnabled()
     expect(button).toHaveAttribute('data-busy', 'false')
     expect(button).toHaveAttribute('data-desktop-tone', 'danger')
@@ -313,31 +317,65 @@ describe('SessionActionButton', () => {
     expect(commands.startProject).not.toHaveBeenCalled()
   })
 
-  it('shows the ⌘W confirmation in the same button over a pending Reload', async () => {
+  it.each(['Enter', 'Cmd+W', 'click'])(
+    'confirms ⌘W with %s in the same button over a pending Reload',
+    async confirmation => {
+      useSessionStore.setState({
+        sessionStatus: 'ready',
+        sessionProjectPath: '/p',
+        pendingChanges: true,
+      })
+      render(<SessionActionButton />)
+      const button = screen.getByRole('button', { name: 'Reload' })
+
+      act(requestPerformanceClose)
+
+      expect(screen.getByRole('button', { name: 'Confirm stop' })).toBe(button)
+      expect(button).toHaveAttribute('aria-keyshortcuts', 'Meta+W Enter')
+      expect(button).toHaveAttribute('data-close-armed', 'true')
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      fireEvent.keyDown(button, { key: 'Enter', repeat: true })
+      expect(commands.startProject).not.toHaveBeenCalled()
+      expect(commands.stopProject).not.toHaveBeenCalled()
+
+      if (confirmation === 'Enter') await userEvent.keyboard('{Enter}')
+      else if (confirmation === 'Cmd+W') act(requestPerformanceClose)
+      else fireEvent.click(button)
+
+      await waitFor(() => expect(commands.stopProject).toHaveBeenCalledOnce())
+      expect(commands.startProject).not.toHaveBeenCalled()
+    }
+  )
+
+  it('leaves Enter to editing, composition and modifier shortcuts until a plain confirmation', async () => {
     useSessionStore.setState({
       sessionStatus: 'ready',
       sessionProjectPath: '/p',
-      pendingChanges: true,
     })
-    render(<SessionActionButton />)
-    const button = screen.getByRole('button', { name: 'Reload' })
-
-    act(requestPerformanceClose)
-
-    expect(screen.getByRole('button', { name: 'Press again to close' })).toBe(
-      button
+    render(
+      <>
+        <input aria-label="Project name" />
+        <SessionActionButton />
+      </>
     )
-    expect(button).toHaveAttribute('aria-keyshortcuts', 'Meta+W')
-    expect(button).toHaveAttribute('data-close-armed', 'true')
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    act(requestPerformanceClose)
+    const input = screen.getByRole('textbox', { name: 'Project name' })
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true)
+    for (const options of [
+      { isComposing: true },
+      { keyCode: 229 },
+      { shiftKey: true },
+      { metaKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+    ]) {
+      expect(
+        fireEvent.keyDown(document.body, { key: 'Enter', ...options })
+      ).toBe(true)
+    }
     expect(commands.stopProject).not.toHaveBeenCalled()
-    fireEvent.keyDown(window, { key: 'Enter' })
-    expect(commands.startProject).not.toHaveBeenCalled()
-    expect(commands.stopProject).not.toHaveBeenCalled()
-
-    fireEvent.click(button)
+    expect(fireEvent.keyDown(document.body, { key: 'Enter' })).toBe(false)
     await waitFor(() => expect(commands.stopProject).toHaveBeenCalledOnce())
-    expect(commands.startProject).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -346,6 +384,7 @@ describe('SessionActionButton', () => {
     'blur',
     'new run',
     'selection',
+    'pending selection',
     'settings',
   ])('retires the first ⌘W confirmation on %s', reason => {
     useSessionStore.setState({
@@ -355,9 +394,7 @@ describe('SessionActionButton', () => {
     })
     render(<SessionActionButton />)
     act(requestPerformanceClose)
-    expect(
-      screen.getByRole('button', { name: 'Press again to close' })
-    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Confirm stop' })).toBeVisible()
 
     act(() => {
       switch (reason) {
@@ -376,14 +413,21 @@ describe('SessionActionButton', () => {
         case 'selection':
           useProjectStore.setState({ currentProject: { path: '/b', manifest } })
           break
+        case 'pending selection':
+          useProjectStore.getState().startPreflight('/b')
+          break
         case 'settings':
           useSettingsStore.setState({ settingsOpen: true })
           break
       }
     })
     expect(
-      screen.queryByRole('button', { name: 'Press again to close' })
+      screen.queryByRole('button', { name: 'Confirm stop' })
     ).not.toBeInTheDocument()
+    if (reason === 'pending selection') {
+      fireEvent.keyDown(document.body, { key: 'Enter' })
+      expect(commands.stopProject).not.toHaveBeenCalled()
+    }
     act(requestPerformanceClose)
     expect(commands.stopProject).not.toHaveBeenCalled()
   })
@@ -465,12 +509,12 @@ describe('SessionActionButton', () => {
       </>
     )
     const current = useProjectStore.getState().currentProject
-    screen.getByRole('tab', { name: 'Home' }).focus()
+    screen.getByRole('button', { name: 'Home' }).focus()
     await user.keyboard('{Enter}')
     expect(useProjectStore.getState().currentProject).toBe(current)
     await user.keyboard('{ArrowRight}')
-    expect(screen.getByRole('tab', { name: 'Home' })).toHaveFocus()
-    expect(useProjectStore.getState().activeFolderId).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Set list' })).toHaveFocus()
+    expect(useProjectStore.getState().activeFolderId).toBe('set')
     screen.getByRole('tab', { name: 'Set list' }).focus()
     await user.keyboard('{Enter}')
     expect(useProjectStore.getState().activeFolderId).toBe('set')
@@ -506,7 +550,9 @@ describe('SessionActionButton', () => {
     await user.clear(input)
     await user.type(input, 'Encore{Enter}')
     expect(screen.queryByTestId('folder-name-input')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Encore' })).toHaveFocus()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Encore' })).toHaveFocus()
+    )
     expect(screen.getByRole('heading', { name: 'Encore' })).toBeVisible()
     expect(useProjectStore.getState().currentProject).toBe(current)
     expect(useProjectStore.getState().activeFolderId).toBe('set')

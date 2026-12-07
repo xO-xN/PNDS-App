@@ -63,11 +63,7 @@ import { CreationGitHubSync } from './CreationGitHubSync'
 import { CreationMergeWorkspace } from './CreationMergeWorkspace'
 import { useCreationMergeStore } from '@/store/creation-merge-store'
 import { captureCreationDrafts } from '@/lib/creation-lifecycle'
-import {
-  blockCreationTerminalOpen,
-  confirmCreationTerminalLeave,
-  endCreationTerminalForLeave,
-} from '@/lib/creation-terminal-leave'
+import { withCreationTerminalLeave } from '@/lib/creation-terminal-leave'
 
 interface GitFeedback {
   id: string
@@ -935,49 +931,51 @@ export function CreationGitPage({
     return review
   }
   const executeSwitch = async (review: SwitchReview) => {
-    const releaseTerminal = blockCreationTerminalOpen()
-    try {
-      if (!(await confirmCreationTerminalLeave(identity))) return
-      if (!owns()) return
-      validatePreparedGitSwitch(review.prepared)
-      await endCreationTerminalForLeave(identity)
-      if (!owns()) return
-      validatePreparedGitSwitch(review.prepared)
-      const restoring = review.commit === review.head && !review.branch
-      if (review.task) {
-        step('endingTask')
-        await endGitTask(identity)
-        if (!owns()) return
-        setRecoveredTask(false)
-        if (feedback.current) feedback.current.taskEnded = true
-      }
-      if (
-        Object.entries(useCreationFilesStore.getState().drafts).some(
-          ([path, draft]) =>
-            isDraftDirty(draft) && draft !== review.drafts[path]
-        )
-      )
-        throw new Error(t('creation.versions.draftBlocked'))
-      const completion = await switchGitVersion(
-        identity,
-        review.commit,
-        review.discard,
-        review.branch ?? undefined,
-        progress =>
-          step(progress === 'switching' && restoring ? 'restoring' : progress),
-        review.runtime,
-        review.prepared
-      )
-      if (!owns()) return
-      if (feedback.current) {
-        feedback.current.completion = completion
-        recovery.current = feedback.current
-      }
-      setSelected(review.commit)
-      if (feedback.current) await refreshFeedback(feedback.current)
-    } finally {
-      releaseTerminal()
-    }
+    await withCreationTerminalLeave(applyLeave =>
+      applyLeave({
+        isCurrent: () => {
+          if (!owns()) return false
+          validatePreparedGitSwitch(review.prepared)
+          return true
+        },
+        apply: async () => {
+          const restoring = review.commit === review.head && !review.branch
+          if (review.task) {
+            step('endingTask')
+            await endGitTask(identity)
+            if (!owns()) return
+            setRecoveredTask(false)
+            if (feedback.current) feedback.current.taskEnded = true
+          }
+          if (
+            Object.entries(useCreationFilesStore.getState().drafts).some(
+              ([path, draft]) =>
+                isDraftDirty(draft) && draft !== review.drafts[path]
+            )
+          )
+            throw new Error(t('creation.versions.draftBlocked'))
+          const completion = await switchGitVersion(
+            identity,
+            review.commit,
+            review.discard,
+            review.branch ?? undefined,
+            progress =>
+              step(
+                progress === 'switching' && restoring ? 'restoring' : progress
+              ),
+            review.runtime,
+            review.prepared
+          )
+          if (!owns()) return
+          if (feedback.current) {
+            feedback.current.completion = completion
+            recovery.current = feedback.current
+          }
+          setSelected(review.commit)
+          if (feedback.current) await refreshFeedback(feedback.current)
+        },
+      })
+    )
   }
 
   const requestSwitch = (
@@ -1254,81 +1252,88 @@ export function CreationGitPage({
     const captured = useCreationFilesStore.getState().drafts
     const reviewedRuntime = currentGitRuntime()
     const draftsUnchanged = captureCreationDrafts()
-    const releaseTerminal = blockCreationTerminalOpen()
-    const validate = () => {
+    const isCurrent = () => {
       if (!owns() || !draftsUnchanged()) return false
       if (!sameGitRuntime(currentGitRuntime(), reviewedRuntime))
         throw new Error(t('creation.merge.runtimeMismatch'))
       return true
     }
-    setMergeLocalError(null)
-    setMergePreparing(true)
-    onBusyChange(true)
-    try {
-      if (!(await confirmCreationTerminalLeave(identity))) return
-      if (!validate()) return
-      await endCreationTerminalForLeave(identity)
-      if (!validate()) return
-      if (unfinishedGitTask() || hasTask) await endGitTask(identity)
-      if (!owns()) return
-      if (save) {
-        const saved = await saveGitVersion(
-          identity,
-          t('creation.versions.defaultName'),
-          ''
-        )
-        await saved.completion.recover(reload, undefined, owns)
-      }
-      if (!owns()) return
-      if (discard) {
-        const runtime = currentGitRuntime()
-        if (runtime.status === 'ready') {
-          if (
-            !runtime.generation ||
-            runtime.generation !== reviewedRuntime.generation ||
-            runtime.runId !== reviewedRuntime.runId ||
-            runtime.path !== useCreationStore.getState().workspace?.project.root
-          )
-            throw new Error(t('creation.merge.runtimeMismatch'))
-          const stopped = await commands.stopProjectGeneration(
-            runtime.generation
-          )
-          if (stopped.status === 'error') throw new Error(stopped.error)
-          if (!stopped.data || currentGitRuntime().runId !== runtime.runId)
-            throw new Error(t('creation.merge.runtimeMismatch'))
-          useSessionStore.getState().resetSession()
+    await withCreationTerminalLeave(async applyLeave => {
+      setMergeLocalError(null)
+      setMergePreparing(true)
+      onBusyChange(true)
+      try {
+        await applyLeave({
+          isCurrent,
+          apply: async () => {
+            if (unfinishedGitTask() || hasTask) await endGitTask(identity)
+            if (!owns()) return
+            if (save) {
+              const saved = await saveGitVersion(
+                identity,
+                t('creation.versions.defaultName'),
+                ''
+              )
+              await saved.completion.recover(reload, undefined, owns)
+            }
+            if (!owns()) return
+            if (discard) {
+              const runtime = currentGitRuntime()
+              if (runtime.status === 'ready') {
+                if (
+                  !runtime.generation ||
+                  runtime.generation !== reviewedRuntime.generation ||
+                  runtime.runId !== reviewedRuntime.runId ||
+                  runtime.path !==
+                    useCreationStore.getState().workspace?.project.root
+                )
+                  throw new Error(t('creation.merge.runtimeMismatch'))
+                const stopped = await commands.stopProjectGeneration(
+                  runtime.generation
+                )
+                if (stopped.status === 'error') throw new Error(stopped.error)
+                if (
+                  !stopped.data ||
+                  currentGitRuntime().runId !== runtime.runId
+                )
+                  throw new Error(t('creation.merge.runtimeMismatch'))
+                useSessionStore.getState().resetSession()
+              }
+            }
+            const store = useCreationMergeStore.getState()
+            store.attach(identity)
+            await store.prepare(source, discard)
+            if (!owns()) return
+            if (discard)
+              useCreationFilesStore
+                .getState()
+                .discardCheckoutCopies(Object.keys(captured), captured, true)
+            const prepared = useCreationMergeStore.getState().candidate
+            if (prepared?.relation === 'diverged') {
+              const sourceName =
+                graph?.versions
+                  .find(item => item.id === source)
+                  ?.message.split('\n')[0] ?? source.slice(0, 8)
+              await useCreationMergeStore
+                .getState()
+                .rename(
+                  t('creation.merge.defaultName', { version: sourceName })
+                )
+            }
+            setMergePreparation(null)
+            await useCreationFilesStore.getState().synchronizeSaved(identity)
+            useCreationReadingStore.getState().gitChanged()
+          },
+        })
+      } catch (cause) {
+        if (owns()) setMergeLocalError(creationTransportError(cause))
+      } finally {
+        if (owns()) {
+          setMergePreparing(false)
+          onBusyChange(false)
         }
       }
-      const store = useCreationMergeStore.getState()
-      store.attach(identity)
-      await store.prepare(source, discard)
-      if (!owns()) return
-      if (discard)
-        useCreationFilesStore
-          .getState()
-          .discardCheckoutCopies(Object.keys(captured), captured, true)
-      const prepared = useCreationMergeStore.getState().candidate
-      if (prepared?.relation === 'diverged') {
-        const sourceName =
-          graph?.versions
-            .find(item => item.id === source)
-            ?.message.split('\n')[0] ?? source.slice(0, 8)
-        await useCreationMergeStore
-          .getState()
-          .rename(t('creation.merge.defaultName', { version: sourceName }))
-      }
-      setMergePreparation(null)
-      await useCreationFilesStore.getState().synchronizeSaved(identity)
-      useCreationReadingStore.getState().gitChanged()
-    } catch (cause) {
-      if (owns()) setMergeLocalError(creationTransportError(cause))
-    } finally {
-      if (owns()) {
-        setMergePreparing(false)
-        onBusyChange(false)
-      }
-      releaseTerminal()
-    }
+    })
   }
   const beginMerge = async () => {
     if (!selected || selected === 'working' || mergePreparing) return

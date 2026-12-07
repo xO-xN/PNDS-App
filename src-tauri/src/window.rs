@@ -24,8 +24,6 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-#[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,20 +32,33 @@ use tauri::{
 };
 use tauri_specta::Event as _;
 
+use crate::project::terminal::{ProjectTerminalManager, TerminalQuitOwner};
+
 /// Fade duration per the contract: 150–180 ms.
 const FADE_DURATION: Duration = Duration::from_millis(160);
 /// Poll cadence for the opacity ramp (~60 fps).
 const FADE_STEP: Duration = Duration::from_millis(16);
-/// Preserve the active chrome inset through native resize/layout updates.
 #[cfg(target_os = "macos")]
-static MAIN_CONTROLS_TOP: AtomicU32 = AtomicU32::new(34);
+#[derive(Clone, Copy)]
+struct ControlMotion {
+    visible: bool,
+    offset: f64,
+    opacity: f64,
+    top: f64,
+}
+
 #[cfg(target_os = "macos")]
-static MAIN_CONTROLS_OFFSET: AtomicU64 = AtomicU64::new(0);
-#[cfg(target_os = "macos")]
-static MAIN_CONTROLS_VISIBLE: AtomicBool = AtomicBool::new(true);
-#[cfg(target_os = "macos")]
-// IEEE-754 1.0; const f64::to_bits requires a newer compiler than our MSRV.
-static MAIN_CONTROLS_OPACITY: AtomicU64 = AtomicU64::new(0x3ff0_0000_0000_0000);
+thread_local! {
+    // IPC, layout and AppKit notifications read and write the same UI-thread state.
+    static MAIN_CONTROLS_MOTION: std::cell::Cell<ControlMotion> = const {
+        std::cell::Cell::new(ControlMotion {
+            visible: true,
+            offset: 0.0,
+            opacity: 1.0,
+            top: 34.0,
+        })
+    };
+}
 /// v1.3.0 (#51): grace period for the cold-start reveal. The main window
 /// is created hidden (`visible: false` in tauri.conf.json) and the
 /// frontend reveals it with `fade_in_window` once the saved theme has
@@ -67,6 +78,22 @@ pub fn persisted_state_flags() -> tauri_plugin_window_state::StateFlags {
         tauri_plugin_window_state::StateFlags::VISIBLE
             | tauri_plugin_window_state::StateFlags::DECORATIONS,
     )
+}
+
+#[cfg(target_os = "macos")]
+pub fn restore_main_window_on_reopen<R: Runtime>(window: &WebviewWindow<R>) {
+    use tauri_plugin_window_state::WindowExt;
+    if let Err(error) = window.restore_state(persisted_state_flags()) {
+        log::warn!("Unable to restore the main window on reopen: {error}");
+    }
+    let square = window
+        .state::<WindowManager>()
+        .square_corners
+        .load(Ordering::SeqCst);
+    if let Err(error) = apply_corner_shape(window, square) {
+        log::warn!("Unable to restore the main window chrome on reopen: {error}");
+    }
+    schedule_main_control_position(window);
 }
 /// How long the macOS native fullscreen transition takes. The window is
 /// transparent during it, so we fade in again only after it settles —
@@ -550,6 +577,20 @@ pub async fn mark_quitting(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_project_terminal_quit_owner(
+    window: WebviewWindow,
+) -> Result<Option<TerminalQuitOwner>, String> {
+    if window.label() != "main" {
+        return Err("Terminal quit confirmation belongs to the main window".into());
+    }
+    let terminal = window.state::<ProjectTerminalManager>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || terminal.quit_owner())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn begin_project_terminal_quit(app: AppHandle) -> Result<u32, String> {
     app.state::<WindowManager>().begin_terminal_quit()
 }
@@ -569,7 +610,9 @@ pub fn finish_project_terminal_quit(app: AppHandle, token: u32) -> Result<(), St
 #[specta::specta]
 pub async fn quit_app(app: AppHandle) -> Result<(), String> {
     // Every exit path uses the same native recording and participation barrier.
-    prepare_exit(&app)?;
+    if !prepare_exit(&app)? {
+        return Err("creation.terminal.confirmQuitOwner".into());
+    }
     let state = app.state::<WindowManager>();
     state.quit_approved.store(true, Ordering::SeqCst);
     state.quitting.store(true, Ordering::SeqCst);
@@ -587,8 +630,8 @@ pub fn defer_terminal_quit<R: Runtime>(app: &AppHandle<R>) -> Result<bool, Strin
         return Ok(false);
     }
     let Some(owner) = app
-        .state::<crate::project::terminal::ProjectTerminalManager>()
-        .owner()
+        .state::<ProjectTerminalManager>()
+        .quit_owner()
         .map_err(|error| format!("creation.terminal.exitFailed: {error}"))?
     else {
         return state
@@ -612,7 +655,7 @@ pub fn defer_terminal_quit<R: Runtime>(app: &AppHandle<R>) -> Result<bool, Strin
         .map_err(|error| format!("creation.terminal.exitFailed: {error}"))?;
     crate::events::TerminalQuitRequestedEvent {
         identity: owner.identity,
-        session_id: owner.id,
+        session_id: owner.session_id,
         token,
     }
     .emit(app)
@@ -620,12 +663,16 @@ pub fn defer_terminal_quit<R: Runtime>(app: &AppHandle<R>) -> Result<bool, Strin
     Ok(true)
 }
 
-/// Failure preserves native cleanup ownership and allows an explicit Leave retry.
-pub fn prepare_exit<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+/// A terminal appearing between confirmation and native cleanup requires a new confirmation.
+pub fn prepare_exit<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<bool, String> {
+    let terminal = app.state::<ProjectTerminalManager>();
+    if !terminal
+        .begin_exit_without_terminal()
+        .map_err(|error| format!("creation.terminal.exitFailed: {error}"))?
+    {
+        return Ok(false);
+    }
     let result = (|| {
-        app.state::<crate::project::terminal::ProjectTerminalManager>()
-            .prepare_exit()
-            .map_err(|error| format!("creation.terminal.exitFailed: {error}"))?;
         app.state::<crate::project::merge_runtime::MergeRuntimeState>()
             .shutdown_operations()?;
         app.state::<crate::commands::creation::CreationState>()
@@ -638,14 +685,13 @@ pub fn prepare_exit<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String>
         if snapshot.phase != crate::participation_client::ClientPhase::Idle {
             return Err("participation.errors.cleanupFailed".into());
         }
-        Ok(())
+        Ok(true)
     })();
     if result.is_err() {
         app.state::<WindowManager>()
             .quit_approved
             .store(false, Ordering::SeqCst);
-        app.state::<crate::project::terminal::ProjectTerminalManager>()
-            .resume_after_failed_exit();
+        terminal.resume_after_failed_exit();
         app.state::<crate::project::merge_runtime::MergeRuntimeState>()
             .resume_operations();
         app.state::<WindowManager>()
@@ -797,14 +843,15 @@ fn set_alpha<R: Runtime>(_window: &WebviewWindow<R>, _value: f64) -> Result<(), 
 #[tauri::command]
 #[specta::specta]
 pub async fn set_window_corners_square(app: AppHandle, square: bool) -> Result<(), String> {
-    app.state::<WindowManager>()
-        .square_corners
-        .store(square, Ordering::SeqCst);
     let window = app
         .get_webview_window("main")
         .ok_or("main window not found")?;
     let (done, completion) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
+        window
+            .state::<WindowManager>()
+            .square_corners
+            .store(square, Ordering::SeqCst);
         let _ = done.send(apply_corner_shape(&window, square));
     })
     .map_err(|e| format!("Failed to schedule the corner task: {e}"))?;
@@ -824,88 +871,58 @@ pub fn configure_main_chrome<R: Runtime>(window: &WebviewWindow<R>) {
         log::warn!("Unable to apply the overlay titlebar: {error}");
     }
     if let Ok(pointer) = window.ns_window() {
-        use objc2_app_kit::{NSWindow, NSWindowStyleMask, NSWindowTitleVisibility};
+        use objc2_app_kit::NSWindow;
         // SAFETY: called from AppKit's setup/UI thread, with Tauri-owned views.
         unsafe {
             let native = &*pointer.cast::<NSWindow>();
-            native.setStyleMask(
-                native.styleMask()
-                    | NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::FullSizeContentView,
-            );
-            native.setTitlebarAppearsTransparent(true);
-            native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+            square_chrome::restore_titled(native);
+            square_chrome::observe(window, native);
         }
     }
 }
 
-/// AppKit owns the buttons. Repositioning their titlebar container neither
-/// reparents the project page nor changes its navigation/lifecycle.
 #[cfg(target_os = "macos")]
-unsafe fn position_main_controls(native: &objc2_app_kit::NSWindow, offset: f64) {
-    use objc2_app_kit::NSWindowButton;
-    let overlay = native.styleMask() | objc2_app_kit::NSWindowStyleMask::FullSizeContentView;
-    if native.styleMask() != overlay {
-        native.setStyleMask(overlay);
-    }
-    let Some(close) = square_chrome::button(native, NSWindowButton::CloseButton) else {
-        return;
-    };
-    let Some(mini) = square_chrome::button(native, NSWindowButton::MiniaturizeButton) else {
-        return;
-    };
-    let Some(parent) = square_chrome::container(&close) else {
-        return;
-    };
-    let close_frame = close.frame();
-    let spacing = mini.frame().origin.x - close_frame.origin.x;
-    let mut frame = parent.frame();
-    frame.size.height =
-        close_frame.size.height + f64::from(MAIN_CONTROLS_TOP.load(Ordering::Relaxed));
-    let height = parent
-        .superview()
-        .map(|view| view.bounds().size.height)
-        .unwrap_or(native.frame().size.height);
-    frame.origin.y = height - frame.size.height;
-    parent.setFrame(frame);
-    let hidden = !MAIN_CONTROLS_VISIBLE.load(Ordering::Relaxed);
-    parent.setHidden(hidden);
-    for (index, kind) in [
-        NSWindowButton::CloseButton,
-        NSWindowButton::MiniaturizeButton,
-        NSWindowButton::ZoomButton,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if let Some(button) = square_chrome::button(native, kind) {
-            let mut origin = button.frame().origin;
-            origin.x = 28.0 + offset + index as f64 * spacing;
-            button.setFrameOrigin(origin);
-            button.setHidden(hidden);
-            button.setAlphaValue(f64::from_bits(
-                MAIN_CONTROLS_OPACITY.load(Ordering::Relaxed),
-            ));
+fn layout_main_controls<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+    let pointer = window.ns_window().map_err(|error| error.to_string())?;
+    // SAFETY: layout runs on the AppKit thread with Tauri-owned views.
+    unsafe {
+        let native = &*pointer.cast::<NSWindow>();
+        if !native.styleMask().contains(NSWindowStyleMask::FullScreen)
+            && !window.is_fullscreen().unwrap_or(false)
+        {
+            square_chrome::layout(native, MAIN_CONTROLS_MOTION.get())?;
         }
     }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub fn sync_main_control_position<R: Runtime>(window: &WebviewWindow<R>) {
-    if window.is_fullscreen().unwrap_or(false) {
+    if let Err(error) = layout_main_controls(window) {
+        log::warn!("Unable to lay out the main window controls: {error}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn schedule_main_control_position<R: Runtime>(window: &WebviewWindow<R>) {
+    thread_local! {
+        static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if PENDING.replace(true) {
         return;
     }
-    if let Ok(pointer) = window.ns_window() {
-        // SAFETY: invoked only on the AppKit event/setup thread.
-        unsafe {
-            position_main_controls(
-                &*pointer.cast::<objc2_app_kit::NSWindow>(),
-                f64::from_bits(MAIN_CONTROLS_OFFSET.load(Ordering::Relaxed)),
-            );
-        }
-    }
+    let window = window.clone();
+    // Coalesce focus and backing-scale changes after AppKit settles.
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        PENDING.set(false);
+        sync_main_control_position(&window);
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn release_main_chrome() {
+    square_chrome::clear();
 }
 
 #[cfg(all(target_os = "macos", feature = "native-client-fixture"))]
@@ -932,54 +949,33 @@ pub async fn set_main_controls_visible(
     }
     let offset = offset.clamp(-20.0, 20.0);
     let opacity = opacity.clamp(0.0, 1.0);
-    let top = top.clamp(8.0, 34.0).round() as u32;
+    let top = top.clamp(8.0, 34.0).round();
     let window = app
         .get_webview_window("main")
         .ok_or("main window not found")?;
     let (done, completion) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
-        if let Ok(pointer) = window.ns_window() {
-            use objc2::msg_send;
-            use objc2_app_kit::{NSWindow, NSWindowButton};
-            // SAFETY: Tauri owns this NSWindow; AppKit access stays on its UI thread.
-            unsafe {
-                let native = &*pointer.cast::<NSWindow>();
-                MAIN_CONTROLS_TOP.store(top, Ordering::Relaxed);
-                MAIN_CONTROLS_OFFSET.store(offset.to_bits(), Ordering::Relaxed);
-                MAIN_CONTROLS_VISIBLE.store(visible, Ordering::Relaxed);
-                MAIN_CONTROLS_OPACITY.store(opacity.to_bits(), Ordering::Relaxed);
-                let fullscreen = window.is_fullscreen().unwrap_or(false);
-                let hidden = !visible && !fullscreen;
-                for kind in [
-                    NSWindowButton::CloseButton,
-                    NSWindowButton::MiniaturizeButton,
-                    NSWindowButton::ZoomButton,
-                ] {
-                    if let Some(button) = square_chrome::button(native, kind) {
-                        let _: () = msg_send![&*button, setHidden: hidden];
-                        let _: () = msg_send![&*button, setAlphaValue: if fullscreen { 1.0 } else { opacity }];
-                    }
-                }
-                // Hiding/showing AppKit buttons may lay out their titlebar;
-                // apply the product inset after that native work.
-                native
-                    .contentView()
-                    .and_then(|view| view.superview())
-                    .inspect(|view| view.layoutSubtreeIfNeeded());
-                if !fullscreen {
-                    position_main_controls(native, offset);
-                }
-            }
-        }
+        let result = {
+            MAIN_CONTROLS_MOTION.set(ControlMotion {
+                visible,
+                offset,
+                opacity,
+                top,
+            });
+            layout_main_controls(&window)
+        };
         #[cfg(not(target_os = "macos"))]
-        let _ = (window, visible, offset, opacity, top);
-        let _ = done.send(());
+        let result = {
+            let _ = (window, visible, offset, opacity, top);
+            Ok(())
+        };
+        let _ = done.send(result);
     })
     .map_err(|error| format!("Failed to update native window controls: {error}"))?;
     completion
         .await
-        .map_err(|error| format!("Native window controls task did not finish: {error}"))
+        .map_err(|error| format!("Native window controls task did not finish: {error}"))?
 }
 
 /// Re-applies the native window corner radius for the current window
@@ -1004,10 +1000,12 @@ fn apply_corner_shape<R: Runtime>(
 ) -> Result<(), String> {
     let is_fullscreen = window.is_fullscreen().unwrap_or(false);
     let radius = window_corner_radius(is_fullscreen, square_corners);
-    set_corner_radius(window, radius, square_corners && !is_fullscreen)?;
-    #[cfg(target_os = "macos")]
-    sync_main_control_position(window);
-    Ok(())
+    set_corner_radius(
+        window,
+        radius,
+        square_corners && !is_fullscreen,
+        is_fullscreen,
+    )
 }
 
 /// The context-menu suppression script (see `suppress_default_context_menu`
@@ -1837,27 +1835,41 @@ fn set_corner_radius<R: Runtime>(
     window: &WebviewWindow<R>,
     radius: f64,
     square_window: bool,
+    fullscreen: bool,
 ) -> Result<(), String> {
-    use objc2::msg_send;
-    use objc2_app_kit::NSView;
-    use objc2_app_kit::NSWindow;
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
 
     let ns_window = window
         .ns_window()
         .map_err(|e| format!("ns_window failed: {e}"))?;
     // SAFETY: ns_window() returns a BORROWED NSWindow pointer owned by
     // Tauri (same lifetime contract as set_alpha above); msg_send only.
-    unsafe {
-        let win: *mut NSWindow = ns_window.cast();
-        square_chrome::apply(window, &*win, square_window)?;
-        let content_view: *mut NSView = msg_send![win, contentView];
-        // Ensure the view is layer-backed so `layer` is non-nil.
-        let _: () = msg_send![content_view, setWantsLayer: true];
-        let layer: *mut objc2::runtime::AnyObject = msg_send![content_view, layer];
-        let _: () = msg_send![layer, setCornerRadius: radius];
-        let _: () = msg_send![layer, setMasksToBounds: radius > 0.0];
-    }
-    Ok(())
+    let frame = unsafe {
+        let native = &*ns_window.cast::<NSWindow>();
+        // Tao updates its requested state before AppKit finishes its transition.
+        // The completed notification reapplies the current theme after Tao restores the mask.
+        if native.styleMask().contains(NSWindowStyleMask::FullScreen) != fullscreen {
+            return Ok(());
+        }
+        let frame = square_chrome::apply(window, native, square_window, fullscreen);
+        if let Some(content) = native.contentView() {
+            content.setWantsLayer(true);
+            let layer: Option<Retained<AnyObject>> = msg_send![&*content, layer];
+            if let Some(layer) = layer {
+                let radius = if frame.is_err() {
+                    CORNER_RADIUS
+                } else {
+                    radius
+                };
+                let _: () = msg_send![&*layer, setCornerRadius: radius];
+                let _: () = msg_send![&*layer, setMasksToBounds: radius > 0.0];
+            }
+        }
+        frame
+    };
+    let layout = layout_main_controls(window);
+    frame.and(layout)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1865,6 +1877,7 @@ fn set_corner_radius<R: Runtime>(
     _window: &WebviewWindow<R>,
     _radius: f64,
     _square_window: bool,
+    _fullscreen: bool,
 ) -> Result<(), String> {
     Ok(())
 }
@@ -1875,13 +1888,31 @@ fn set_corner_radius<R: Runtime>(
 #[cfg(target_os = "macos")]
 mod square_chrome {
     use std::cell::RefCell;
+    use std::ptr::NonNull;
 
+    use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
     use objc2::{define_class, msg_send, sel, DeclaredClass, MainThreadOnly};
-    use objc2_app_kit::{NSButton, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
-    use objc2_foundation::NSPoint;
-    use tauri::{Runtime, WebviewWindow};
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSButton, NSView, NSWindow, NSWindowButton,
+        NSWindowDidChangeScreenNotification, NSWindowDidEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification, NSWindowOrderingMode,
+        NSWindowStyleMask, NSWindowTitleVisibility,
+    };
+    use objc2_foundation::{
+        NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect,
+    };
+    use tauri::{Manager, Runtime, WebviewWindow};
+
+    use super::{apply_corner_shape, sync_main_control_position, ControlMotion, WindowManager};
+
+    const BUTTON_KINDS: [NSWindowButton; 3] = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ];
+    type Buttons = [Retained<NSButton>; 3];
 
     struct FullscreenAction(Box<dyn Fn()>);
 
@@ -1921,7 +1952,8 @@ mod square_chrome {
     );
 
     struct SquareChrome {
-        buttons: [Retained<NSButton>; 3],
+        owner: usize,
+        buttons: Buttons,
         titlebar: Retained<NSView>,
         // AppKit control targets are not retained by the buttons.
         _fullscreen_target: Retained<FullscreenTarget>,
@@ -1929,6 +1961,90 @@ mod square_chrome {
 
     thread_local! {
         static CHROME: RefCell<Option<SquareChrome>> = const { RefCell::new(None) };
+        static OBSERVERS: RefCell<Option<ChromeObservers>> = const { RefCell::new(None) };
+    }
+
+    struct ChromeObservers {
+        owner: usize,
+        tokens: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 4],
+    }
+
+    impl Drop for ChromeObservers {
+        fn drop(&mut self) {
+            let center = NSNotificationCenter::defaultCenter();
+            for token in &self.tokens {
+                // SAFETY: these tokens were registered by observe on this UI thread.
+                unsafe { center.removeObserver((**token).as_ref()) };
+            }
+        }
+    }
+
+    pub(super) unsafe fn observe<R: Runtime>(window: &WebviewWindow<R>, native: &NSWindow) {
+        let owner = native as *const NSWindow as usize;
+        if OBSERVERS.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|saved| saved.owner == owner)
+        }) {
+            return;
+        }
+        let center = NSNotificationCenter::defaultCenter();
+        let tokens = [
+            (NSWindowDidEnterFullScreenNotification, true),
+            (NSWindowDidExitFullScreenNotification, true),
+            (NSWindowDidChangeScreenNotification, false),
+            (NSWindowDidResizeNotification, false),
+        ]
+        .map(|(name, fullscreen_changed)| {
+            let app = window.app_handle().clone();
+            let resizing = name == NSWindowDidResizeNotification;
+            let callback = RcBlock::new(move |_: NonNull<NSNotification>| {
+                let app = app.clone();
+                let update = move || {
+                    let Some(window) = app.get_webview_window("main") else {
+                        return;
+                    };
+                    if !window.ns_window().is_ok_and(|ptr| ptr as usize == owner) {
+                        return;
+                    }
+                    if fullscreen_changed {
+                        let square = window.try_state::<WindowManager>().is_some_and(|state| {
+                            state
+                                .square_corners
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                        });
+                        if let Err(error) = apply_corner_shape(&window, square) {
+                            log::warn!(
+                                "Unable to restore main window chrome after fullscreen: {error}"
+                            );
+                        }
+                    } else {
+                        sync_main_control_position(&window);
+                    }
+                };
+                if resizing {
+                    // Keep AppKit's restored default position out of this frame.
+                    update();
+                } else {
+                    // Fullscreen and screen changes settle after the native event.
+                    dispatch2::DispatchQueue::main().exec_async(update);
+                }
+            });
+            center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                Some(native),
+                None,
+                &callback,
+            )
+        });
+        OBSERVERS.with(|slot| {
+            *slot.borrow_mut() = Some(ChromeObservers { owner, tokens });
+        });
+    }
+
+    pub(super) fn clear() {
+        OBSERVERS.with(|slot| slot.borrow_mut().take());
+        CHROME.with(|slot| slot.borrow_mut().take());
     }
 
     pub(super) fn frame_style(mask: NSWindowStyleMask, square: bool) -> NSWindowStyleMask {
@@ -1939,214 +2055,288 @@ mod square_chrome {
         }
     }
 
+    fn overlay_style() -> NSWindowStyleMask {
+        NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::FullSizeContentView
+    }
+
+    unsafe fn standard_container(close: &NSButton) -> Option<Retained<NSView>> {
+        close.superview()?.superview()
+    }
+
+    fn existing_overlay(native: &NSWindow) -> Option<(Buttons, Retained<NSView>)> {
+        CHROME.with(|slot| {
+            let chrome = slot.borrow();
+            let chrome = chrome.as_ref()?;
+            (chrome.owner == native as *const NSWindow as usize)
+                .then(|| (chrome.buttons.clone(), chrome.titlebar.clone()))
+        })
+    }
+
+    #[cfg(feature = "native-client-fixture")]
     pub(super) unsafe fn button(
         native: &NSWindow,
         kind: NSWindowButton,
     ) -> Option<Retained<NSButton>> {
-        if native
+        if !native
             .styleMask()
             .intersects(NSWindowStyleMask::Titled | NSWindowStyleMask::FullScreen)
         {
-            return native.standardWindowButton(kind);
+            if let Some((buttons, _)) = existing_overlay(native) {
+                return BUTTON_KINDS
+                    .into_iter()
+                    .zip(buttons)
+                    .find_map(|(current, button)| (current == kind).then_some(button));
+            }
         }
-        let index = match kind {
-            NSWindowButton::CloseButton => Some(0),
-            NSWindowButton::MiniaturizeButton => Some(1),
-            NSWindowButton::ZoomButton => Some(2),
-            _ => None,
-        };
-        CHROME
-            .with(|chrome| {
-                let chrome = chrome.borrow();
-                Some(chrome.as_ref()?.buttons[index?].clone())
-            })
-            .or_else(|| native.standardWindowButton(kind))
+        native.standardWindowButton(kind)
     }
 
-    pub(super) unsafe fn container(close: &NSButton) -> Option<Retained<NSView>> {
-        CHROME
-            .with(|chrome| {
-                chrome
-                    .borrow()
-                    .as_ref()
-                    .filter(|chrome| std::ptr::eq(&*chrome.buttons[0], close))
-                    .map(|chrome| chrome.titlebar.clone())
-            })
-            .or_else(|| close.superview().and_then(|view| view.superview()))
+    pub(super) unsafe fn restore_titled(native: &NSWindow) {
+        if let Some((_, overlay)) = existing_overlay(native) {
+            overlay.setHidden(true);
+        }
+        let current = native.styleMask();
+        let mask = frame_style(current | overlay_style(), false);
+        if !current.contains(NSWindowStyleMask::FullScreen) && mask != current {
+            native.setStyleMask(mask);
+        }
+        if !native.titlebarAppearsTransparent() {
+            native.setTitlebarAppearsTransparent(true);
+        }
+        if native.titleVisibility() != NSWindowTitleVisibility::Hidden {
+            native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+    }
+
+    pub(super) unsafe fn show_fullscreen_controls(native: &NSWindow) {
+        if let Some((_, overlay)) = existing_overlay(native) {
+            overlay.setHidden(true);
+        }
+        for button in BUTTON_KINDS
+            .into_iter()
+            .filter_map(|kind| native.standardWindowButton(kind))
+        {
+            button.setHidden(false);
+            button.setAlphaValue(1.0);
+            if let Some(container) = standard_container(&button) {
+                container.setHidden(false);
+            }
+        }
+    }
+
+    unsafe fn attach_overlay(content: &NSView, overlay: &NSView) {
+        if overlay
+            .superview()
+            .is_some_and(|parent| std::ptr::eq(&*parent, content))
+        {
+            return;
+        }
+        content.addSubview_positioned_relativeTo(overlay, NSWindowOrderingMode::Above, None);
+        let margin = if content.isFlipped() {
+            NSAutoresizingMaskOptions::ViewMaxYMargin
+        } else {
+            NSAutoresizingMaskOptions::ViewMinYMargin
+        };
+        overlay.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | margin);
+    }
+
+    unsafe fn raise_controls(view: &NSView) -> Result<(), String> {
+        if !view.wantsLayer() {
+            view.setWantsLayer(true);
+        }
+        let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
+        let layer = layer.ok_or("Native window controls layer is missing")?;
+        // The native score and the shell paint at z=0 and z=1.
+        let current: f64 = msg_send![&*layer, zPosition];
+        if current != 2.0 {
+            let _: () = msg_send![&*layer, setZPosition: 2.0_f64];
+        }
+        Ok(())
+    }
+
+    unsafe fn create_square_chrome<R: Runtime>(
+        window: &WebviewWindow<R>,
+        native: &NSWindow,
+    ) -> Result<SquareChrome, String> {
+        let mtm = objc2::MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
+        // A supported titled mask gives the factory all three button types even
+        // if the current NSWindow has already lost its titlebar.
+        let factory_style = frame_style(overlay_style() | NSWindowStyleMask::Resizable, false);
+        let [Some(close), Some(mini), Some(zoom)] = BUTTON_KINDS
+            .map(|kind| NSWindow::standardWindowButton_forStyleMask(kind, factory_style, mtm))
+        else {
+            return Err("AppKit could not create the standard window controls".into());
+        };
+        let titlebar: Retained<ControlsView> =
+            msg_send![ControlsView::alloc(mtm), initWithFrame: NSRect::ZERO];
+        let titlebar: Retained<NSView> = titlebar.into_super();
+        titlebar.setHidden(true);
+        let spacing = native
+            .standardWindowButton(NSWindowButton::CloseButton)
+            .zip(native.standardWindowButton(NSWindowButton::MiniaturizeButton))
+            .map_or_else(
+                || button_spacing(&close, &mini),
+                |(close, mini)| button_spacing(&close, &mini),
+            );
+        for (index, button) in [&close, &mini, &zoom].into_iter().enumerate() {
+            button.setFrameOrigin(NSPoint::new(index as f64 * spacing, 0.0));
+            titlebar.addSubview(button);
+        }
+        let _: () = msg_send![&*close, setTarget: native];
+        let _: () = msg_send![&*close, setAction: sel!(performClose:)];
+        let _: () = msg_send![&*mini, setTarget: native];
+        let _: () = msg_send![&*mini, setAction: sel!(performMiniaturize:)];
+        let fullscreen_window = window.clone();
+        let target =
+            FullscreenTarget::alloc(mtm).set_ivars(FullscreenAction(Box::new(move || {
+                // Tao prepares and restores a borderless style mask.
+                let next = !fullscreen_window.is_fullscreen().unwrap_or(false);
+                if let Err(error) = fullscreen_window.set_fullscreen(next) {
+                    log::warn!("Unable to toggle square-window fullscreen: {error}");
+                }
+            })));
+        let target: Retained<FullscreenTarget> = msg_send![super(target), init];
+        let _: () = msg_send![&*zoom, setTarget: &*target];
+        let _: () = msg_send![&*zoom, setAction: sel!(toggleFullscreen:)];
+        Ok(SquareChrome {
+            owner: native as *const NSWindow as usize,
+            buttons: [close, mini, zoom],
+            titlebar,
+            _fullscreen_target: target,
+        })
+    }
+
+    unsafe fn set_square_style<R: Runtime>(
+        window: &WebviewWindow<R>,
+        native: &NSWindow,
+    ) -> Result<(), String> {
+        let content = native
+            .contentView()
+            .ok_or("Window content view is missing")?;
+        let overlay = match existing_overlay(native) {
+            Some((_, overlay)) => overlay,
+            None => {
+                let chrome = create_square_chrome(window, native)?;
+                let titlebar = chrome.titlebar.clone();
+                CHROME.with(|slot| *slot.borrow_mut() = Some(chrome));
+                titlebar
+            }
+        };
+        attach_overlay(&content, &overlay);
+        raise_controls(&overlay)?;
+        let mask = frame_style(native.styleMask() | overlay_style(), true);
+        if native.styleMask() != mask {
+            native.setStyleMask(mask);
+        }
+        // AppKit may rebuild the view hierarchy when changing the style mask.
+        let content = native
+            .contentView()
+            .ok_or("Window content view is missing")?;
+        attach_overlay(&content, &overlay);
+        Ok(())
+    }
+
+    fn button_spacing(close: &NSButton, mini: &NSButton) -> f64 {
+        let width = close.frame().size.width;
+        let distance = (mini.frame().origin.x - close.frame().origin.x).abs();
+        if distance >= width && distance > 0.0 {
+            distance
+        } else {
+            width + 9.0
+        }
+    }
+
+    pub(super) unsafe fn layout(native: &NSWindow, motion: ControlMotion) -> Result<(), String> {
+        let content = native
+            .contentView()
+            .ok_or("Main window content view is missing")?;
+        let titled = native.styleMask().contains(NSWindowStyleMask::Titled);
+        let (buttons, container) = if titled {
+            let [Some(close), Some(mini), Some(zoom)] =
+                BUTTON_KINDS.map(|kind| native.standardWindowButton(kind))
+            else {
+                return Err("Native titlebar buttons are missing".into());
+            };
+            let container =
+                standard_container(&close).ok_or("Native titlebar container is missing")?;
+            ([close, mini, zoom], container)
+        } else {
+            let (buttons, overlay) =
+                existing_overlay(native).ok_or("Square window controls are missing")?;
+            attach_overlay(&content, &overlay);
+            (buttons, overlay)
+        };
+        let host = container
+            .superview()
+            .ok_or("Window controls are detached")?;
+        let hidden = !motion.visible;
+        if container.isHidden() != hidden {
+            container.setHidden(hidden);
+        }
+        for button in &buttons {
+            if button.isHidden() != hidden {
+                button.setHidden(hidden);
+            }
+            if button.alphaValue() != motion.opacity {
+                button.setAlphaValue(motion.opacity);
+            }
+        }
+        // Flush the system layout before applying the shell's window-relative anchor.
+        host.layoutSubtreeIfNeeded();
+        raise_controls(&container)?;
+        let spacing = button_spacing(&buttons[0], &buttons[1]);
+        let host_bounds = host.bounds();
+        let mut frame = container.frame();
+        frame.size.height = buttons[0].frame().size.height + motion.top;
+        frame.origin.y = if host.isFlipped() {
+            host_bounds.origin.y
+        } else {
+            host_bounds.origin.y + host_bounds.size.height - frame.size.height
+        };
+        if !titled {
+            frame.origin.x = host_bounds.origin.x;
+            frame.size.width = host_bounds.size.width;
+        }
+        if frame != container.frame() {
+            container.setFrame(frame);
+        }
+
+        let bounds = content.convertRect_toView(content.bounds(), None);
+        let left = bounds.origin.x + 28.0 + motion.offset;
+        // The shell's 18/34 inset values center the circles at 16/32 points.
+        let center_y = bounds.origin.y + bounds.size.height - (motion.top - 2.0);
+        for (index, button) in buttons.iter().enumerate() {
+            let parent = button.superview().ok_or("A window control is detached")?;
+            let size = button.convertRect_toView(button.bounds(), None).size;
+            let target = NSRect::new(
+                NSPoint::new(left + index as f64 * spacing, center_y - size.height / 2.0),
+                size,
+            );
+            let origin = parent.convertRect_fromView(target, None).origin;
+            if origin != button.frame().origin {
+                button.setFrameOrigin(origin);
+            }
+        }
+        Ok(())
     }
 
     pub(super) unsafe fn apply<R: Runtime>(
         window: &WebviewWindow<R>,
         native: &NSWindow,
         square: bool,
+        fullscreen: bool,
     ) -> Result<(), String> {
-        let fullscreen = window.is_fullscreen().unwrap_or(false);
-        if !square || fullscreen {
-            // Use this NSWindow's own buttons and titlebar tracking hierarchy.
-            // A factory-created NSButton in an ordinary NSView has no system
-            // grouped hover or window-management menu ownership.
-            CHROME.with(|chrome| {
-                if let Some(chrome) = chrome.borrow().as_ref() {
-                    chrome.titlebar.setHidden(true);
-                }
-            });
-            let mask = frame_style(native.styleMask(), false);
-            if native.styleMask() != mask {
-                native.setStyleMask(mask);
+        if fullscreen {
+            show_fullscreen_controls(native);
+        } else if square {
+            if let Err(error) = set_square_style(window, native) {
+                restore_titled(native);
+                return Err(error);
             }
-            native.setTitlebarAppearsTransparent(true);
-            for kind in [
-                NSWindowButton::CloseButton,
-                NSWindowButton::MiniaturizeButton,
-                NSWindowButton::ZoomButton,
-            ] {
-                if let Some(button) = native.standardWindowButton(kind) {
-                    button.setHidden(
-                        !fullscreen
-                            && !super::MAIN_CONTROLS_VISIBLE
-                                .load(std::sync::atomic::Ordering::Relaxed),
-                    );
-                    button.setAlphaValue(if fullscreen {
-                        1.0
-                    } else {
-                        f64::from_bits(
-                            super::MAIN_CONTROLS_OPACITY.load(std::sync::atomic::Ordering::Relaxed),
-                        )
-                    });
-                    if let Some(container) = container(&button) {
-                        container.setHidden(
-                            !fullscreen
-                                && !super::MAIN_CONTROLS_VISIBLE
-                                    .load(std::sync::atomic::Ordering::Relaxed),
-                        );
-                        container.setWantsLayer(true);
-                        let layer: Option<Retained<AnyObject>> = msg_send![&*container, layer];
-                        if let Some(layer) = layer {
-                            let _: () = msg_send![&*layer, setZPosition: 2.0_f64];
-                        }
-                    }
-                }
-            }
-            native.invalidateShadow();
-            return Ok(());
-        }
-        if CHROME.with(|chrome| chrome.borrow().is_none()) {
-            let originals = [
-                native.standardWindowButton(NSWindowButton::CloseButton),
-                native.standardWindowButton(NSWindowButton::MiniaturizeButton),
-                native.standardWindowButton(NSWindowButton::ZoomButton),
-            ];
-            let [Some(original_close), Some(original_mini), Some(original_zoom)] = originals else {
-                return Err("Native window controls are missing".into());
-            };
-            let original_parent = original_close
-                .superview()
-                .and_then(|view| view.superview())
-                .ok_or("Native titlebar container is missing")?;
-            let mtm = objc2::MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
-            let titlebar: Retained<ControlsView> =
-                msg_send![ControlsView::alloc(mtm), initWithFrame: original_parent.frame()];
-            let titlebar: Retained<NSView> = titlebar.into_super();
-            // AppKit relays out its standard titlebar during live resize. Our
-            // native buttons use a content-owned overlay anchored to the top,
-            // so no frame briefly lands at the system titlebar position.
-            titlebar.setAutoresizingMask(
-                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewMinYMargin,
-            );
-            let buttons = [
-                NSWindow::standardWindowButton_forStyleMask(
-                    NSWindowButton::CloseButton,
-                    native.styleMask(),
-                    mtm,
-                ),
-                NSWindow::standardWindowButton_forStyleMask(
-                    NSWindowButton::MiniaturizeButton,
-                    native.styleMask(),
-                    mtm,
-                ),
-                NSWindow::standardWindowButton_forStyleMask(
-                    NSWindowButton::ZoomButton,
-                    native.styleMask(),
-                    mtm,
-                ),
-            ];
-            let [Some(close), Some(mini), Some(zoom)] = buttons else {
-                return Err("AppKit could not create the standard window controls".into());
-            };
-            for (button, original) in [&close, &mini, &zoom].into_iter().zip([
-                &original_close,
-                &original_mini,
-                &original_zoom,
-            ]) {
-                button.setFrame(original.frame());
-                button.setHidden(original.isHidden());
-                button.setAlphaValue(original.alphaValue());
-                titlebar.addSubview(button);
-            }
-            let _: () = msg_send![&*close, setTarget: native];
-            let _: () = msg_send![&*close, setAction: sel!(performClose:)];
-            let _: () = msg_send![&*mini, setTarget: native];
-            let _: () = msg_send![&*mini, setAction: sel!(performMiniaturize:)];
-            let fullscreen_window = window.clone();
-            let target =
-                FullscreenTarget::alloc(mtm).set_ivars(FullscreenAction(Box::new(move || {
-                    // Tao's set_fullscreen prepares and restores a borderless
-                    // style mask. Calling NSWindow.toggleFullScreen directly
-                    // would bypass that preparation after removing Titled.
-                    let next = !fullscreen_window.is_fullscreen().unwrap_or(false);
-                    if let Err(error) = fullscreen_window.set_fullscreen(next) {
-                        log::warn!("Unable to toggle square-window fullscreen: {error}");
-                    }
-                })));
-            let target: Retained<FullscreenTarget> = msg_send![super(target), init];
-            let _: () = msg_send![&*zoom, setTarget: &*target];
-            let _: () = msg_send![&*zoom, setAction: sel!(toggleFullscreen:)];
-            // Publish ownership before changing style: AppKit may deliver
-            // resize/layout callbacks synchronously during setStyleMask.
-            CHROME.with(|chrome| {
-                *chrome.borrow_mut() = Some(SquareChrome {
-                    buttons: [close, mini, zoom],
-                    titlebar: titlebar.clone(),
-                    _fullscreen_target: target,
-                });
-            });
-        }
-        let titlebar = CHROME.with(|chrome| {
-            chrome
-                .borrow()
-                .as_ref()
-                .map(|chrome| chrome.titlebar.clone())
-        });
-        if let Some(titlebar) = titlebar {
-            let mask = frame_style(native.styleMask(), square);
-            if native.styleMask() != mask {
-                native.setStyleMask(mask);
-            }
-            native.setTitlebarAppearsTransparent(true);
-            let content = native
-                .contentView()
-                .ok_or("Window content view is missing")?;
-            content.addSubview(&titlebar);
-            // The native project and transparent shell paint at z=0 and z=1.
-            // Keep AppKit's real controls above the shell's sidebar surface.
-            titlebar.setWantsLayer(true);
-            let layer: Option<Retained<AnyObject>> = msg_send![&*titlebar, layer];
-            let layer = layer.ok_or("Native window controls layer is missing")?;
-            let _: () = msg_send![&*layer, setZPosition: 2.0_f64];
-            titlebar.setHidden(fullscreen);
-            for kind in [
-                NSWindowButton::CloseButton,
-                NSWindowButton::MiniaturizeButton,
-                NSWindowButton::ZoomButton,
-            ] {
-                if let Some(button) = native.standardWindowButton(kind) {
-                    button.setHidden(!fullscreen);
-                    if fullscreen {
-                        button.setAlphaValue(1.0);
-                    }
-                }
-            }
+        } else {
+            restore_titled(native);
         }
         native.invalidateShadow();
         Ok(())

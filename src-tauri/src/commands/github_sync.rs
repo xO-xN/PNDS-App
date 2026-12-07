@@ -43,6 +43,9 @@ pub enum GithubSyncRelation {
 pub struct GithubSyncStatus {
     supported: bool,
     template_backup_eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    template_audio_mode: Option<crate::types::AudioMode>,
     template_backup_pending: Option<GithubTemplateBackupPending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     initial_upload_pending: Option<Box<initial_upload::GithubInitialUploadSummary>>,
@@ -382,10 +385,10 @@ struct Project {
 }
 
 impl Project {
-    fn template_backup_eligible(&self) -> Result<bool> {
+    fn template_mode(&self) -> Result<Option<crate::types::AudioMode>> {
         match self.local.head.as_deref() {
-            Some(head) => self.git.can_verify_template(head).map_err(git_error),
-            None => Ok(false),
+            Some(head) => self.git.blank_template_mode(head).map_err(git_error),
+            None => Ok(None),
         }
     }
 }
@@ -694,6 +697,7 @@ fn cached_status(
     Ok(GithubSyncStatus {
         supported: true,
         template_backup_eligible: false,
+        template_audio_mode: None,
         template_backup_recovered: false,
         initial_upload_pending: if binding.is_none() && pending.is_none() {
             sync.initial_upload(app, &project.key)?
@@ -731,9 +735,11 @@ async fn status_with_template_backup_eligibility(
         && status.template_backup_pending.is_none()
         && status.initial_upload_pending.is_none()
     {
-        status.template_backup_eligible = blocking(move || project.template_backup_eligible())
+        let mode = blocking(move || project.template_mode())
             .await
-            .unwrap_or(false);
+            .unwrap_or(None);
+        status.template_audio_mode = mode;
+        status.template_backup_eligible = mode.is_some();
     }
     Ok(status)
 }
@@ -766,6 +772,7 @@ fn completed_status(
     GithubSyncStatus {
         supported: true,
         template_backup_eligible: false,
+        template_audio_mode: None,
         template_backup_recovered: false,
         template_backup_pending: None,
         initial_upload_pending: None,
@@ -879,6 +886,7 @@ pub async fn github_sync_status(
             return Ok(GithubSyncStatus {
                 supported: false,
                 template_backup_eligible: false,
+                template_audio_mode: None,
                 template_backup_recovered: false,
                 template_backup_pending: None,
                 initial_upload_pending: None,
@@ -982,16 +990,15 @@ async fn verify_template_version(
         .map(|intent| &intent.head)
         .or(project.local.head.as_ref())
         .cloned();
-    let project = blocking(move || {
-        let eligible = head
+    let (project, mode) = blocking(move || {
+        let mode = head
             .as_deref()
-            .map(|head| project.git.can_verify_template(head))
+            .map(|head| project.git.blank_template_mode(head))
             .transpose()
-            .map_err(git_error)?;
-        if eligible != Some(true) {
-            return Err(GithubError::Unsupported);
-        }
-        Ok(project)
+            .map_err(git_error)?
+            .flatten()
+            .ok_or(GithubError::Unsupported)?;
+        Ok((project, mode))
     })
     .await?;
 
@@ -1008,31 +1015,34 @@ async fn verify_template_version(
     }
     let access = remote.access.ok_or(GithubError::AccessDenied)?;
     let account_id = access.account.id.clone();
-    let (project, verification) = if auth.official_template_source(&access, &repository).await? {
-        let target = repository.clone();
-        let (project, access, verification) = blocking(move || {
-            let verification = project
-                .git
-                .verify_template(&target, access.token(), branch.as_deref())
-                .map_err(git_error)?;
-            Ok((project, access, verification))
-        })
-        .await?;
-        if matches!(verification, GithubTemplateVerification::Ready { .. }) {
-            let latest = auth
-                .authorized_repository(&access, &repository.full_name)
-                .await?;
-            if !latest.can_push || latest.id != repository.id {
-                return Err(GithubError::AccessDenied);
+    let (project, verification) =
+        if auth.official_template_source(&access, &repository).await? == Some(mode) {
+            let target = repository.clone();
+            let (project, access, verification) = blocking(move || {
+                let verification = project
+                    .git
+                    .verify_template(&target, access.token(), branch.as_deref(), mode)
+                    .map_err(git_error)?;
+                Ok((project, access, verification))
+            })
+            .await?;
+            if matches!(verification, GithubTemplateVerification::Ready { .. }) {
+                let latest = auth
+                    .authorized_repository(&access, &repository.full_name)
+                    .await?;
+                if !latest.can_push || latest.id != repository.id {
+                    return Err(GithubError::AccessDenied);
+                }
+                if latest != repository
+                    || auth.official_template_source(&access, &repository).await? != Some(mode)
+                {
+                    return Err(GithubError::Conflict);
+                }
             }
-            if latest != repository || !auth.official_template_source(&access, &repository).await? {
-                return Err(GithubError::Conflict);
-            }
-        }
-        (project, verification)
-    } else {
-        (project, GithubTemplateVerification::NotOfficialTemplate)
-    };
+            (project, verification)
+        } else {
+            (project, GithubTemplateVerification::NotOfficialTemplate)
+        };
     if let Some(intent) = resume {
         template_backup::still_current_template_version(
             app,

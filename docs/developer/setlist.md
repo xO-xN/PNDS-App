@@ -8,7 +8,7 @@ v1.4.0（#59 导出、#63 导入，spec #57）。演出文件夹的移交机制�
 
 ```text
 <导出目录>/
-├── <name>-<version>.pnds   # 每个成员工程一份，文件名与 .pnds 打包规则一致
+├── <name>-<version>.pnds   # 每张卡当前所选版本一份
 ├── …
 ├── set.json                # 演出描述（人可读、可手改）
 └── README.md              # 文件夹自述（文件夹名 + 简介，#126；导入时读回简介）
@@ -25,14 +25,15 @@ v1.4.0（#59 导出、#63 导入，spec #57）。演出文件夹的移交机制�
 
 ## 导出链路
 
+导出在打开目录选择器前读取目标列表的卡片顺序及待加载路径。每张工程包卡只导出所选版本。手选与默认选版都走侧栏相同的衍生逻辑。正在运行的会话仍持有自己的版本。
+
 ```
 侧栏当前用户编组下拉右键 →「导出演出文件夹…」（Sidebar 上下文菜单）
   └─ src/lib/setlist-export.ts   exportSetlistFolder(folderId)
        ├─ plugin-dialog 选目录（取消 = 什么都不发生）
        ├─ commands.getSetlistExportInfo(paths)   ← 描述即打包性预检（Rust）
        ├─ 重复身份检查（duplicateSetlistIdentity）→ 拒绝
-       ├─ 包文件名查重（`.pnds` 名源自 name+version，不同工程同名同版本
-       │   会静默互相覆盖）→ 拒绝
+       ├─ 同名包使用原生预检分配的唯一文件名
        ├─ 组装 + serializeSetlist（显示名走 display-names 的唯一命名规则；
        │   oscTarget 来自 preferences.oscTargets[manifest id]）
        ├─ composeSetlistReadme（文件夹名 + 简介 → README.md，#126；README.txt 退役）
@@ -44,8 +45,8 @@ v1.4.0（#59 导出、#63 导入，spec #57）。演出文件夹的移交机制�
 ```
 
 - UI 门控：空文件夹与「工具」文件夹的菜单项禁用并显示原因（沿用禁用项必给原因的既有模式）；
-- Rust 侧 `src-tauri/src/project/setlist.rs`（path-based，tempdir 可测）：`describe_projects` 逐个过 `validate_packable`（与打包同一道门）；`export_setlist` 逐个 `pack_project_to`（`project/bundle.rs` 提取出的显式输出路径 pack 核心，staging 隔离同打包），文本文件最后写（`set.json` 落盘即代表它描述的产物已就位），**任一步失败移除本次写入的全部产物**——不留「看起来完整」的半成品目录；
-- 同名产物（重导出到同一目录）覆盖——重导出拥有该目录的自己产物。
+- Rust 在预检和导出中使用同一份命名规则。同名同版本的不同工程依列表顺序加序号，`set.json` 记录实际文件名。打包在临时目录完成，逐个核对包内 ID 和版本后才发布，最后写入 `set.json`。
+- 重导出替换同名旧产物。发布失败时恢复本次已替换的旧文件。
 
 ## 导入链路（#63）
 
@@ -57,8 +58,8 @@ src/lib/setlist-import.ts   importSetlistDirectory(dir) → boolean
   ├─ parseSetlist（纯逻辑缝校验 set.json）→ 可读错误
   ├─ matchSetlistBundles（纯逻辑缝）      ← 身份匹配，缺包点名拒绝
   ├─ parseIntroFromSetlistReadme（#126）  ← README.md 读回文件夹简介（旧导出=空态）
-  ├─ 逐个 commands.installBundle(file)    ← 现有安装管线，绝不第三种安装行为；
-  │                                        失败即中止在索引重建之前
+  ├─ 逐个 commands.installBundle(file, identity) ← 安装发布前核对包内 ID 和版本
+  ├─ 确认每个已安装槽位的精确 ID 和版本后重建索引
   ├─ replaceProjectIndex(paths, folders, names)（v1.3.2 预留缝，见
   │   state-management.md——批量即加载、绕过每目录上限、App 内容随行）
   ├─ 逐工程 updateOscTarget（唯一随行设置；手改垃圾值经 isValidOscTarget 拒收）

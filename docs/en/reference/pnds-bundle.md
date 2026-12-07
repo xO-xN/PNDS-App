@@ -25,11 +25,17 @@ The default file name is a sanitized `<name>-<version>.pnds`. Choose a destinati
 
 ## Installation
 
-Open the file by double-clicking, dragging it into the App or using `⌘O`. The App validates the format and project before publishing to `bundles/<id>-<version>/`, then loads it as a project directory. Stop a session that owns the slot before replacing it. A failed installation preserves the installed files. Removing an installed project reclaims its extracted directory.
+In Performance Mode, open a bundle by double-clicking it, dragging it into the App, or using `⌘O`. The App validates the archive and project before adding it to the current list. The exact manifest `id` and `version` identify the installation slot. Historical slots at `bundles/<id>-<version>/` can be reinstalled in place. If distinct identities produce the same directory name, the App creates a separate slot. The App protects versions that are running or open in the Creation workspace and preserves installed files when installation fails. Removing a version reclaims its extracted directory and keeps the original `.pnds` file.
+
+## Bundle reading in Creation
+
+Use the open panel, drag a `.pnds` onto the workspace or open it from Finder while the App is in Creation mode. A validated read-only workspace lets you inspect the package. **Create project from bundle** copies the packaged project files to a fresh folder under the selected parent and records an independent local Git baseline. The manifest ID and version carry over. Bump the manifest version when repackaging modified content.
 
 ## Version semantics: any content change must bump the version
 
 Increment the manifest `version` after changing content. The same `id` and `version` share an installation slot, which reinstalling replaces. Each value must be one path segment, excluding slash, backslash and `..`.
+
+Performance Mode groups installed versions by project ID within each list. Each card defaults to its highest semantic version, or the first listed version when every version uses a legacy format. Use the card’s arrow to pick a version or return to **Use latest**. Manual choices last until the App exits. Load switches the actual running version. Dragging a card moves all its versions. A setlist exports the version currently selected on each card.
 
 ## Distribution
 

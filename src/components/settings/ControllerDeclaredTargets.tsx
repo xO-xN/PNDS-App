@@ -18,11 +18,11 @@ export function ControllerDeclaredTargets({
   const [failed, setFailed] = useState(false)
   return (
     <SettingsGroup title={t('controllerMapping.projectTargets')}>
-      <ul className="controller-mapping-list">
+      <ul className="controller-mapping-list" role="list">
         {targets.map(target => (
           <li key={target.id} className="controller-mapping-row">
-            <div>
-              <div>{target.name}</div>
+            <div className="controller-mapping-identity">
+              <div className="controller-mapping-name">{target.name}</div>
               {pending === target.id && (
                 <small role="status">
                   {t('controllerMapping.waitForInput')}
@@ -32,6 +32,8 @@ export function ControllerDeclaredTargets({
             <Button
               type="button"
               variant="outline"
+              size="sm"
+              className="controller-mapping-action"
               aria-label={t('controllerMapping.learnTarget', {
                 name: target.name,
               })}
@@ -47,7 +49,11 @@ export function ControllerDeclaredTargets({
           </li>
         ))}
       </ul>
-      {failed && <p role="alert">{t('controllerMapping.targetUnavailable')}</p>}
+      {failed && (
+        <p role="alert" className="controller-settings-message">
+          {t('controllerMapping.targetUnavailable')}
+        </p>
+      )}
     </SettingsGroup>
   )
 }

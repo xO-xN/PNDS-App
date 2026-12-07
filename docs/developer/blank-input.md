@@ -39,13 +39,11 @@ server current-owner release provides the independent disconnect boundary.
 
 Identity/connection enablement and recording start admission are separate.
 `setEnabled(false)` still cancels owned input on genuine identity/transport loss.
-`setStartsAllowed(false)` only suppresses new starts during known pure playback;
-it never clears an already owned gesture. The server remains authoritative for
-recording admission. Playback restore and release publish only the live gesture
-IDs actually cleared, and `cancel(ids)` targets those contacts. FIFO-delayed old
-playback/end facts therefore cannot inject a cancel into a successor recording,
-while normal playback clears its old held input and ordinary Record stop keeps
-its genuine live held state for the next seed.
+`setStartsAllowed(false)` suppresses new starts when the server's
+`liveInputAllowed` flag is false. Blank's standard playback keeps existing live
+gestures and accepts new starts from admitted performers. When the server clears
+live input during cleanup, it publishes the affected gesture IDs. `cancel(ids)`
+targets those contacts so delayed cleanup notices are safe across operations.
 
 The agreed public test seam is create/open/save -> actual generated Node and
 Socket.IO -> actual HTML-listed browser scripts. `blank_input.rs` edits real

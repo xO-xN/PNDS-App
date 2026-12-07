@@ -35,7 +35,8 @@ it('does not save an invalid email and clears the error when it is corrected', a
   await user.clear(email)
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   await user.type(email, 'corrected@example.com')
-  await user.tab()
+  await user.keyboard('{Enter}')
+  expect(email).not.toHaveFocus()
   await waitFor(() =>
     expect(commands.savePreferences).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({

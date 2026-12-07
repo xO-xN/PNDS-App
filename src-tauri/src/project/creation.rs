@@ -25,6 +25,10 @@ pub use baselines::{HandoffBaselineCatalog, HandoffComparison};
 #[cfg(test)]
 mod baselines_tests;
 mod blank;
+mod bundle_workspace;
+pub(crate) use bundle_workspace::BUNDLE_PREVIEWS_DIR;
+#[cfg(test)]
+mod bundle_workspace_tests;
 #[cfg(feature = "blank-template-export")]
 pub use blank::github_template::export as export_blank_template;
 #[cfg(test)]
@@ -125,7 +129,7 @@ mod modules_motion_tests;
 mod modules_tests;
 #[cfg(test)]
 mod parameters_tests;
-pub use blank::NewProjectOptions;
+pub use blank::{init_blank_project, BlankProject, NewProjectOptions};
 pub use changes::CreationFileChange;
 pub use compile::{SynthdefCompileReport, SynthdefCompiler};
 pub use libraries::{CreationLibraryAdoption, CreationLibraryCatalog, CreationLibraryResult};
@@ -173,6 +177,12 @@ impl CreationError {
             code,
             detail: detail.into(),
         }
+    }
+}
+
+impl std::fmt::Display for CreationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
     }
 }
 
@@ -291,6 +301,7 @@ pub enum CreationContent {
 }
 
 struct OpenProject {
+    bundle_snapshot: Option<tempfile::TempDir>,
     merge_active: bool,
     merge_audio_grants: std::cell::RefCell<Vec<git_merge::GitMergeAudioGrant>>,
     descriptor: CreationProject,
@@ -362,6 +373,16 @@ impl CreationAccess {
         Ok(self.current(identity, protection)?.descriptor.clone())
     }
 
+    pub(crate) fn editable_descriptor(
+        &self,
+        identity: &str,
+        protection: &Protection,
+    ) -> Result<CreationProject, CreationError> {
+        let project = self.current(identity, protection)?;
+        ensure_folder_source(project)?;
+        Ok(project.descriptor.clone())
+    }
+
     pub fn manifest(
         &self,
         identity: &str,
@@ -399,6 +420,7 @@ impl CreationAccess {
             .open(&root)
             .map_err(io_error)?;
         let candidate = OpenProject {
+            bundle_snapshot: None,
             merge_active: false,
             merge_audio_grants: Default::default(),
             descriptor: CreationProject {
@@ -456,7 +478,8 @@ impl CreationAccess {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         candidate.watch = candidate.watch_versions(&files)?;
         self.generation += 1;
-        candidate.merge_active = git_merge::has_candidate(&candidate)?;
+        candidate.merge_active = candidate.descriptor.source == CreationSource::Folder
+            && git_merge::has_candidate(&candidate)?;
         let merge_pending = candidate.merge_active.then_some(true);
         let descriptor = candidate.descriptor.clone();
         self.prepared = Some(candidate);
@@ -490,12 +513,16 @@ impl CreationAccess {
 
     pub fn commit(&mut self, identity: &str, protection: &Protection) -> Result<(), CreationError> {
         self.prepared_project(identity, protection)?;
-        self.activate_prepared(identity)
+        self.activate_prepared(identity)?;
+        Ok(())
     }
 
     /// Called only after validation under the creation access lock. No disk
     /// I/O belongs inside the runtime-generation critical section.
-    pub(crate) fn activate_prepared(&mut self, identity: &str) -> Result<(), CreationError> {
+    pub(crate) fn activate_prepared(
+        &mut self,
+        identity: &str,
+    ) -> Result<Option<tempfile::TempDir>, CreationError> {
         if !self
             .prepared
             .as_ref()
@@ -506,15 +533,20 @@ impl CreationAccess {
                 "The prepared project expired",
             ));
         }
-        if let Some(project) = self.project.as_ref() {
+        if let Some(project) = self
+            .project
+            .as_ref()
+            .filter(|project| project.descriptor.source == CreationSource::Folder)
+        {
             if let Some(id) = git_merge::before_project_change(project)? {
                 self.git_merge_seen.remove(&id);
             }
         }
         self.cancel_assistant_operations(None);
-        self.project = self.prepared.take();
+        let retired = std::mem::replace(&mut self.project, self.prepared.take());
         self.last_change = None;
-        Ok(())
+        // Bundle cleaning can be expensive, so return it outside the runtime lock.
+        Ok(retired.and_then(|project| project.bundle_snapshot))
     }
 
     pub fn close(&mut self, identity: &str) {
@@ -1167,7 +1199,7 @@ fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, CreationError> {
     Ok(bytes)
 }
 
-fn image_mime(path: &str) -> Option<&'static str> {
+pub(crate) fn image_mime(path: &str) -> Option<&'static str> {
     match Path::new(path)
         .extension()?
         .to_str()?

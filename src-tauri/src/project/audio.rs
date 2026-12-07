@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use crate::project::manifest::ScsynthConfig;
 use crate::types::AppPreferences;
 
+pub(crate) mod capture;
+pub(crate) mod external_volume;
 pub(crate) mod spectrum;
 
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +37,8 @@ pub(super) struct ScsynthStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AudioOutputDevice {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
     pub is_default: bool,
     pub max_output_channels: u32,
 }
@@ -51,6 +55,7 @@ pub struct AudioDeviceCapabilities {
 pub struct DeviceCapability {
     /// Final output device (the selected one, or the system default).
     pub name: String,
+    pub uid: Option<String>,
     /// H: output channels usable at the project sample rate.
     pub channels: u32,
 }
@@ -65,8 +70,22 @@ pub struct ChannelPlan {
     pub device_channels: u32,
     /// K: channels actually bridged to hardware, min(N, H).
     pub bridged_channels: u32,
-    /// B: first private project bus; equals K.
+    /// B: first private project bus, after all reserved hardware buses.
     pub private_bus_start: u32,
+    /// Physical output index for the first master node.
+    #[serde(default)]
+    #[specta(optional)]
+    pub hardware_output_start: u32,
+    /// Number of hardware input buses opened by this run.
+    #[serde(default)]
+    #[specta(optional)]
+    pub input_channels: u32,
+}
+
+impl ChannelPlan {
+    pub fn hardware_output_channels(&self) -> u32 {
+        self.hardware_output_start + self.bridged_channels
+    }
 }
 
 /// §7.1: N/H/K/B. A channel-poor device (H < N) is bridged partially —
@@ -78,6 +97,8 @@ pub fn channel_plan(project_channels: u32, device_channels: u32) -> ChannelPlan 
         device_channels,
         bridged_channels: k,
         private_bus_start: k,
+        hardware_output_start: 0,
+        input_channels: 0,
     }
 }
 
@@ -126,13 +147,26 @@ pub fn refresh_output_devices(sample_rate: u32) -> Result<AudioDeviceCapabilitie
 fn enumerate_output_devices(sample_rate: u32) -> Result<AudioDeviceCapabilities, String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = cpal::default_host();
-    let default_name = host.default_output_device().map(|d| d.to_string());
+    let default_device = host.default_output_device();
+    let default_uid = default_device.as_ref().and_then(|d| d.id().ok());
+    let default_name = default_device
+        .and_then(|device| device.description().ok().map(|desc| desc.name().to_owned()));
     let mut devices = Vec::new();
     for device in host
         .output_devices()
         .map_err(|e| format!("Failed to enumerate audio output devices: {e}"))?
     {
-        let name = device.to_string();
+        let Ok(description) = device.description() else {
+            continue;
+        };
+        let name = description.name().to_owned();
+        let id = device.id().ok();
+        if id
+            .as_ref()
+            .is_some_and(|id| capture::is_managed_uid(id.id()))
+        {
+            continue;
+        }
         match device.supported_output_configs() {
             Ok(ranges) => {
                 let channels = select_max_channels(
@@ -140,8 +174,12 @@ fn enumerate_output_devices(sample_rate: u32) -> Result<AudioDeviceCapabilities,
                     sample_rate,
                 );
                 devices.push(AudioOutputDevice {
-                    is_default: default_name.as_deref() == Some(name.as_str()),
+                    is_default: match (&default_uid, &id) {
+                        (Some(default), Some(id)) => default == id,
+                        _ => default_name.as_deref() == Some(name.as_str()),
+                    },
                     name,
+                    uid: id.map(|id| id.id().to_owned()),
                     max_output_channels: channels,
                 });
             }
@@ -235,26 +273,63 @@ pub fn resolve_in_list(
     list: &AudioDeviceCapabilities,
     device: Option<&str>,
 ) -> Result<DeviceCapability, String> {
-    let found = match device {
-        Some(name) => {
-            let mut matching = list.devices.iter().filter(|d| d.name == name);
-            let device = matching.next().ok_or_else(|| {
-                format!(
-                    "Output device \"{name}\" is not available at {} Hz",
-                    list.sample_rate
-                )
-            })?;
-            if matching.next().is_some() {
-                return Err(format!("audio.errors.duplicateDeviceName: {name}"));
-            }
-            device
+    resolve_output(list, device, None)
+}
+
+fn check_engine_device_name(
+    name: &str,
+    names: impl Iterator<Item = impl AsRef<str>>,
+) -> Result<(), String> {
+    match names
+        .filter(|candidate| candidate.as_ref() == name)
+        .take(2)
+        .count()
+    {
+        1 => Ok(()),
+        0 => Err(format!("audio.errors.outputUnavailable: {name}")),
+        _ => Err(format!("audio.errors.duplicateDeviceName: {name}")),
+    }
+}
+
+pub(super) fn require_unique_engine_device_name(name: &str) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    let devices = cpal::default_host()
+        .devices()
+        .map_err(|error| format!("audio.errors.outputUnavailable: {error}"))?;
+    let names = devices
+        .filter_map(|device| device.description().ok())
+        .map(|description| description.name().to_owned());
+    check_engine_device_name(name, names)
+}
+
+pub(crate) fn resolve_output(
+    list: &AudioDeviceCapabilities,
+    name: Option<&str>,
+    uid: Option<&str>,
+) -> Result<DeviceCapability, String> {
+    let found = if let Some(uid) = uid {
+        list.devices.iter().find(|d| d.uid.as_deref() == Some(uid))
+    } else if let Some(name) = name {
+        let mut matching = list.devices.iter().filter(|d| d.name == name);
+        let device = matching.next();
+        if matching.next().is_some() {
+            return Err(format!("audio.errors.duplicateDeviceName: {name}"));
         }
-        None => list
-            .devices
-            .iter()
-            .find(|d| d.is_default)
-            .ok_or("No system default output device is available")?,
-    };
+        device
+    } else {
+        list.devices.iter().find(|d| d.is_default)
+    }
+    .ok_or_else(|| {
+        let rate = list.sample_rate;
+        match name {
+            Some(name) => format!("Output device \"{name}\" is not available at {rate} Hz"),
+            None if uid.is_some() => {
+                format!("The selected output device is not available at {rate} Hz")
+            }
+            None => "No system default output device is available".into(),
+        }
+    })?;
     if found.max_output_channels == 0 {
         return Err(format!(
             "Output device \"{}\" has no output channels at {} Hz",
@@ -263,6 +338,7 @@ pub fn resolve_in_list(
     }
     Ok(DeviceCapability {
         name: found.name.clone(),
+        uid: found.uid.clone(),
         channels: found.max_output_channels,
     })
 }
@@ -283,7 +359,7 @@ pub const MASTER_NODE_BASE: i32 = RESERVED_NODE_ID_MIN + 1;
 pub const MAX_MASTER_INSTANCES: u32 = 64;
 
 pub const MASTER_SYNTHDEF_NAME: &str = "pndsMaster";
-pub const DEFAULT_VOLUME_PERCENT: f32 = 80.0;
+pub const DEFAULT_VOLUME_PERCENT: f32 = 100.0;
 
 const SCSYNTH_BOOT_TIMEOUT: Duration = Duration::from_secs(10);
 const OSC_REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -374,18 +450,24 @@ pub fn with_effective_sample_rate(cfg: &ScsynthConfig, prefs: &AppPreferences) -
 /// flags are testable without spawning a process.
 pub fn scsynth_args(
     cfg: &ScsynthConfig,
-    hw_output_channels: u32,
+    plan: &ChannelPlan,
     port: u16,
     plugins: &Path,
     device: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
         "-i".to_string(),
-        "0".to_string(),
+        plan.input_channels.to_string(),
         "-o".to_string(),
-        hw_output_channels.to_string(),
-        "-S".to_string(),
-        cfg.sample_rate.to_string(),
+        plan.hardware_output_channels().to_string(),
+    ];
+    if plan.input_channels == 0 {
+        args.extend(["-S".to_string(), cfg.sample_rate.to_string()]);
+    }
+    // Capture routes negotiate the nominal rate in CoreAudio before boot.
+    // Avoid entering upstream's explicit-rate branch if a named device
+    // vanishes and the server attempts its default-device fallback.
+    args.extend([
         "-z".to_string(),
         cfg.block_size.to_string(),
         "-a".to_string(),
@@ -396,7 +478,7 @@ pub fn scsynth_args(
         "127.0.0.1".to_string(),
         "-U".to_string(),
         plugins.to_string_lossy().into_owned(),
-    ];
+    ]);
     if let Some(name) = device {
         args.extend(["-H".to_string(), name.to_string()]);
     }
@@ -412,13 +494,13 @@ pub fn scsynth_args(
 pub fn scsynth_command(
     binary: &Path,
     cfg: &ScsynthConfig,
-    hw_output_channels: u32,
+    plan: &ChannelPlan,
     port: u16,
     plugins: &Path,
     device: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(binary);
-    cmd.args(scsynth_args(cfg, hw_output_channels, port, plugins, device))
+    cmd.args(scsynth_args(cfg, plan, port, plugins, device))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -435,9 +517,16 @@ pub fn spawn_scsynth(
     plugins: &Path,
     device: Option<&str>,
 ) -> Result<Child, String> {
-    scsynth_command(binary, cfg, hw_output_channels, port, plugins, device)
-        .spawn()
-        .map_err(|e| format!("Failed to start scsynth: {e}"))
+    scsynth_command(
+        binary,
+        cfg,
+        &channel_plan(hw_output_channels, hw_output_channels),
+        port,
+        plugins,
+        device,
+    )
+    .spawn()
+    .map_err(|e| format!("Failed to start scsynth: {e}"))
 }
 
 /// Issue #92, revised 2026-08-30 after field measurement: the
@@ -770,25 +859,41 @@ impl OscClient {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BootReadiness {
+    Ready,
+    Cancelled,
+}
+
 /// §8 step 4: wait until scsynth answers /status (it is fully booted).
 /// Fails fast when the process exits during boot (e.g. an output-only
 /// device rejected by -H) instead of waiting out the full timeout. The
 /// failure carries its shape (issue #92) — exit status vs timeout — so the
 /// caller can classify it for the transient-crash gate.
-pub fn wait_for_scsynth(client: &OscClient, child: &mut Child) -> Result<(), BootWaitFailure> {
+pub(super) fn wait_for_scsynth(
+    client: &OscClient,
+    child: &mut Child,
+    cancelled: impl Fn() -> bool,
+) -> Result<BootReadiness, BootWaitFailure> {
     let deadline = Instant::now() + SCSYNTH_BOOT_TIMEOUT;
     loop {
+        if cancelled() {
+            return Ok(BootReadiness::Cancelled);
+        }
         client
             .send(OscMessage {
                 addr: "/status".to_string(),
                 args: vec![],
             })
             .map_err(BootWaitFailure::Osc)?;
-        if client
+        let ready = client
             .wait_for("/status.reply", Duration::from_millis(500))
-            .is_ok()
-        {
-            return Ok(());
+            .is_ok();
+        if cancelled() {
+            return Ok(BootReadiness::Cancelled);
+        }
+        if ready {
+            return Ok(BootReadiness::Ready);
         }
         if let Ok(Some(status)) = child.try_wait() {
             return Err(BootWaitFailure::Exited(status));
@@ -802,9 +907,13 @@ pub fn wait_for_scsynth(client: &OscClient, child: &mut Child) -> Result<(), Boo
 /// §7.4: (node ID, input bus, hardware output bus) for master instance `i`.
 /// Instance `i` reads private bus `B + i` and writes hardware bus `i`.
 /// Pure so the mapping and reserved-range invariant are testable.
-pub fn master_instance_spec(k: u32, b: u32, i: u32) -> (i32, i32, i32) {
-    debug_assert!(i < k && k <= MAX_MASTER_INSTANCES);
-    (MASTER_NODE_BASE + i as i32, (b + i) as i32, i as i32)
+pub fn master_instance_spec(plan: &ChannelPlan, i: u32) -> (i32, i32, i32) {
+    debug_assert!(i < plan.bridged_channels && plan.bridged_channels <= MAX_MASTER_INSTANCES);
+    (
+        MASTER_NODE_BASE + i as i32,
+        (plan.private_bus_start + i) as i32,
+        (plan.hardware_output_start + i) as i32,
+    )
 }
 
 /// §8 steps 8–9 (internal): load the mono pndsMaster SynthDef, create the
@@ -816,16 +925,16 @@ pub fn master_instance_spec(k: u32, b: u32, i: u32) -> (i32, i32, i32) {
 pub fn create_master_stage(
     client: &OscClient,
     synthdef: &Path,
-    k: u32,
-    private_bus_start: u32,
+    plan: &ChannelPlan,
     gain: f32,
 ) -> Result<(), String> {
+    let k = plan.bridged_channels;
     if k == 0 || k > MAX_MASTER_INSTANCES {
         return Err(format!(
             "Master stage needs 1..={MAX_MASTER_INSTANCES} instances, got {k}"
         ));
     }
-    let result = create_master_stage_inner(client, synthdef, k, private_bus_start, gain);
+    let result = create_master_stage_inner(client, synthdef, plan, gain);
     if result.is_err() {
         // Best effort: never leave a partial master stage behind.
         let _ = client.send(OscMessage {
@@ -839,10 +948,10 @@ pub fn create_master_stage(
 fn create_master_stage_inner(
     client: &OscClient,
     synthdef: &Path,
-    k: u32,
-    private_bus_start: u32,
+    plan: &ChannelPlan,
     gain: f32,
 ) -> Result<(), String> {
+    let k = plan.bridged_channels;
     client.send(OscMessage {
         addr: "/d_load".to_string(),
         args: vec![OscType::String(synthdef.to_string_lossy().to_string())],
@@ -862,7 +971,7 @@ fn create_master_stage_inner(
     })?;
 
     for i in 0..k {
-        let (node_id, in_bus, out_bus) = master_instance_spec(k, private_bus_start, i);
+        let (node_id, in_bus, out_bus) = master_instance_spec(plan, i);
         client.send(OscMessage {
             addr: "/s_new".to_string(),
             args: vec![
@@ -894,7 +1003,7 @@ fn create_master_stage_inner(
     let instances = query_group_children(client, MASTER_GROUP_ID)
         .map_err(|e| format!("Master stage verification failed: {e}"))?;
     for i in 0..k {
-        let (node_id, _, _) = master_instance_spec(k, private_bus_start, i);
+        let (node_id, _, _) = master_instance_spec(plan, i);
         if !instances.contains(&node_id) {
             return Err(format!(
                 "Master instance {i}/{k} (node {node_id}) was not created"
@@ -902,9 +1011,11 @@ fn create_master_stage_inner(
         }
     }
     log::info!(
-        "Master stage ready (group {MASTER_GROUP_ID}, {k} mono instances, bus {private_bus_start}..{} -> hw 0..{}, gain={gain})",
-        private_bus_start + k - 1,
-        k - 1
+        "Master stage ready (group {MASTER_GROUP_ID}, {k} mono instances, bus {}..{} -> hw {}..{}, gain={gain})",
+        plan.private_bus_start,
+        plan.private_bus_start + k - 1,
+        plan.hardware_output_start,
+        plan.hardware_output_channels() - 1,
     );
     Ok(())
 }
@@ -1004,7 +1115,7 @@ pub fn quit_scsynth(client: &OscClient, release_master: bool) {
     }
 }
 
-/// §7.5 volume curve (N <= 2): linear in dB. `100% = 0 dB`, `80% = -6 dB`,
+/// §7.5 volume curve: linear in dB. `100% = 0 dB`, `80% = -6 dB`,
 /// `0%` = mute. Intermediate values interpolate in dB.
 pub fn volume_percent_to_gain(percent: f32) -> f32 {
     let p = percent.clamp(0.0, 100.0);
@@ -1140,6 +1251,36 @@ mod tests {
     }
 
     #[test]
+    fn scsynth_boot_discards_a_status_reply_received_after_cancellation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let client = OscClient::connect(&server.local_addr().unwrap().to_string()).unwrap();
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+                child.wait().unwrap();
+                wait_for_scsynth(&client, &mut child, || cancelled.load(Ordering::Acquire))
+            });
+            let mut probe = [0_u8; 128];
+            let (size, peer) = server.recv_from(&mut probe).unwrap();
+            let (_, OscPacket::Message(message)) =
+                rosc::decoder::decode_udp(&probe[..size]).unwrap()
+            else {
+                panic!("scsynth boot should poll /status");
+            };
+            assert_eq!(message.addr, "/status");
+            cancelled.store(true, Ordering::Release);
+            server.send_to(&status_reply(), peer).unwrap();
+            assert_eq!(waiter.join().unwrap().unwrap(), BootReadiness::Cancelled);
+        });
+    }
+
+    #[test]
     fn check_status_does_not_reuse_a_reply_queued_after_the_previous_timeout() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         server
@@ -1245,16 +1386,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_in_list_rejects_ambiguous_saved_name() {
+    fn direct_engine_route_requires_a_unique_device_name() {
+        let name = "USB Interface";
+        assert!(check_engine_device_name(name, [name, "Built-in"].into_iter()).is_ok());
+        assert_eq!(
+            check_engine_device_name(name, [name, "Built-in", name].into_iter()).unwrap_err(),
+            "audio.errors.duplicateDeviceName: USB Interface"
+        );
+        assert_eq!(
+            check_engine_device_name(name, ["Built-in"].into_iter()).unwrap_err(),
+            "audio.errors.outputUnavailable: USB Interface"
+        );
+    }
+
+    #[test]
+    fn resolve_output_rejects_ambiguous_saved_name_and_accepts_uid() {
         let list = AudioDeviceCapabilities {
             sample_rate: 48_000,
             devices: vec![
                 AudioOutputDevice {
+                    uid: Some("first".into()),
                     name: "USB Interface".into(),
                     is_default: true,
                     max_output_channels: 2,
                 },
                 AudioOutputDevice {
+                    uid: Some("second".into()),
                     name: "USB Interface".into(),
                     is_default: false,
                     max_output_channels: 4,
@@ -1263,9 +1420,12 @@ mod tests {
         };
         let name = Some("USB Interface");
         assert_eq!(
-            resolve_in_list(&list, name).err().as_deref(),
+            resolve_output(&list, name, None).err().as_deref(),
             Some("audio.errors.duplicateDeviceName: USB Interface")
         );
+        let selected = resolve_output(&list, name, Some("second")).unwrap();
+        assert_eq!(selected.uid.as_deref(), Some("second"));
+        assert_eq!(selected.channels, 4);
     }
 
     #[test]
@@ -1274,16 +1434,19 @@ mod tests {
             sample_rate: 48_000,
             devices: vec![
                 AudioOutputDevice {
+                    uid: None,
                     name: "Built-in".to_string(),
                     is_default: true,
                     max_output_channels: 2,
                 },
                 AudioOutputDevice {
+                    uid: None,
                     name: "Interface".to_string(),
                     is_default: false,
                     max_output_channels: 16,
                 },
                 AudioOutputDevice {
+                    uid: None,
                     name: "Muted".to_string(),
                     is_default: false,
                     max_output_channels: 0,
@@ -1304,6 +1467,7 @@ mod tests {
         let capabilities = |name: &str, channels| AudioDeviceCapabilities {
             sample_rate: 48_000,
             devices: vec![AudioOutputDevice {
+                uid: None,
                 name: name.into(),
                 is_default: true,
                 max_output_channels: channels,
@@ -1405,7 +1569,13 @@ mod tests {
             block_size: 64,
             audio_bus_channels: 128,
         };
-        let args = scsynth_args(&cfg, 16, 57110, Path::new("/plugins"), Some("My Device"));
+        let args = scsynth_args(
+            &cfg,
+            &channel_plan(16, 16),
+            57110,
+            Path::new("/plugins"),
+            Some("My Device"),
+        );
         let value_after = |flag: &str| {
             let pos = args.iter().position(|a| a == flag).unwrap();
             args[pos + 1].clone()
@@ -1420,7 +1590,13 @@ mod tests {
         assert_eq!(value_after("-U"), "/plugins");
         assert_eq!(value_after("-H"), "My Device");
         // No device → no -H flag at all.
-        let args = scsynth_args(&cfg, 2, 57110, Path::new("/plugins"), None);
+        let args = scsynth_args(
+            &cfg,
+            &channel_plan(2, 2),
+            57110,
+            Path::new("/plugins"),
+            None,
+        );
         assert!(!args.iter().any(|a| a == "-H"));
     }
 
@@ -1438,7 +1614,13 @@ mod tests {
             audio_bus_channels: 128,
         };
         for name in ["Saved Preference", "Resolved System Default"] {
-            let args = scsynth_args(&cfg, 2, 57110, Path::new("/plugins"), Some(name));
+            let args = scsynth_args(
+                &cfg,
+                &channel_plan(2, 2),
+                57110,
+                Path::new("/plugins"),
+                Some(name),
+            );
             let pos = args
                 .iter()
                 .position(|a| a == "-H")
@@ -1460,7 +1642,13 @@ mod tests {
         };
         let s_flag = |prefs: &AppPreferences| {
             let cfg = with_effective_sample_rate(&manifest_cfg, prefs);
-            let args = scsynth_args(&cfg, 2, 57110, Path::new("/plugins"), None);
+            let args = scsynth_args(
+                &cfg,
+                &channel_plan(2, 2),
+                57110,
+                Path::new("/plugins"),
+                None,
+            );
             let pos = args.iter().position(|a| a == "-S").unwrap();
             (args[pos + 1].clone(), args)
         };
@@ -1737,11 +1925,17 @@ mod tests {
     #[test]
     fn master_instances_map_private_bus_to_hardware_bus() {
         // K = B = 2 (stereo device): instance 0 reads bus 2 -> hw 0, etc.
-        assert_eq!(master_instance_spec(2, 2, 0), (MASTER_NODE_BASE, 2, 0));
-        assert_eq!(master_instance_spec(2, 2, 1), (MASTER_NODE_BASE + 1, 3, 1));
+        assert_eq!(
+            master_instance_spec(&channel_plan(2, 2), 0),
+            (MASTER_NODE_BASE, 2, 0)
+        );
+        assert_eq!(
+            master_instance_spec(&channel_plan(2, 2), 1),
+            (MASTER_NODE_BASE + 1, 3, 1)
+        );
         // K = B = 16 (multichannel device).
         assert_eq!(
-            master_instance_spec(16, 16, 15),
+            master_instance_spec(&channel_plan(16, 16), 15),
             (MASTER_NODE_BASE + 15, 31, 15)
         );
     }
@@ -1753,8 +1947,13 @@ mod tests {
     fn master_node_ids_stay_inside_the_reserved_range() {
         assert!(RESERVED_NODE_ID_MIN >= 2_147_480_000);
         assert!(MASTER_GROUP_ID == RESERVED_NODE_ID_MIN);
-        let (last_id, _, _) =
-            master_instance_spec(MAX_MASTER_INSTANCES, 0, MAX_MASTER_INSTANCES - 1);
+        let (last_id, _, _) = master_instance_spec(
+            &ChannelPlan {
+                private_bus_start: 0,
+                ..channel_plan(MAX_MASTER_INSTANCES, MAX_MASTER_INSTANCES)
+            },
+            MAX_MASTER_INSTANCES - 1,
+        );
         assert!(last_id <= RESERVED_NODE_ID_MAX);
         assert!(MASTER_GROUP_ID < MASTER_NODE_BASE);
     }
@@ -1835,8 +2034,8 @@ mod tests {
                     });
 
                     let client = OscClient::connect(&format!("127.0.0.1:{port}")).unwrap();
-                    match wait_for_scsynth(&client, &mut c) {
-                        Ok(()) => {
+                    match wait_for_scsynth(&client, &mut c, || false) {
+                        Ok(BootReadiness::Ready) => {
                             booted = Some((c, client, k, k));
                             break 'outer;
                         }
@@ -1846,6 +2045,7 @@ mod tests {
                             let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
                             let _ = c.wait();
                         }
+                        Ok(BootReadiness::Cancelled) => unreachable!("fixture did not cancel"),
                     }
                 }
             }
@@ -1869,14 +2069,18 @@ mod tests {
                 })
                 .unwrap();
 
-            create_master_stage(&client, &synthdef, k, b, 0.5)
+            let plan = ChannelPlan {
+                private_bus_start: b,
+                ..channel_plan(k, k)
+            };
+            create_master_stage(&client, &synthdef, &plan, 0.5)
                 .expect("master stage should be created");
 
             // All K instances confirmed in the master group.
             let instances = query_group_children(&client, MASTER_GROUP_ID).unwrap();
             assert_eq!(instances.len(), k as usize);
             for i in 0..k {
-                let (node_id, _, _) = master_instance_spec(k, b, i);
+                let (node_id, _, _) = master_instance_spec(&plan, i);
                 assert!(instances.contains(&node_id), "missing instance {i}");
             }
 

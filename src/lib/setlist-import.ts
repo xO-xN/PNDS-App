@@ -24,8 +24,11 @@ import {
 } from '@/lib/setlist'
 import { newFolderId, useProjectStore } from '@/store/project-store'
 import { setActiveFolderView } from '@/lib/project-select'
+import {
+  installedBundleIdentities,
+  queueBundleMutation,
+} from '@/lib/bundle-project'
 
-let importQueue: Promise<unknown> = Promise.resolve()
 const pendingImports = new Map<string, Promise<boolean>>()
 
 /**
@@ -38,8 +41,7 @@ const pendingImports = new Map<string, Promise<boolean>>()
 export async function importSetlistDirectory(dir: string): Promise<boolean> {
   const pending = pendingImports.get(dir)
   if (pending) return pending
-  const operation = importQueue.then(() => readAndImportSetlist(dir))
-  importQueue = operation.catch(() => undefined)
+  const operation = queueBundleMutation(() => readAndImportSetlist(dir))
   pendingImports.set(dir, operation)
   try {
     return await operation
@@ -102,7 +104,10 @@ async function readAndImportSetlist(dir: string): Promise<boolean> {
   // installs are idempotent, so re-running the import heals.
   try {
     const installedPaths: string[] = []
-    for (const file of plan.files) {
+    for (const [index, file] of plan.files.entries()) {
+      const project = setlist.projects[index]
+      if (!project)
+        throw new Error(i18n.t('setlist.installIdentityChanged', { file }))
       notifications.flow.step(
         toastId,
         i18n.t('setlist.importStartTitle'),
@@ -112,9 +117,32 @@ async function readAndImportSetlist(dir: string): Promise<boolean> {
           name: file.split('/').at(-1) ?? file,
         })
       )
-      const result = await commands.installBundle(file)
+      const result = await commands.installBundle(file, {
+        id: project.id,
+        version: project.version,
+      })
       if (result.status === 'error') throw new Error(`${file}: ${result.error}`)
       installedPaths.push(result.data)
+    }
+    const identities = await installedBundleIdentities(installedPaths)
+    const byPath = new Map(
+      identities.map(identity => [identity.path, identity])
+    )
+    for (const [i, path] of installedPaths.entries()) {
+      const actual = byPath.get(path)
+      const planned = setlist.projects[i]
+      if (
+        !actual ||
+        !planned ||
+        actual.id !== planned.id ||
+        actual.version !== planned.version
+      ) {
+        throw new Error(
+          i18n.t('setlist.installIdentityChanged', {
+            file: plan.files[i],
+          })
+        )
+      }
     }
     notifications.flow.step(
       toastId,
@@ -134,7 +162,9 @@ async function readAndImportSetlist(dir: string): Promise<boolean> {
       folderId,
       parseIntroFromSetlistReadme(read.data.readme)
     )
-    useProjectStore.getState().replaceProjectIndex(paths, folders, names)
+    const store = useProjectStore.getState()
+    store.rememberBundleIdentities(identities)
+    store.replaceProjectIndex(paths, folders, names)
 
     // The one setting that travels: per-project external OSC targets,
     // merged key-by-key. Hand-edited garbage is refused here rather than

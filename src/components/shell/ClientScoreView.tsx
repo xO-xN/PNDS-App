@@ -8,16 +8,30 @@ import {
 import { useSettingsStore } from '@/store/settings-store'
 import { useWindowStore } from '@/store/window-store'
 import { useClientParticipationStore } from '@/store/client-participation-store'
-import { useKeyboardStore } from '@/store/keyboard-store'
+import { releaseCommandKey, useKeyboardStore } from '@/store/keyboard-store'
 import { onClientViewInput } from '@/lib/events'
 import { syncNativeProjectCompositor } from '@/lib/native-project-compositor'
+import { buildThemeMessage, readThemePalette } from '@/lib/theme-bridge'
+import {
+  reportNativeSidebarEdge,
+  reportPerformanceScoreClick,
+} from '@/lib/performance-sidebar-input'
 
 let sequence = 0
 let queue = Promise.resolve()
+let themeSequence = 0
+let themeQueue = Promise.resolve()
+
+function nextRequest(previous: number) {
+  return Math.max(
+    previous + 1,
+    Math.floor((performance.timeOrigin + performance.now()) * 1000)
+  )
+}
 
 function connectionToastBounds(): ClientScoreBounds['toast'] {
   const toast = document.querySelector<HTMLElement>(
-    '.pnds-toaster .client-connection-toast[data-visible="true"]'
+    '.pnds-toaster .client-connection-toast[data-visible="true"]:not([data-removed="true"])'
   )
   if (!toast) return null
   const rect = toast.getBoundingClientRect()
@@ -71,7 +85,9 @@ function sidebarClip(): ClientScoreBounds['sidebar'] | undefined {
     height: rect.height,
     cornerRadius:
       Number.parseFloat(style.borderTopLeftRadius || style.borderRadius) || 0,
-    focusApp: useKeyboardStore.getState().commandKeyPressed,
+    focusApp:
+      !motion.hasAttribute('inert') &&
+      useKeyboardStore.getState().commandKeyPressed,
   }
 }
 
@@ -79,36 +95,30 @@ function sidebarClip(): ClientScoreBounds['sidebar'] | undefined {
 export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
   const { t } = useTranslation()
   const surface = useRef<HTMLDivElement>(null)
-  const settingsOpen = useSettingsStore(state => state.settingsOpen)
   const windowDialog = useWindowStore(
     state => state.confirmCloseOpen || state.quitConfirmOpen
   )
   const [failure, setFailure] = useState<ClientError | null>(null)
   const [retry, setRetry] = useState(0)
-  useEffect(
-    () =>
-      onClientViewInput(input => {
-        if (useClientParticipationStore.getState().snapshot.pageUrl !== pageUrl)
-          return
-        if (input.command !== null)
-          useKeyboardStore.getState().setCommandKeyPressed(input.command)
-        if (input.edge !== null) {
-          const edge =
-            getComputedStyle(document.documentElement).direction === 'rtl'
-              ? input.edge === 'right'
-              : input.edge === 'left'
-          if (edge)
-            document
-              .querySelector<HTMLElement>('[data-sidebar-hover-zone]')
-              ?.dispatchEvent(
-                new MouseEvent('mouseover', {
-                  bubbles: true,
-                })
-              )
-        }
-      }),
-    [pageUrl]
-  )
+  useEffect(() => {
+    const unsubscribe = onClientViewInput(input => {
+      if (useClientParticipationStore.getState().snapshot.pageUrl !== pageUrl)
+        return
+      if (typeof input.clickedScorePage === 'string') {
+        if (input.clickedScorePage === pageUrl) reportPerformanceScoreClick()
+        return
+      }
+      if (input.command === false) releaseCommandKey()
+      if (input.command === true)
+        useKeyboardStore.getState().setCommandKeyPressed(true)
+      if (input.command === null || input.edge !== null)
+        reportNativeSidebarEdge(input.edge)
+    })
+    return () => {
+      unsubscribe()
+      reportNativeSidebarEdge(null)
+    }
+  }, [pageUrl])
   useEffect(() => {
     const element = surface.current
     if (!element) return
@@ -116,14 +126,29 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
     let frame = 0
     let previous = ''
     let composited = false
-    const sidebarTransitions = new Set<string>()
+    const overlayTransitions = new Map<HTMLElement, Set<string>>()
+    const postTheme = () => {
+      themeQueue = themeQueue.then(async () => {
+        if (
+          !live ||
+          useClientParticipationStore.getState().snapshot.pageUrl !== pageUrl
+        )
+          return
+        const theme = useSettingsStore.getState().colorThemeSetting
+        themeSequence = nextRequest(themeSequence)
+        try {
+          await commands.postClientScoreTheme(pageUrl, themeSequence, {
+            ...buildThemeMessage(theme, readThemePalette()),
+          })
+        } catch {
+          // Theme delivery is best effort for an already loaded score.
+        }
+      })
+    }
     const sync = (bounds: ClientScoreBounds | null, rect: DOMRect | null) => {
       // The native child survives a main-frame reload. A new host document's
       // ordering must continue past the old document's in-flight commands.
-      const request = Math.max(
-        sequence + 1,
-        Math.floor((performance.timeOrigin + performance.now()) * 1000)
-      )
+      const request = nextRequest(sequence)
       sequence = request
       queue = queue.then(async () => {
         if (request !== sequence) return
@@ -140,7 +165,9 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
             return
           setFailure(result.status === 'error' ? result.error : null)
           if (request === sequence) {
-            composited = result.status === 'ok' && bounds !== null
+            const shown = result.status === 'ok' && bounds !== null
+            if (shown && !composited) postTheme()
+            composited = shown
             syncNativeProjectCompositor(element, composited ? rect : null)
           }
         } catch {
@@ -173,11 +200,13 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
         if (!live) return
         const rect = element.getBoundingClientRect()
         const sidebar = sidebarClip()
+        // The settings portal remains present through its exit animation.
+        const blockInput =
+          useSettingsStore.getState().settingsOpen ||
+          !!document.querySelector('[data-settings-panel]')
         const hidden =
-          settingsOpen ||
-          windowDialog ||
-          blockingOverlay() ||
-          sidebar === undefined ||
+          (!blockInput &&
+            (windowDialog || blockingOverlay() || sidebar === undefined)) ||
           rect.width <= 0 ||
           rect.height <= 0
         const bounds = hidden
@@ -189,8 +218,9 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
               height: rect.height,
               viewportWidth: window.innerWidth,
               viewportHeight: window.innerHeight,
-              sidebar,
+              sidebar: sidebar ?? null,
               toast: connectionToastBounds(),
+              blockInput,
             }
         const key = JSON.stringify(bounds)
         if (!bounds || composited)
@@ -199,17 +229,26 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
           previous = key
           sync(bounds, bounds ? rect : null)
         }
-        if (sidebarTransitions.size) update()
+        for (const target of overlayTransitions.keys()) {
+          if (!target.isConnected) overlayTransitions.delete(target)
+        }
+        if (overlayTransitions.size) update()
       })
     }
-    const sidebarTransition = (event: TransitionEvent) => {
+    const overlayTransition = (event: TransitionEvent) => {
       if (
         event.target instanceof HTMLElement &&
-        event.target.hasAttribute('data-sidebar-motion')
+        event.target.matches('[data-sidebar-motion], .client-connection-toast')
       ) {
-        if (event.type === 'transitionrun')
-          sidebarTransitions.add(event.propertyName)
-        else sidebarTransitions.delete(event.propertyName)
+        const properties =
+          overlayTransitions.get(event.target) ?? new Set<string>()
+        if (event.type === 'transitionrun') {
+          properties.add(event.propertyName)
+          overlayTransitions.set(event.target, properties)
+        } else {
+          properties.delete(event.propertyName)
+          if (!properties.size) overlayTransitions.delete(event.target)
+        }
       }
       update()
     }
@@ -226,6 +265,9 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
         'dir',
         'data-state',
         'data-visible',
+        'data-mounted',
+        'data-removed',
+        'open',
         'data-client-score-blocking',
       ],
     })
@@ -237,11 +279,16 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
     resize?.observe(element)
     window.addEventListener('resize', update)
-    document.addEventListener('transitionrun', sidebarTransition, true)
-    document.addEventListener('transitionend', sidebarTransition, true)
-    document.addEventListener('transitioncancel', sidebarTransition, true)
+    window.addEventListener('focus', postTheme)
+    document.addEventListener('transitionrun', overlayTransition, true)
+    document.addEventListener('transitionend', overlayTransition, true)
+    document.addEventListener('transitioncancel', overlayTransition, true)
     const unsubscribe = useKeyboardStore.subscribe((next, previous) => {
       if (next.commandKeyPressed !== previous.commandKeyPressed) update()
+    })
+    const unsubscribeSettings = useSettingsStore.subscribe((next, previous) => {
+      if (next.colorThemeSetting !== previous.colorThemeSetting) postTheme()
+      if (next.settingsOpen !== previous.settingsOpen) update()
     })
     update()
     return () => {
@@ -249,15 +296,17 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
       observer.disconnect()
       resize?.disconnect()
       unsubscribe()
+      unsubscribeSettings()
       cancelAnimationFrame(frame)
       window.removeEventListener('resize', update)
-      document.removeEventListener('transitionrun', sidebarTransition, true)
-      document.removeEventListener('transitionend', sidebarTransition, true)
-      document.removeEventListener('transitioncancel', sidebarTransition, true)
+      window.removeEventListener('focus', postTheme)
+      document.removeEventListener('transitionrun', overlayTransition, true)
+      document.removeEventListener('transitionend', overlayTransition, true)
+      document.removeEventListener('transitioncancel', overlayTransition, true)
       syncNativeProjectCompositor(element, null)
       sync(null, null)
     }
-  }, [pageUrl, settingsOpen, windowDialog, retry])
+  }, [pageUrl, windowDialog, retry])
   return (
     <div
       ref={surface}
@@ -265,6 +314,7 @@ export function ClientScoreView({ pageUrl }: { pageUrl: string }) {
       aria-label={t('participation.score')}
       data-testid="client-score"
       data-page-url={pageUrl}
+      data-performance-content=""
       className="client-score-frame"
     >
       {failure && (

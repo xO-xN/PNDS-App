@@ -237,9 +237,9 @@ path exclusions, snapshot freshness and explicit per-file apply still govern too
 
 ## Settings autosave
 
-There is no Save configuration button. Public fields/context and newly entered
-keys debounce for 600 ms after editing; leaving the form or unmounting flushes
-the latest pending snapshot. Restoration alone does not publish a save. Invalid
+Public fields, context values, and newly entered keys autosave 600 ms after
+editing pauses. Leaving an input, pressing Enter, or unmounting flushes the
+latest pending snapshot. Restoration alone does not publish a save. Invalid
 or incomplete values remain local and retain actionable errors. Operations
 serialize across dialog unmount/reopen, including autosave followed by test or
 removal; a late key save cannot clear a newer key entry. Public configuration

@@ -5,9 +5,10 @@ import { useCreationFilesStore } from '@/store/creation-files-store'
 export function openCreationFileAtLine(
   identity: string,
   path: string,
-  line: number
+  line: number,
+  column = 1
 ): boolean {
-  if (!useCreationFilesStore.getState().locate(identity, path, line))
+  if (!useCreationFilesStore.getState().locate(identity, path, line, column))
     return false
   return true
 }

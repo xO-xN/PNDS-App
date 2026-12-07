@@ -1,9 +1,12 @@
+const { Buffer } = require('node:buffer')
+const dgram = require('node:dgram')
 const fs = require('node:fs')
 const http = require('node:http')
-const { setInterval, clearInterval } = require('node:timers')
-const { URL } = require('node:url')
 const inherited = Boolean(process.env.PNDS_RUNTIME_PORTS)
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'))
+const modeArg = process.argv.indexOf('--audio-mode')
+const mode =
+  modeArg >= 0 ? process.argv[modeArg + 1] : manifest.audio.defaultMode
 const assignment = inherited
   ? JSON.parse(process.env.PNDS_RUNTIME_PORTS)
   : {
@@ -16,30 +19,50 @@ const servers = []
 const behavior = fs.existsSync('behavior.json')
   ? JSON.parse(fs.readFileSync('behavior.json', 'utf8'))
   : 'normal'
-const entryHealthSequence = fs.existsSync('entry-health-sequence.json')
-  ? JSON.parse(fs.readFileSync('entry-health-sequence.json', 'utf8'))
-  : []
+const performanceId = process.env.PNDS_PARTICIPATION_RUN_ID
+function runGuard(request, response, next) {
+  const expected = request.headers['x-pnds-performance-id']
+  if (expected !== undefined && expected !== performanceId) {
+    response.writeHead(409)
+    response.end()
+    return
+  }
+  next()
+}
 fs.writeFileSync(
   'observed-ports.json',
   JSON.stringify(assignment.services.map(service => service.port))
 )
 let ready = 0
+function sendFixtureNote() {
+  const target = process.env.PNDS_OSC_TARGET
+  const separator = target.lastIndexOf(':')
+  const socket = dgram.createSocket('udp4')
+  const message = Buffer.alloc(24)
+  message.write('/fixture/note')
+  message.write(',f', 16)
+  message.writeFloatBE(0.25, 20)
+  socket.send(
+    message,
+    Number(target.slice(separator + 1)),
+    target.slice(0, separator),
+    () => socket.close()
+  )
+}
+
 for (const service of assignment.services || []) {
   const server = http.createServer((request, response) => {
-    if (request.url === '/__pnds/health') {
-      const entryProbe = Boolean(request.headers['x-pnds-host-id'])
-      const entryStatus = entryProbe ? entryHealthSequence.shift() : undefined
-      if (entryStatus !== undefined) {
-        fs.appendFileSync('entry-health-observations', `${entryStatus}\n`)
+    runGuard(request, response, () => {
+      if (request.url === '/__pnds/performance' && performanceId) {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ performanceId, projectId: manifest.id }))
+        return
       }
-      if (
-        entryProbe &&
-        (entryStatus === 503 ||
-          behavior === 'entry-unavailable' ||
-          fs.existsSync('fail-entry'))
-      ) {
-        response.statusCode = 503
-        response.end('entry unavailable')
+      if (request.url !== '/__pnds/health') {
+        if (request.url === '/' && fs.existsSync('browser-page.html')) {
+          response.setHeader('Content-Type', 'text/html')
+          response.end(fs.readFileSync('browser-page.html'))
+        } else response.end(request.url)
         return
       }
       fs.writeFileSync('health-requested', 'yes')
@@ -47,56 +70,28 @@ for (const service of assignment.services || []) {
       response.end(
         JSON.stringify({
           status: 'ready',
-          projectId:
-            behavior === 'wrong-project' ? 'foreign' : 'runtime-fixture',
-          audioMode: behavior === 'wrong-mode' ? 'external' : 'none',
-          audio: { status: 'disabled' },
+          projectId: behavior === 'wrong-project' ? 'foreign' : manifest.id,
+          audioMode: behavior === 'wrong-mode' ? 'external' : mode,
+          audio:
+            mode === 'external'
+              ? { status: 'ready', target: process.env.PNDS_OSC_TARGET }
+              : { status: 'disabled' },
           scoreServer: {
             performerPort: assignment.services[0].port,
             monitorPort: assignment.services[1].port,
             runtimeRunId:
-              behavior === 'wrong-health-run' ||
-              (request.headers['x-pnds-host-id'] &&
-                (behavior === 'entry-health-mismatch' ||
-                  fs.existsSync('mismatch-entry')))
-                ? 'old-run'
-                : assignment.runId,
+              behavior === 'wrong-health-run' ? 'old-run' : assignment.runId,
           },
         })
       )
-    } else if (fs.existsSync('browser-page.html')) {
-      const url = new URL(request.url, 'http://fixture')
-      const files = {
-        '/': ['browser-page.html', 'text/html'],
-        '/score.js': ['browser-score.js', 'text/javascript'],
-        '/worker.js': ['browser-worker.js', 'text/javascript'],
-      }
-      const file = files[url.pathname]
-      if (
-        url.pathname === '/preparation.json' &&
-        fs.existsSync('hold-preparation')
-      ) {
-        const timer = setInterval(() => {
-          if (fs.existsSync('hold-preparation')) return
-          clearInterval(timer)
-          response.setHeader('Content-Type', 'application/json')
-          response.end('{}')
-        }, 30)
-        response.on('close', () => clearInterval(timer))
-      } else if (file) {
-        response.setHeader('Content-Type', file[1])
-        response.end(fs.readFileSync(file[0]))
-      } else {
-        response.setHeader('Content-Type', 'application/json')
-        response.end(JSON.stringify({ path: request.url }))
-      }
-    } else response.end(request.url)
+    })
   })
   if (service.role === 'performer' && fs.existsSync('io-module.json')) {
     const { Server } = require(
       JSON.parse(fs.readFileSync('io-module.json', 'utf8'))
     )
     const io = new Server(server)
+    io.engine.use(runGuard)
     io.on('connection', socket => {
       socket.on('echo', value => socket.emit('echo', value))
       const record = event =>
@@ -108,22 +103,11 @@ for (const service of assignment.services || []) {
       socket.on('disconnect', () => record('disconnected'))
     })
   }
-  if (fs.existsSync('browser-page.html')) {
-    const observe = request =>
-      fs.appendFileSync(
-        'received.ndjson',
-        JSON.stringify({
-          method: request.method,
-          path: request.url,
-          native: Boolean(request.headers['x-pnds-host-id']),
-        }) + '\n'
-      )
-    server.prependListener('request', observe)
-    server.prependListener('upgrade', observe)
-  }
   servers.push(server)
   server.listen(inherited ? { fd: service.fd } : service.port, () => {
-    if (++ready === 2 && inherited && behavior !== 'hold-report') {
+    if (++ready !== 2) return
+    if (mode === 'external') sendFixtureNote()
+    if (inherited && behavior !== 'hold-report') {
       fs.writeFileSync(
         assignment.reportPath + '.tmp',
         JSON.stringify({

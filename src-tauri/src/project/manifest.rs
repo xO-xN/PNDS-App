@@ -111,6 +111,14 @@ pub struct ScoreServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub browser_participation: Option<u32>,
+    /// Supports v1 verification and guards native score traffic by the run ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub direct_participation: Option<u32>,
+    /// Provides the run-scoped read-only venue surface on the performer listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub client_projection: Option<u32>,
     pub entry: String,
     pub working_directory: String,
     pub performer_port: u16,
@@ -150,6 +158,9 @@ pub struct AudioConfig {
     /// Not a speaker layout — the App never downmixes.
     #[serde(default = "default_output_channels")]
     pub output_channels: u32,
+    /// Optional hardware inputs for Internal mode. The Host operator selects the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_channels: Option<u32>,
     pub synthdefs: Option<Vec<String>>,
     pub scsynth: Option<ScsynthConfig>,
     /// Debug-only fallback for standalone runs. The App must never use it;
@@ -337,6 +348,17 @@ fn validate_schema(value: &Value) -> Result<(), String> {
         }
     }
 
+    for field in [
+        "scoreServer.directParticipation",
+        "scoreServer.clientProjection",
+    ] {
+        if let Some(capability) = get(value, field) {
+            if capability.as_u64() != Some(1) {
+                return Err(format!("{field} must be integer 1"));
+            }
+        }
+    }
+
     // Audio modes.
     let modes: Vec<&str> = match get(value, "audio.supportedModes").and_then(Value::as_array) {
         Some(arr) if !arr.is_empty() => arr.iter().filter_map(Value::as_str).collect(),
@@ -377,6 +399,16 @@ fn validate_schema(value: &Value) -> Result<(), String> {
             }
         },
     };
+    let input_channels = match get(value, "audio.inputChannels") {
+        None => 0,
+        Some(v) => v
+            .as_u64()
+            .filter(|&channels| channels <= 2)
+            .ok_or("audio.inputChannels must be an integer between 0 and 2")?,
+    };
+    if input_channels > 0 && !modes.contains(&"internal") {
+        return Err("audio.inputChannels requires Internal mode support".into());
+    }
 
     // #62: the optional performer connection address. Absent/null is
     // undeclared (LAN IP fallback); a blank string is tolerated as
@@ -436,6 +468,12 @@ fn validate_schema(value: &Value) -> Result<(), String> {
         if bus_channels < required {
             return Err(format!(
                 "audio.scsynth.audioBusChannels ({bus_channels}) is too small for audio.outputChannels ({output_channels}): at least {required} (2 × outputChannels) is required"
+            ));
+        }
+        if bus_channels < required + input_channels {
+            let total = required + input_channels;
+            return Err(format!(
+                "audio.scsynth.audioBusChannels ({bus_channels}) must be at least {total} (2 × outputChannels + inputChannels)"
             ));
         }
     }
@@ -637,6 +675,46 @@ mod tests {
         assert_eq!(manifest.id, "inarticulate-iii");
         assert_eq!(manifest.score_server.performer_port, 6868);
         assert_eq!(manifest.audio.scsynth.as_ref().unwrap().sample_rate, 48000);
+        assert_eq!(manifest.audio.input_channels, None);
+    }
+
+    #[test]
+    fn internal_capture_declaration_validates_channel_count_and_bus_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        write_valid_project(dir.path());
+        let raw = fs::read_to_string(dir.path().join("manifest.json")).unwrap();
+        let mut value: Value = serde_json::from_str(&raw).unwrap();
+        for channels in 0..=2 {
+            value["audio"]["inputChannels"] = channels.into();
+            assert_eq!(
+                parse_manifest(&value.to_string())
+                    .unwrap()
+                    .audio
+                    .input_channels,
+                Some(channels)
+            );
+        }
+        for invalid in [
+            serde_json::json!(3),
+            serde_json::json!(-1),
+            Value::Null,
+            "2".into(),
+        ] {
+            value["audio"]["inputChannels"] = invalid;
+            assert!(parse_manifest(&value.to_string())
+                .unwrap_err()
+                .contains("audio.inputChannels"));
+        }
+        value["audio"]["inputChannels"] = 2.into();
+        value["audio"]["scsynth"]["audioBusChannels"] = 5.into();
+        assert!(parse_manifest(&value.to_string())
+            .unwrap_err()
+            .contains("at least 6"));
+        value["audio"]["supportedModes"] = serde_json::json!(["none"]);
+        value["audio"]["defaultMode"] = "none".into();
+        assert!(parse_manifest(&value.to_string())
+            .unwrap_err()
+            .contains("requires Internal"));
     }
 
     #[test]

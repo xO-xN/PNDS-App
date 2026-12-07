@@ -1,6 +1,6 @@
 # Projection Surface
 
-Main and projection windows are separate monitor copies. The projection carries `?surface=venue` so the work can select venue visuals. Protocol boundaries follow the [runtime contract](../reference/runtime-contract.md) §14.
+Projects that declare `clientProjection: 1` give Host and Client projection the same read-only view. The view [reports readiness](../reference/browser-participation.md#client-projection) once its picture is ready. The examples below apply to the Host's compatibility projection for other projects. The App loads a separate monitor copy with `?surface=venue`. [Runtime contract §14](../reference/runtime-contract.md#14-the-projection-surface-protocol-surfacevenue-and-the-zoom-ownership-handshake)
 
 ## Unadapted = a mirrored monitor
 

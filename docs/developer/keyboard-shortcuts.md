@@ -6,29 +6,29 @@ Keyboard input reaches the app through two layers: native menu accelerators
 
 ## Current Shortcuts
 
-| Shortcut      | Action                                                                                                                                                                                                                                                                                     | Layer                                                      |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| Cmd+W         | In the performance main window, arm or confirm the bottom-bar action to close the running Host project or exit the current Client performance. Other focused windows dispatch their own close action.                                                                                      | Menu (`menu.ts`)                                           |
-| Cmd+Shift+/   | Open the help center on search (= ⌘?, same physical chord; v1.3.0 #56)                                                                                                                                                                                                                     | Menu (`menu.ts`)                                           |
-| Cmd+Q         | Quit-confirm flow with a live session (v1.1.2 T7)                                                                                                                                                                                                                                          | Menu (`menu.ts`)                                           |
-| Cmd+O         | Import a project                                                                                                                                                                                                                                                                           | Menu (`menu.ts`)                                           |
-| Cmd+,         | Toggle the in-app settings panel (v1.2.0 #13; the web copy covers the pre-menu moment)                                                                                                                                                                                                     | Menu (`menu.ts`) + Web                                     |
-| Cmd+= / Cmd+- | Monitor zoom in/out — the FOCUSED window's own value (v1.5.0 #131; the projection's zoom covers its 简介 too and is remembered via preferences). #135 exception: a projection copy whose page declared §14 `zoom:"page"` makes these a no-op for that window — the keys belong to the page | Menu (`menu.ts`)                                           |
-| Cmd+0         | Monitor zoom: actual size — focused window; the reset is remembered on the projection side (v1.5.0 #131; same #135 no-op exception as Cmd+=/-)                                                                                                                                             | Menu (`menu.ts`)                                           |
-| Cmd+Shift+R   | Refresh the current Client score, or the local monitor and projection in Host mode. Creation refreshes the saved test pages.                                                                                                                                                               | Menu (`menu.ts`)                                           |
-| Cmd+M         | Master mute toggle (v1.2.2 #30)                                                                                                                                                                                                                                                            | Menu (`menu.ts`)                                           |
-| Cmd+R         | Rename selected project / folder (v1.1.2)                                                                                                                                                                                                                                                  | Menu + Web (shared `startRename`)                          |
-| Cmd+S         | Save the active creation draft (#154; creation mode only — a version conflict opens the reload-or-overwrite choice instead of writing)                                                                                                                                                     | Web (`use-command-keyboard.ts`)                            |
-| Ctrl+Cmd+F    | Toggle fullscreen of the FOCUSED window (v1.5.0 #131; native controls and Window menu)                                                                                                                                                                                                     | Menu (`menu.ts`)                                           |
-| Cmd+Return    | Projection start gate 开演/撤回 (v1.5.0 #130; enabled with a venue screen + ready session)                                                                                                                                                                                                 | Menu (`menu.ts`)                                           |
-| Cmd+Opt+Enter | Load the prepared selected project; confirm replacement of a live show; apply pending changes on its running card; unchanged running card is a no-op                                                                                                                                       | Menu (`menu.ts`)                                           |
-| Cmd+Opt+↑ / ↓ | Select previous/next visible project and reveal the sidebar; performance main window only, including monitor/input focus; no automatic load                                                                                                                                                | Menu (`menu.ts`)                                           |
-| Cmd (hold)    | Number badges + sidebar peek while running                                                                                                                                                                                                                                                 | Web (`use-command-keyboard.ts`)                            |
-| Cmd+1..9      | Select the Nth visible project (v1.1.2)                                                                                                                                                                                                                                                    | Web (`use-command-keyboard.ts`)                            |
-| Cmd+← / →     | Switch the real performance folder view in Home → user folders → Utilities order, wrapping at both ends                                                                                                                                                                                    | Web (`use-command-keyboard.ts`)                            |
-| ↑ / ↓         | Select previous/next project while operating the performance sidebar; editable controls and popups retain their keys                                                                                                                                                                       | Sidebar capture                                            |
-| Enter         | Load (idle) / Reload-restart (pending); focused mode button confirms its switch (#151)                                                                                                                                                                                                     | Web (`SessionActionButton.tsx` / `CreationModeButton.tsx`) |
-| Esc           | Cancel a pending mode switch, project switch or project close in the main shell. Monitor pages keep their own Esc behavior.                                                                                                                                                                | Web (bottom-bar buttons) / page                            |
+| Shortcut      | Action                                                                                                                                                                                                                                                                                     | Layer                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------- |
+| Cmd+W         | In the performance main window, arm or confirm the bottom-bar action to close the running Host project or exit the current Client performance. Other focused windows dispatch their own close action.                                                                                      | Menu (`menu.ts`)                  |
+| Cmd+Shift+/   | Open the help center on search (= ⌘?, same physical chord; v1.3.0 #56)                                                                                                                                                                                                                     | Menu (`menu.ts`)                  |
+| Cmd+Q         | Quit-confirm flow with a live session (v1.1.2 T7)                                                                                                                                                                                                                                          | Menu (`menu.ts`)                  |
+| Cmd+O         | Import a project                                                                                                                                                                                                                                                                           | Menu (`menu.ts`)                  |
+| Cmd+,         | Toggle the in-app settings panel (v1.2.0 #13; the web copy covers the pre-menu moment)                                                                                                                                                                                                     | Menu (`menu.ts`) + Web            |
+| Cmd+= / Cmd+- | Monitor zoom in/out — the FOCUSED window's own value (v1.5.0 #131; the projection's zoom covers its 简介 too and is remembered via preferences). #135 exception: a projection copy whose page declared §14 `zoom:"page"` makes these a no-op for that window — the keys belong to the page | Menu (`menu.ts`)                  |
+| Cmd+0         | Monitor zoom: actual size — focused window; the reset is remembered on the projection side (v1.5.0 #131; same #135 no-op exception as Cmd+=/-)                                                                                                                                             | Menu (`menu.ts`)                  |
+| Cmd+Shift+R   | Refresh the current Client score, or the local monitor and projection in Host mode. Creation refreshes the saved test pages.                                                                                                                                                               | Menu (`menu.ts`)                  |
+| Cmd+M         | Master mute toggle (v1.2.2 #30)                                                                                                                                                                                                                                                            | Menu (`menu.ts`)                  |
+| Cmd+R         | Rename selected project / folder (v1.1.2)                                                                                                                                                                                                                                                  | Menu + Web (shared `startRename`) |
+| Cmd+S         | Save the active creation draft (#154; creation mode only — a version conflict opens the reload-or-overwrite choice instead of writing)                                                                                                                                                     | Web (`use-command-keyboard.ts`)   |
+| Ctrl+Cmd+F    | Toggle fullscreen of the FOCUSED window (v1.5.0 #131; native controls and Window menu)                                                                                                                                                                                                     | Menu (`menu.ts`)                  |
+| Cmd+Return    | Projection start gate 开演/撤回 (v1.5.0 #130; enabled with a venue screen + ready session)                                                                                                                                                                                                 | Menu (`menu.ts`)                  |
+| Cmd+Opt+Enter | Load the prepared selected project; confirm replacement of a live show; apply pending changes on its running card; unchanged running card is a no-op                                                                                                                                       | Menu (`menu.ts`)                  |
+| Cmd+Opt+↑ / ↓ | Select previous/next visible project and reveal the sidebar; performance main window only, including monitor/input focus; no automatic load                                                                                                                                                | Menu (`menu.ts`)                  |
+| Cmd (hold)    | Show the project sidebar while running                                                                                                                                                                                                                                                     | Web (`use-command-keyboard.ts`)   |
+| Cmd+1..9      | Select the Nth visible project (v1.1.2)                                                                                                                                                                                                                                                    | Web (`use-command-keyboard.ts`)   |
+| Cmd+← / →     | Switch the real performance folder view in Home → user folders → Utilities order, wrapping at both ends                                                                                                                                                                                    | Web (`use-command-keyboard.ts`)   |
+| ↑ / ↓         | Select previous/next project while operating the performance sidebar; editable controls and popups retain their keys                                                                                                                                                                       | Sidebar capture                   |
+| Enter         | Confirm the armed Host Close or Client Exit. Otherwise Load / Reload-restart when available, or confirm from the focused mode button (#151).                                                                                                                                               | Web (bottom-bar buttons)          |
+| Esc           | Cancel a pending mode switch, project switch or project close in the main shell. Monitor pages keep their own Esc behavior.                                                                                                                                                                | Web (bottom-bar buttons) / page   |
 
 Cmd+↑ / Cmd+↓ select the same previous/next visible project as sidebar arrows, including while Cmd peeks the sidebar; inputs and App overlays retain their keys. Plain page arrows remain page-owned.
 
@@ -124,12 +124,14 @@ active folder's visible order, enters an unselected list from the matching end,
 clamps at the ends, and never changes folders or starts/stops the runtime.
 Navigation uses `selectSelectedPath`, the same current/pending/error selection
 that the sidebar displays, so a slow preflight does not strand repeated moves.
-The native callback sets `keyboard-store.projectSelectionRevealed`; the existing
-Meta-release, blur and pointer self-heal paths release that reveal. Sidebar
-hover and confirmation holds continue to apply. Fullscreen clears the native
-reveal hold. Visibility changes only the overlay, preserving monitor identity,
-viewport and navigation; it does not reclaim page focus. This native selection
-path adds no horizontal accelerator; the web folder shortcut is described below.
+The native callback sets `keyboard-store.projectSelectionRevealed`.
+Command release from either the shell or the native monitor clears the
+temporary reveal, as do window blur and the modifier check on pointer
+interaction. If release arrives during the focus check, only the selection
+completes. Hover, selection of a different project and confirmation can each
+keep the sidebar visible. Fullscreen clears the native reveal hold.
+Visibility changes only the overlay, preserving monitor identity, viewport,
+navigation and page focus.
 
 Automated menu callbacks and AppShell workflows verify selection and runtime
 facts; jsdom does not prove macOS accelerator delivery, real guest focus or
@@ -141,8 +143,9 @@ the App with the changed Rust build:
 - Run A, focus its monitor and then an editable page/App input, and use both
   chords to select B. The sidebar and selected card appear; A continues running
   with the same page, address and viewport.
-- Repeat in fullscreen and with sidebar initially hidden. Releasing Meta or
-  returning to pointer interaction releases the reveal; normal hover holds work.
+- Repeat at the selection boundary with A still selected, in windowed mode and
+  fullscreen. Release Command over the score and verify the sidebar retracts
+  after the pointer leaves it. With B selected, the sidebar stays open for Load.
 - Reorder a folder, move both ways and stop at each end without wrapping. Test
   an empty list and a view with no current selection.
 - Open replacement, project-close, quit and mode confirmations, plus settings
@@ -162,8 +165,8 @@ Command + backtick toggles the standalone Console window only in an idle-phase, 
 every window state — the shortcuts must not depend on sidebar visibility.
 Its behaviors (spec issue #4, later additions noted):
 
-- **Cmd held** → `commandKeyPressed` in `useKeyboardStore` drives the number
-  badges on project cards and the running-state hover-sidebar peek. Window
+- **Cmd held** → `commandKeyPressed` in `useKeyboardStore` reveals the project
+  sidebar during a performance. Window
   blur resets it so a Cmd+Tab away can't leave the app stuck in peek mode.
   v1.3.5 (#106) adds self-heal: when the Meta keyup is swallowed by the
   out-of-process monitor iframe (focus inside it at release), the first
@@ -224,36 +227,11 @@ confirmation. The capture-phase session alias yields to `data-mode-switch`,
 including the first activation before mode preparation has set its shared gate.
 Both successful and failed keyboard submissions restore focus to the mode control.
 
-## Folder selector (E sidebar; replaces the v1.6 dropdown, issue #153)
+## Performance folder browser
 
-The bottom selector contains Home, the real dynamic user folders and Utilities;
-there is no separate Utilities or Return button. It retains one Tab stop at the
-selected item; Enter/Space activates the focused item, and ContextMenu or
-Shift+F10 opens its management menu. Plain left/right and Home/End are consumed
-without roaming or selecting. Ctrl/Alt/Meta events pass to their outer owner.
-Focus feedback is drawn on the marker itself without the previous large outer
-frame. A changed selection follows focus only when this group already owns it;
-external focus is never taken. Cmd+←/Cmd+→ changes the actual folder view,
-wrapping in either direction; pointer and keyboard switching retain folder
-management, persistence and running-project ownership. A decorative Folder icon
-precedes the 13px current-folder heading. Selector geometry and micro-stretch
-animation are unchanged.
+The current folder sits above the scrolling project list. Hover over the folder row, tap its name, or press a horizontal arrow on the heading to browse. The expanded row supports click, horizontal scrolling, drag, Left/Right and Home/End. Arrow navigation follows reading direction and wraps through Home, user folders and Utilities. The selected tab owns the Tab stop. Click it again or press Escape to close. Cmd+Left/Right still belongs to the window shortcut layer.
 
-Double-click a user folder's heading to rename it in place; when its heading
-button owns keyboard focus, plain Enter/Space opens the same editor. This focus
-target retains its keys instead of triggering the session action. Enter or blur
-commits and Escape cancels. Enter/Escape restore the heading button's focus;
-blur preserves the next control's focus.
-Home, Utilities and running/stopping session guards retain their protection.
-Cmd+R keeps its existing selected-project-first behavior. The folder context
-menu has no rename item; new-folder naming stays in the bottom selector.
-
-This keyboard/focus refinement applies directly to the App; the HTML comparison
-retains its earlier manual-tab interaction. Targeted regressions and a static
-real-component browser check verified no plain-arrow roaming, Command-arrow
-view changes with focus following the selection, and no painted outer frame.
-The final `npm run check:all` and `npm run build` passed; evidence and native
-acceptance limits are recorded in [the role review](../prototypes/performance-roles-1.7.1-review.md).
+Right-click the heading to manage the current folder, or a name in the expanded row to manage that folder. ContextMenu and Shift+F10 open the same menu. Double-click the selected user folder name, or press Enter, Space or F2 on its collapsed heading to rename. Enter or blur commits and Escape cancels. Home, Utilities and running/stopping guards still apply. Cmd+R retains its selected-project-first behavior.
 
 Guards: text inputs own their keys (`isEditableTarget`), and while a
 Radix dialog or select popup is open (`hasOpenOverlay`) Enter/Esc belong
@@ -300,17 +278,18 @@ performance.
 
 ## Mute Shortcut (v1.2.2, issue #30 feedback)
 
-Every volume entry routes through `src/lib/volume-control.ts` — the one
-module that owns the fixed-gain derivation (runtime-contract §7.5), the `volumeAdjustable`
-gate, and the `setMasterVolume` forwarding — so the slider, the speaker
-button and the menu item can never drift. All entries are no-ops unless
-a live internal ≤2-channel session is running.
+The slider, speaker button and menu item share the volume gate and command
+in `src/lib/volume-control.ts`. They apply to all bridged outputs of the
+ready Internal session and to the applied project OSC target of a ready
+External session. The External unmute toggle restores a nonzero level
+previously sent in the same run. Use the fader to pick a level when mute
+was the first action. [External OSC volume](../en/reference/osc.md#external-master-volume-v1)
 
 - **⌘M** is a View-menu accelerator on purpose: the accelerator claims the
   key from macOS's native hide/minimize before the system ever sees it
-  (the same replacement strategy as ⌘Q/⌘W). Unlike ⌘R it carries no
-  text-input/overlay guards — mute opens no UI, and emergency silence
-  should work under any dialog.
+  (the same replacement strategy as ⌘Q/⌘W). It works while a text input
+  or dialog has focus, using the live session's volume gate. In External,
+  the device meter confirms the outcome.
 - **Cmd-arrow volume nudges remain retired.** Horizontal Command arrows now
   belong to guarded web performance-folder navigation; editable fields retain
   line-boundary movement and iframe project pages keep their own keys.
@@ -318,19 +297,27 @@ a live internal ≤2-channel session is running.
 ## Cmd+W Close Flow
 
 The File menu routes ⌘W to the focused window. In a ready Host performance,
-the first press lights the left bottom-bar button with “Press again to close”.
-A second press or activating that button stops the same running session. The
-main window filters native key repeat, so holding the chord counts as one press.
+the first press or a click on “Stop performance” arms the left bottom-bar button and displays “Confirm stop”.
+Enter, another ⌘W or clicking that button stops the same running session. The
+main window filters native ⌘W repeat, and a repeated Enter cannot confirm a close.
 Esc, an outside click, window blur, and a change of selection or session clear
-the confirmation. Clicking the regular Close button stops the project immediately.
+the confirmation.
 
 While the session is starting, the existing Stop Session dialog offers to
 stop it and hide the main window.
 
 With a retained Client score, the first ⌘W lights the left button with “Press
-again to exit”. A second press or activating that button leaves the current
+Enter to exit”. Enter, another ⌘W or clicking that button leaves the current
 performance and keeps the main window open. Esc, an outside click, window blur,
 and a change of active performance or selected Host clear the confirmation.
+
+Arming either action returns keyboard focus to the App shell if the native
+score holds it. The armed action gets plain Enter before the usual Load/Reload
+shortcut. Text editing, IME composition and open overlays keep their keys.
+
+`npm run native:app-shell:verify -- --close-shortcut` checks real AppKit Cmd+W
+from a focused score input, then Return through the App shell to stop a live
+fixture project. It uses the static fixture frontend and a temporary project.
 
 ## Cmd+Q Quit Flow (v1.1.2 T7)
 
@@ -459,13 +446,28 @@ JavaScript sheets in performer tests use native Return/Escape button handling.
 Focused-window dispatch resolves the sheet parent, so Cmd+W/fullscreen do not
 fall back to the main window merely because the sheet is the key NSWindow.
 
+## Creation terminal search
+
+While focus is inside the visible creation terminal, `⌘F` opens its retained-output
+search field. Enter / Shift+Enter in that field select the next / previous match.
+With focus inside the search control, Escape closes search and restores terminal
+input. With focus on terminal input, Escape goes to the shell even if search is
+expanded. IME composition and WebKit key-code 229 retain input-method handling.
+Plain Ctrl+F and the existing App-reserved chords retain their ownership.
+
+`⌘click` on a recognized current-project text-file path opens its editor; optional
+`:line:column` locations are one-based. Other modifier combinations do not open
+files. See [terminal search and file navigation](./project-terminal.md#搜索与文件定位).
+
 ## Creation text editor (#224)
 
 While focus is in the host text editor, `⌘F` opens current-file find/replace and
-`⌘G` opens line navigation. `⌘Z` / `⇧⌘Z` undo/redo the current buffer's draft;
-the toolbar exposes the same commands. Tab / Shift+Tab indent/unindent a
-selection; Escape then Tab moves focus out. These are editor-local bindings,
-with no added native menu accelerator or interception of monitor-page keys.
+`⌘G` opens line navigation. The find bar leaves Enter and Escape to the input
+method during composition, including WebKit key-code 229. `⌘Z` / `⇧⌘Z`
+undo/redo the current buffer's draft. The toolbar exposes the same commands.
+Tab / Shift+Tab indent/unindent a selection. Escape then Tab moves focus out.
+These are editor-local bindings, with no added native menu accelerator or
+interception of monitor-page keys.
 
 Project files are filtered and selected in the sidebar's inline file search;
 there is no separate `⌘P` popup. `⌘S` retains the existing explicit file

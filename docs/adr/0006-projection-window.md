@@ -1,5 +1,7 @@
 # 投影窗口：同 App 第二窗口与 App 级开演门
 
+2026-11-29 已确认将投影窗口扩展至池客。池客显示已核验的远端工程投影面，并控制本机投影开演与撤回。见 [ADR-0029](./0029-client-projector-renders-the-project-venue-view.md)。
+
 v1.5 把侧栏「用默认浏览器打开」替换为投影窗口：一个同 App 多页前端加载出的独立 webview 窗口（照帮助中心 v1.3.0 #56 的窗口模式——固定 label 单例、hidden-create 防闪、事件桥），渲染一个 monitor 专属瘦根组件，而不是裸加载 monitor URL 的远程 webview——裸 webview 会丢掉 reveal 防闪、重载 nonce、主题/语言桥与「与主窗口同 WKWebView 引擎」的一致性，而浏览器入口本就不携带 `?theme=`/`?lang=`，收不到任何桥推送。
 
 「何时把 monitor 给观众看」因此成为 App 级职责：投影开演门（简介 = 工程 README ⇄ monitor，指挥 ▶/⌘⏎ 控制、可反向、session 级重置）放在 App 而非工程页面——不提前暴露乐谱是演出调度行为，不属于作品实现。工程页面仍可自建页内开始流程（如 pnds-cm1 的 START），两者互不排斥。

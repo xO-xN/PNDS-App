@@ -64,6 +64,13 @@ beforeEach(() => {
 })
 
 it('adopts the chosen exact App shared package and new project version through the trusted workspace workflow', async () => {
+  const modules = {
+    status: 'ok' as const,
+    data: { modules: [], handoffVersion: null },
+  }
+  vi.mocked(commands.getCreationModules)
+    .mockResolvedValueOnce(modules)
+    .mockResolvedValueOnce(modules)
   vi.mocked(commands.getCreationLibraries)
     .mockResolvedValueOnce({ status: 'ok', data: catalog })
     .mockResolvedValue({
@@ -96,6 +103,7 @@ it('adopts the chosen exact App shared package and new project version through t
     projectVersion: '0.2.0',
     manifestVersion: 'm1',
   })
+  expect(commands.getCreationModules).toHaveBeenCalledTimes(2)
   expect(commands.startCreationProject).not.toHaveBeenCalled()
   expect(commands.stopProject).not.toHaveBeenCalled()
   await waitFor(() =>
@@ -202,9 +210,7 @@ it('offers five selectable packages without internal hub or QR dependencies and 
   expect(
     within(packages).queryByRole('button', { name: 'socket.io-client' })
   ).toBeNull()
-  expect(
-    screen.getByRole('heading', { name: 'Add shared package' })
-  ).toHaveFocus()
+  expect(screen.getByRole('tab', { name: 'Shared packages' })).toHaveFocus()
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Adopt reference' })
@@ -232,15 +238,56 @@ it('waits for the first catalog response and prevents repeated opens', async () 
   render(<CreationView />)
   await creationProjectAction('Add shared package')
   expect(screen.getByRole('dialog')).toBeVisible()
-  expect(screen.getByRole('tab', { name: 'Shared packages' })).toBeDisabled()
+  expect(screen.getByRole('tab', { name: 'Shared packages' })).toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
   expect(commands.getCreationLibraries).toHaveBeenCalledTimes(1)
   await act(async () => resolve({ status: 'ok', data: catalog }))
   expect(
     screen.getByRole('list', { name: 'App shared packages' })
   ).toBeInTheDocument()
-  expect(
-    screen.getByRole('heading', { name: 'Add shared package' })
-  ).toHaveFocus()
+  expect(screen.getByRole('tab', { name: 'Shared packages' })).toHaveFocus()
+})
+
+it('keeps one resource dialog and restores the shared package details and scroll position after keyboard tab switches', async () => {
+  const user = userEvent.setup()
+  render(<CreationView />)
+  await creationProjectAction('Add shared package')
+  const dialog = screen.getByRole('dialog', { name: 'Add resources' })
+  const modules = within(dialog).getByRole('tab', { name: 'Local modules' })
+  const shared = within(dialog).getByRole('tab', { name: 'Shared packages' })
+  await user.click(await within(dialog).findByRole('button', { name: 'p5' }))
+  const version = within(dialog).getByRole('textbox', {
+    name: 'New project version',
+  })
+  await user.type(version, '0.2.0')
+  const sharedBody = version.closest<HTMLElement>('.creation-modules-body')
+  if (!sharedBody) throw new Error('Expected scrollable package details')
+  sharedBody.scrollTop = 145
+  const moduleReads = vi.mocked(commands.getCreationModules).mock.calls.length
+  act(() => shared.focus())
+  await user.keyboard('{ArrowLeft}')
+  expect(modules).toHaveFocus()
+  expect(modules).toHaveAttribute('aria-selected', 'true')
+  const moduleBody = within(dialog)
+    .getByRole('tabpanel', { name: 'Local modules' })
+    .querySelector<HTMLElement>('.creation-modules-body')
+  if (!moduleBody) throw new Error('Expected scrollable module catalog')
+  moduleBody.scrollTop = 61
+
+  await user.keyboard('{ArrowRight}')
+  expect(shared).toHaveFocus()
+  expect(shared).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByRole('dialog', { name: 'Add resources' })).toBe(dialog)
+  expect(within(dialog).getByRole('heading', { name: 'p5' })).toBeVisible()
+  expect(version).toHaveValue('0.2.0')
+  expect(sharedBody.scrollTop).toBe(145)
+  await user.keyboard('{ArrowLeft}')
+  expect(moduleBody.scrollTop).toBe(61)
+  expect(commands.getCreationModules).toHaveBeenCalledTimes(moduleReads)
+  expect(commands.getCreationLibraries).toHaveBeenCalledOnce()
+  expect(commands.adoptCreationLibrary).not.toHaveBeenCalled()
 })
 
 it('shows package facts, restores the card focus and clears the previous version input on another selection', async () => {

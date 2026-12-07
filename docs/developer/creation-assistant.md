@@ -65,9 +65,11 @@ Existing projects are not automatically rewritten.
 
 The assistant composer keeps project and pending-document references in each
 chat's draft, above the message field alongside the selected skill. `⌘⇧P` opens
-the picker while the composer has focus. The picker and native drops use the
-same reference list, with one entry per project-relative path or pending resource
-ID. During a drag the existing message field border highlights in place.
+the picker while the composer has focus. During catalog loading, focus rests on
+the dialog title. When the filter becomes available, it takes focus if focus is
+still on the title. The picker and native drops use the same reference list,
+with one entry per project-relative path or pending resource ID. During a drag
+the existing message field border highlights in place.
 Selection reads catalog metadata. Sending captures the versioned references,
 verifies they are still available and reads their saved text through the bounded
 project and material readers. The request treats these reads as evidence.

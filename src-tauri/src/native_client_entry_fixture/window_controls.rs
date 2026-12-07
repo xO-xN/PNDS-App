@@ -34,6 +34,19 @@ async fn ui<T: Send + 'static>(
     .unwrap();
     rx.await.unwrap()
 }
+
+async fn after_appkit(app: &AppHandle, task: impl FnOnce(&tauri::WebviewWindow) + Send + 'static) {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    ui(app, move |window| {
+        task(window);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let _ = done.send(());
+        });
+    })
+    .await;
+    completed.await.unwrap();
+}
+
 unsafe fn native(window: &tauri::WebviewWindow) -> &NSWindow {
     &*window.ns_window().unwrap().cast::<NSWindow>()
 }
@@ -81,23 +94,60 @@ unsafe fn pixels(button: &NSButton, path: &Path) -> Vec<u8> {
     std::slice::from_raw_parts(pointer, rows * stride).to_vec()
 }
 async fn snapshot(app: &AppHandle) -> Value {
-    ui(app, |window| unsafe {
-        let native = native(window);
-        let values: Vec<_> = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().map(|kind| {
-            let current = button(window, kind);
+    ui(app, |window| unsafe { window_snapshot(window) }).await
+}
+
+unsafe fn window_snapshot(window: &tauri::WebviewWindow) -> Value {
+    let native = native(window);
+    let content = native.contentView().unwrap();
+    let viewport = content.convertRect_toView(content.bounds(), None);
+    let root = content.superview().unwrap();
+    let controls: Vec<_> = [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ]
+        .into_iter()
+        .filter_map(|kind| {
+            let current = crate::window::fixture_main_control(native, kind)?;
             let original = native.standardWindowButton(kind);
             let target: *const AnyObject = msg_send![&*current, target];
             let action: Option<objc2::runtime::Sel> = msg_send![&*current, action];
-            let mut parents=Vec::new();let mut parent=current.superview();
-            while let Some(view)=parent {parents.push(view.class().name().to_string_lossy().into_owned());parent=view.superview();}
-            let point=center(&current);
-            json!({"native":original.as_ref().is_some_and(|original|Retained::as_ptr(original)==Retained::as_ptr(&current)),"targetIsWindow":target==native as *const NSWindow as *const AnyObject,"action":action.map(|value|value.name().to_string_lossy().into_owned()),"parents":parents,"hidden":current.isHiddenOrHasHiddenAncestor(),"alpha":current.alphaValue(),"point":[point.x,point.y]})
-        }).collect();
-        json!({"fullscreen":window.is_fullscreen().unwrap(),"titled":native.styleMask().contains(objc2_app_kit::NSWindowStyleMask::Titled),"controls":values})
-    }).await
+            let mut parents = Vec::new();
+            let mut parent = current.superview();
+            while let Some(view) = parent {
+                parents.push(view.class().name().to_string_lossy().into_owned());
+                parent = view.superview();
+            }
+            let rect = current.convertRect_toView(current.bounds(), None);
+            let visible = current.visibleRect().size;
+            let point = center(&current);
+            let hit: Option<Retained<NSView>> = msg_send![&*root, hitTest: point];
+            Some(json!({
+                "native": original.as_ref().is_some_and(|button| Retained::as_ptr(button) == Retained::as_ptr(&current)),
+                "targetIsWindow": target == native as *const NSWindow as *const AnyObject,
+                "action": action.map(|value| value.name().to_string_lossy().into_owned()),
+                "parents": parents,
+                "attached": current.window().is_some_and(|owner| std::ptr::eq(&*owner, native)),
+                "hidden": current.isHiddenOrHasHiddenAncestor(),
+                "alpha": current.alphaValue(),
+                "left": rect.origin.x - viewport.origin.x,
+                "centerFromTop": viewport.origin.y + viewport.size.height - rect.origin.y - rect.size.height / 2.0,
+                "visibleArea": [visible.width, visible.height],
+                "hit": hit.is_some_and(|view| view.isDescendantOf(&current))
+            }))
+        })
+        .collect();
+    json!({
+        "fullscreen": window.is_fullscreen().unwrap(),
+        "titled": native.styleMask().contains(objc2_app_kit::NSWindowStyleMask::Titled),
+        "controls": controls
+    })
 }
 fn original(state: &Value) {
-    for control in state["controls"].as_array().unwrap() {
+    let buttons = state["controls"].as_array().unwrap();
+    assert_eq!(buttons.len(), 3, "{state}");
+    for control in buttons {
         assert_eq!(control["native"], true, "{state}");
         assert_eq!(control["targetIsWindow"], true, "{state}");
         assert_eq!(control["hidden"], false, "{state}");
@@ -111,6 +161,168 @@ fn original(state: &Value) {
         );
     }
 }
+
+fn assert_layout(state: &Value, left: f64, center_from_top: f64) {
+    let buttons = state["controls"].as_array().unwrap();
+    assert_eq!(buttons.len(), 3, "{state}");
+    let first = buttons[0]["left"].as_f64().unwrap();
+    assert!((first - left).abs() <= 0.5, "{state}");
+    let mut previous = None;
+    for control in buttons {
+        assert_eq!(control["attached"], true, "{state}");
+        assert_eq!(control["hidden"], false, "{state}");
+        assert_eq!(control["alpha"], 1.0, "{state}");
+        assert_eq!(control["hit"], true, "{state}");
+        assert!(control["visibleArea"][0].as_f64().unwrap() > 0.0, "{state}");
+        assert!(control["visibleArea"][1].as_f64().unwrap() > 0.0, "{state}");
+        let y = control["centerFromTop"].as_f64().unwrap();
+        assert!((y - center_from_top).abs() <= 0.5, "{state}");
+        let x = control["left"].as_f64().unwrap();
+        if let Some(previous) = previous {
+            assert!(x > previous, "{state}");
+        }
+        previous = Some(x);
+    }
+}
+
+async fn exercise_layout(app: AppHandle) -> Value {
+    let created_hidden = ui(&app, |window| !window.is_visible().unwrap()).await;
+    crate::window::set_main_controls_visible(app.clone(), true, -12.0, 1.0, 18.0)
+        .await
+        .unwrap();
+    let compact = snapshot(&app).await;
+    original(&compact);
+    assert_layout(&compact, 16.0, 16.0);
+    assert_resize_anchor(&app, &compact).await;
+    ui(&app, |window| unsafe {
+        let content = native(window).contentView().unwrap();
+        let _: () = msg_send![&*content, drawRect: content.bounds()];
+    })
+    .await;
+    let redrawn = snapshot(&app).await;
+    after_appkit(&app, crate::window::restore_main_window_on_reopen).await;
+    let reopened = snapshot(&app).await;
+    assert!(
+        created_hidden,
+        "The macOS main window must be created hidden"
+    );
+    assert_eq!(compact, redrawn, "Wry redraw moved the compact controls");
+    original(&reopened);
+    assert_layout(&reopened, 16.0, 16.0);
+
+    // A retained Client score retracts the sidebar. Brutal must inherit that
+    // visibility and still be able to create controls with no titlebar to copy.
+    crate::window::set_main_controls_visible(app.clone(), false, -20.0, 0.0, 34.0)
+        .await
+        .unwrap();
+    ui(&app, |window| unsafe {
+        use objc2_app_kit::NSWindowStyleMask;
+        let native = native(window);
+        native.setStyleMask(NSWindowStyleMask::Resizable);
+        assert!(native
+            .standardWindowButton(NSWindowButton::CloseButton)
+            .is_none());
+    })
+    .await;
+    crate::window::set_window_corners_square(app.clone(), true)
+        .await
+        .unwrap();
+    let collapsed = snapshot(&app).await;
+    assert_eq!(collapsed["titled"], false, "{collapsed}");
+    let collapsed_buttons = collapsed["controls"].as_array().unwrap();
+    assert_eq!(collapsed_buttons.len(), 3, "{collapsed}");
+    for control in collapsed_buttons {
+        assert_eq!(control["attached"], true, "{collapsed}");
+        assert_eq!(control["hidden"], true, "{collapsed}");
+        assert_eq!(control["alpha"], 0.0, "{collapsed}");
+    }
+
+    crate::window::set_main_controls_visible(app.clone(), true, 0.0, 1.0, 34.0)
+        .await
+        .unwrap();
+    let brutal = snapshot(&app).await;
+    assert_layout(&brutal, 28.0, 32.0);
+    assert_resize_anchor(&app, &brutal).await;
+    after_appkit(&app, |window| unsafe {
+        use objc2_app_kit::NSWindowDidChangeScreenNotification;
+        use objc2_foundation::NSNotificationCenter;
+        // Simulate a container invalidated during a screen change.
+        let overlay = button(window, NSWindowButton::CloseButton)
+            .superview()
+            .unwrap();
+        overlay.removeFromSuperview();
+        NSNotificationCenter::defaultCenter()
+            .postNotificationName_object(NSWindowDidChangeScreenNotification, Some(native(window)));
+    })
+    .await;
+    let screen_changed = snapshot(&app).await;
+    assert_layout(&screen_changed, 28.0, 32.0);
+    assert_eq!(screen_changed["titled"], false, "{screen_changed}");
+
+    after_appkit(&app, |window| unsafe {
+        use objc2_app_kit::{NSWindowDidExitFullScreenNotification, NSWindowStyleMask};
+        use objc2_foundation::NSNotificationCenter;
+        let native = native(window);
+        // Tao may temporarily restore a titled style at the end of fullscreen.
+        native.setStyleMask(native.styleMask() | NSWindowStyleMask::Titled);
+        NSNotificationCenter::defaultCenter()
+            .postNotificationName_object(NSWindowDidExitFullScreenNotification, Some(native));
+    })
+    .await;
+    let fullscreen_return = snapshot(&app).await;
+    assert_layout(&fullscreen_return, 28.0, 32.0);
+    assert_eq!(fullscreen_return["titled"], false, "{fullscreen_return}");
+
+    crate::window::set_window_corners_square(app.clone(), false)
+        .await
+        .unwrap();
+    let restored = snapshot(&app).await;
+    original(&restored);
+    assert_layout(&restored, 28.0, 32.0);
+    assert_resize_anchor(&app, &restored).await;
+    json!({
+        "result": "passed",
+        "createdHidden": created_hidden,
+        "compact": compact,
+        "redrawn": redrawn,
+        "reopened": reopened,
+        "clientCollapsed": collapsed,
+        "brutal": brutal,
+        "screenChanged": screen_changed,
+        "fullscreenExitNotification": fullscreen_return,
+        "restored": restored
+    })
+}
+
+// Sample all three buttons in the same drawing turn. A main-queue retry would
+// otherwise hide a one-frame excursion to the default AppKit position.
+async fn assert_resize_anchor(app: &AppHandle, baseline: &Value) {
+    for step in [1.0, 2.0, 3.0, 2.0, 1.0, 0.0] {
+        let frame = ui(app, move |window| unsafe {
+            let native = native(window);
+            native.setContentSize(objc2_foundation::NSSize::new(
+                1000.0 + step * 60.0,
+                700.0 + step * 30.0,
+            ));
+            native.displayIfNeeded();
+            window_snapshot(window)
+        })
+        .await;
+        let controls = frame["controls"].as_array().unwrap();
+        assert_eq!(controls.len(), 3);
+        for (index, control) in controls.iter().enumerate() {
+            for key in ["left", "centerFromTop"] {
+                let position = control[key].as_f64().unwrap();
+                let expected = baseline["controls"][index][key].as_f64().unwrap();
+                assert!(
+                    (position - expected).abs() <= 0.5,
+                    "Resize step {step}, button {index} {key}: {position}, expected {expected}"
+                );
+            }
+        }
+    }
+}
+
 async fn blank_hit(app: &AppHandle) -> Value {
     let window = app.get_webview_window("main").unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -287,6 +499,19 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
 
 pub(super) fn run(directory: PathBuf) {
     std::fs::create_dir_all(&directory).unwrap();
+    let layout_only = std::env::var_os("PNDS_WINDOW_CONTROLS_LAYOUT_ONLY").is_some();
+    let saved_state = directory.join("window-state.json");
+    if layout_only {
+        std::fs::write(
+            &saved_state,
+            serde_json::to_vec(&json!({"main":{
+                "width":1000,"height":700,"x":0,"y":0,"prev_x":0,"prev_y":0,
+                "maximized":false,"visible":false,"decorated":false,"fullscreen":false
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+    }
     let mut context = crate::app_context();
     let mut config = context.config().app.windows[0].clone();
     config.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
@@ -296,30 +521,53 @@ pub(super) fn run(directory: PathBuf) {
         format!("com.pnds.window-controls-fixture.{}", std::process::id());
     let app = tauri::Builder::default()
         .manage(crate::window::WindowManager::default())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(crate::window::persisted_state_flags())
+                .with_filename(saved_state.to_string_lossy().into_owned())
+                .skip_initial_state("main")
+                .build(),
+        )
         .setup(move |app| {
-            app.set_activation_policy(tauri::ActivationPolicy::Regular);
+            if layout_only {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            } else {
+                app.set_activation_policy(tauri::ActivationPolicy::Regular);
+            }
             let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
                 .title("PNDS native controls fixture")
-                .visible(true)
+                .visible(!layout_only || config.visible)
                 .build()?;
             crate::window::configure_main_chrome(&window);
             crate::window::sync_corner_radius(&window, false);
-            window.set_focus()?;
-            unsafe {
+            if !layout_only {
+                window.set_focus()?;
                 use objc2::runtime::{AnyClass, Bool};
-                let application: Retained<AnyObject> =
-                    msg_send![AnyClass::get(c"NSApplication").unwrap(), sharedApplication];
-                let _: () = msg_send![&*application,activateIgnoringOtherApps:Bool::YES];
-                let _: () =
-                    msg_send![native(&window),makeKeyAndOrderFront:std::ptr::null::<AnyObject>()];
+                unsafe {
+                    let application: Retained<AnyObject> =
+                        msg_send![AnyClass::get(c"NSApplication").unwrap(), sharedApplication];
+                    let _: () = msg_send![&*application,activateIgnoringOtherApps:Bool::YES];
+                    let _: () =
+                        msg_send![native(&window),makeKeyAndOrderFront:std::ptr::null::<AnyObject>()];
+                }
             }
-            let original_cursor = unsafe { cursor() };
+            let original_cursor = (!layout_only && unsafe { CGPreflightPostEventAccess() })
+                .then(|| unsafe { cursor() });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let test_app = handle.clone();
                 let output = directory.clone();
-                let result = tokio::spawn(async move { exercise(test_app, output).await }).await;
-                ui(&handle, move |_| unsafe { mouse(5, original_cursor) }).await;
+                let result = tokio::spawn(async move {
+                    if layout_only {
+                        exercise_layout(test_app).await
+                    } else {
+                        exercise(test_app, output).await
+                    }
+                })
+                .await;
+                if let Some(original_cursor) = original_cursor {
+                    ui(&handle, move |_| unsafe { mouse(5, original_cursor) }).await;
+                }
                 match result {
                     Ok(report) => {
                         std::fs::write(
@@ -345,13 +593,13 @@ pub(super) fn run(directory: PathBuf) {
     app.run(|handle, event| {
         if let tauri::RunEvent::WindowEvent {
             label,
-            event: tauri::WindowEvent::Resized(_),
+            event: tauri::WindowEvent::ScaleFactorChanged { .. },
             ..
         } = event
         {
             if label == "main" {
                 if let Some(window) = handle.get_webview_window("main") {
-                    crate::window::sync_main_control_position(&window);
+                    crate::window::schedule_main_control_position(&window);
                 }
             }
         }

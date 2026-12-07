@@ -1532,6 +1532,7 @@ fn new_blank_at_a_reused_path_starts_empty_without_migrating_old_project_chat() 
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

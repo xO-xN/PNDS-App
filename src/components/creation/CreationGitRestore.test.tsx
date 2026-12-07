@@ -59,32 +59,70 @@ it('reviews all changed paths before returning to a version', async () => {
     'reviewed'
   )
 })
-it('blocks runtime ownership and invalidates the review after disk changes', async () => {
-  const user = userEvent.setup()
-  useSessionStore.setState({ sessionStatus: 'ready' })
-  render(
-    <CreationGitRestore
-      identity="restore"
-      commit="old-version"
-      onRestored={vi.fn()}
-    />
-  )
-  expect(
-    screen.getByRole('button', { name: 'Return to this version' })
-  ).toBeDisabled()
-  act(() => useSessionStore.setState({ sessionStatus: 'idle' }))
-  await user.click(
-    screen.getByRole('button', { name: 'Return to this version' })
-  )
-  await screen.findByRole('button', { name: 'Restore saved files' })
-  act(() =>
-    useCreationFilesStore.setState(state => ({ revision: state.revision + 1 }))
-  )
-  expect(
-    screen.getByRole('button', { name: 'Restore saved files' })
-  ).toBeDisabled()
-  expect(commands.confirmCreationGitRestore).not.toHaveBeenCalled()
-})
+it.each(['watcher', 'native'] as const)(
+  'replaces an expired %s preview and confirms only the new review',
+  async invalidation => {
+    const user = userEvent.setup()
+    useSessionStore.setState({ sessionStatus: 'ready' })
+    render(
+      <CreationGitRestore
+        identity="restore"
+        commit="old-version"
+        onRestored={vi.fn()}
+      />
+    )
+    expect(
+      screen.getByRole('button', { name: 'Return to this version' })
+    ).toBeDisabled()
+    act(() => useSessionStore.setState({ sessionStatus: 'idle' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Return to this version' })
+    )
+    const restore = await screen.findByRole('button', {
+      name: 'Restore saved files',
+    })
+    if (invalidation === 'watcher') {
+      act(() =>
+        useCreationFilesStore.setState(state => ({
+          revision: state.revision + 1,
+        }))
+      )
+    } else {
+      vi.mocked(commands.confirmCreationGitRestore).mockResolvedValueOnce({
+        status: 'error',
+        error: { code: 'versionConflict', detail: 'Git state changed' },
+      })
+      await user.click(restore)
+    }
+    expect(
+      screen.queryByRole('button', { name: 'Restore saved files' })
+    ).not.toBeInTheDocument()
+    vi.mocked(commands.previewCreationGitRestore).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        token: 'reviewed-again',
+        commit: 'old-version',
+        paths: ['new.js'],
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Preview again' }))
+    expect(screen.getByText('new.js')).toBeVisible()
+    expect(screen.queryByText('cover.png')).not.toBeInTheDocument()
+    expect(commands.previewCreationGitRestore).toHaveBeenCalledTimes(2)
+    expect(commands.confirmCreationGitRestore).toHaveBeenCalledTimes(
+      invalidation === 'watcher' ? 0 : 1
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Restore saved files' })
+    )
+    await waitFor(() =>
+      expect(commands.confirmCreationGitRestore).toHaveBeenLastCalledWith(
+        'restore',
+        'reviewed-again'
+      )
+    )
+  }
+)
 
 it('retries only file synchronization after Git restored files successfully', async () => {
   const user = userEvent.setup()

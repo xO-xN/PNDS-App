@@ -129,6 +129,10 @@ it('starts a new recording for a ready creation test through the shared session 
     true,
     'creation-one'
   )
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(screen.getByTestId('recording-bar-status')).toHaveTextContent(
+    'Recording · 0:00'
+  )
 })
 
 it('keeps a merely opened creation workspace disabled before its test runtime starts', async () => {

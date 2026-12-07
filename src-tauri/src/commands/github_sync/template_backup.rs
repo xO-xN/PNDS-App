@@ -106,7 +106,11 @@ pub(super) async fn access_target(
         return Err(GithubError::Conflict);
     }
     let access = remote.access.ok_or(GithubError::AccessDenied)?;
-    if !auth.official_template_source(&access, &repository).await? {
+    if auth
+        .official_template_source(&access, &repository)
+        .await?
+        .is_none()
+    {
         return Err(GithubError::Conflict);
     }
     Ok((repository, access))

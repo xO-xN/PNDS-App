@@ -47,7 +47,7 @@ import type { NativeProjectTransport } from '@/lib/native-project-page'
  * The floating sidebar pops in from the left edge (Zen-browser-style
  * slide + fade) and slides back out when the pointer leaves.
  */
-export function MonitorView() {
+export function MonitorView({ covered = false }: { covered?: boolean } = {}) {
   const creationActive = useCreationStore(state => state.active)
   const runtimeGeneration = useSessionStore(
     state => state.latestSnapshot?.runtimeGeneration
@@ -179,7 +179,7 @@ export function MonitorView() {
   // while the guest page holds focus on an interactive element, every
   // reclaim below stands down (the guest-focus gate).
   const reclaimKeyboardFocus = () => {
-    if (nativePage) return
+    if (nativePage || covered) return
     window.focus()
     hostRef.current?.focus()
   }
@@ -222,7 +222,10 @@ export function MonitorView() {
   if (!hostAddress || !monitorPort) {
     // Should not happen for a ready session; fail visibly rather than blank.
     return (
-      <div className="flex h-screen items-center justify-center text-sm text-muted-foreground">
+      <div
+        data-performance-content={creationActive ? undefined : ''}
+        className="flex h-screen items-center justify-center text-sm text-muted-foreground"
+      >
         Missing monitor address (LAN IP or monitor port unavailable).
       </div>
     )
@@ -232,12 +235,16 @@ export function MonitorView() {
     <div
       ref={hostRef}
       tabIndex={-1}
+      aria-hidden={covered || undefined}
+      inert={covered}
       data-testid="monitor-host"
+      data-performance-content={creationActive ? undefined : ''}
       id={creationActive ? 'creation-monitor' : undefined}
       role="region"
       aria-label={displayOverride ?? projectName ?? undefined}
       className={cn(
         'overflow-hidden bg-black outline-none',
+        covered && 'invisible',
         creationActive ? 'creation-monitor-host' : 'desktop-performance-monitor'
       )}
     >
@@ -252,6 +259,7 @@ export function MonitorView() {
             {nativePage ? (
               <NativeProjectPage
                 key={`${runtimeGeneration}:${runId}:${iframeSrc}`}
+                viewportRef={creationActive ? undefined : viewportRef}
                 target={{
                   generation: runtimeGeneration ?? '',
                   role: 'monitor',
@@ -259,6 +267,7 @@ export function MonitorView() {
                   navigation: `monitor:${runtimeGeneration}:${runId}:${iframeSrc}`,
                 }}
                 title="Project monitor"
+                hidden={covered}
                 onReady={transport => {
                   nativeTransport.current = transport
                   if (!transport) bindPreviewMonitor(null, '')

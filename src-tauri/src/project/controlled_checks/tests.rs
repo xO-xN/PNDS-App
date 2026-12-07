@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::FixturePorts;
+use crate::test_timing::Span;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Write;
@@ -33,8 +34,9 @@ impl ControlledFixture {
         progress: impl Fn(ControlledCheckProgress),
     ) -> ControlledCheckReport {
         self.ports.borrow_mut().release_for_start();
+        let timing = RefCell::new(None);
         let report = run_controlled_check(root, options, context, cancelled, |value| {
-            self.phase.set(Some(value.phase));
+            self.track_phase(&timing, value.phase);
             progress(value);
         });
         self.record(&report);
@@ -51,19 +53,40 @@ impl ControlledFixture {
         browser: impl Fn(&Manifest, &mut ControlledCheckReport) -> Result<(), String>,
     ) -> ControlledCheckReport {
         self.ports.borrow_mut().release_for_start();
+        let timing = RefCell::new(None);
         let report = run_controlled_check_observed(
             root,
             options,
             context,
             cancelled,
             |value| {
-                self.phase.set(Some(value.phase));
+                self.track_phase(&timing, value.phase);
                 progress(value);
             },
             |manifest, _, report| browser(manifest, report),
         );
         self.record(&report);
         report
+    }
+
+    fn track_phase(&self, timing: &RefCell<Option<Span>>, phase: ControlledCheckPhase) {
+        if self.phase.replace(Some(phase)) == Some(phase) {
+            return;
+        }
+        let mut timing = timing.borrow_mut();
+        drop(timing.take());
+        let name = match phase {
+            ControlledCheckPhase::Preparing => "check.prepare",
+            ControlledCheckPhase::Static => "check.static",
+            ControlledCheckPhase::Compiling => "check.compile",
+            ControlledCheckPhase::Audio => "check.audio",
+            ControlledCheckPhase::Starting => "check.start",
+            ControlledCheckPhase::Health => "check.health",
+            ControlledCheckPhase::Http => "check.http",
+            ControlledCheckPhase::Cleaning => "check.cleanup",
+            ControlledCheckPhase::Finished => return,
+        };
+        *timing = Some(Span::start("controlled-check", name));
     }
 
     fn record(&self, report: &ControlledCheckReport) {
@@ -266,6 +289,7 @@ fn newly_created_classic_passes_none_check_with_disabled_audio_health() {
                 author: "".into(),
                 description: "".into(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

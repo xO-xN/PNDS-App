@@ -785,7 +785,8 @@ describe('performance selection from the native menu (#202)', () => {
     await act(async () => {
       await buildAppMenu()
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop performance' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm stop' }))
     try {
       expect(useSessionStore.getState().sessionStatus).toBe('ready')
       expect(useSessionStore.getState().commandPending).toBe(true)

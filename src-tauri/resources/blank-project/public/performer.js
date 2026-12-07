@@ -9,6 +9,7 @@ let player = null,
   input = null,
   messages = null,
   recordingMode = null,
+  liveInputAllowed = true,
   failed = false
 function fail(error) {
   if (failed) return
@@ -20,10 +21,10 @@ function fail(error) {
   console.error('PNDS player:', error)
 }
 function updateInput() {
-  // Identity loss clears owned input. A delayed recording mode only gates new
+  // Identity loss clears owned input. A delayed admission notice only gates new
   // starts; actual released gesture IDs above own cleanup across operations.
   input?.setEnabled(Boolean(player?.joined && player.connected && !failed))
-  input?.setStartsAllowed(recordingMode !== 'playback')
+  input?.setStartsAllowed(liveInputAllowed)
 }
 async function connectPerformer() {
   const response = await fetch('./pnds-player.json')
@@ -67,6 +68,8 @@ async function connectPerformer() {
           if (released.performerId === player?.identity?.id)
             input?.cancel(released.ids)
         recordingMode = state.mode
+        liveInputAllowed =
+          state.liveInputAllowed ?? recordingMode !== 'playback'
         updateInput()
       })
       return socket

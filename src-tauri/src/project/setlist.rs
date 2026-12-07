@@ -18,10 +18,11 @@
 //! All functions here are path-based (no AppHandle) so the export and
 //! import flows are testable with tempdir fixtures, like `bundle.rs`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::project::bundle;
@@ -52,7 +53,7 @@ pub struct SetlistProjectInfo {
     pub version: String,
     /// The manifest's declared default audio mode.
     pub default_audio_mode: crate::types::AudioMode,
-    /// The `<sanitized name>-<version>.pnds` artifact this export writes.
+    /// The artifact this export writes, with a suffix when names collide.
     pub file_name: String,
 }
 
@@ -102,10 +103,18 @@ pub fn describe_projects(project_paths: &[String]) -> Result<Vec<SetlistProjectI
         return Err("The export holds no projects".to_string());
     }
     let mut infos = Vec::with_capacity(project_paths.len());
+    let mut names = HashSet::new();
     for path in project_paths {
         let (manifest, output) =
             bundle::validate_packable(&PathBuf::from(path)).map_err(|e| format!("{path}: {e}"))?;
-        let file_name = output_file_name(&output)?;
+        let original = output_file_name(&output)?;
+        let stem = original.trim_end_matches(".pnds");
+        let mut file_name = original.clone();
+        let mut suffix = 1;
+        while !names.insert(file_name.to_lowercase()) {
+            suffix += 1;
+            file_name = format!("{stem}-{suffix}.pnds");
+        }
         infos.push(SetlistProjectInfo {
             path: path.clone(),
             id: manifest.id,
@@ -117,19 +126,22 @@ pub fn describe_projects(project_paths: &[String]) -> Result<Vec<SetlistProjectI
     Ok(infos)
 }
 
-/// Writes the export into `dest_dir`: every project packed (in list order)
-/// into its `<name>-<version>.pnds`, then the frontend-serialized
-/// `set.json` and the folder's self-description `README.md` beside them
-/// (#126 — composed by the frontend from the folder's name + intro; the
-/// pre-v1.5.0 README.txt instructions file is retired, and a stale one
-/// from an earlier export is removed best-effort). An existing same-named
-/// artifact is replaced — a re-export owns its directory's artifacts. On
-/// any failure every file this run wrote is removed again, so a failed
-/// export never leaves a directory that reads as complete.
-///
-/// `progress` runs before each pack with the project's 0-based index, the
-/// total and the artifact file name (v1.4.0, user report after #59: the
-/// UI shows per-project progress — packing a full setlist takes a while).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportPlan {
+    format_version: u32,
+    projects: Vec<PlannedBundle>,
+}
+
+#[derive(Deserialize)]
+struct PlannedBundle {
+    id: String,
+    version: String,
+    file: String,
+}
+
+/// Resolve the same naming plan as preflight, then privately pack and verify
+/// every selected version before publishing the new export.
 pub fn export_setlist(
     dest_dir: &Path,
     project_paths: &[String],
@@ -138,49 +150,119 @@ pub fn export_setlist(
     packed_with: &str,
     progress: &dyn Fn(usize, usize, &str),
 ) -> Result<SetlistExportResult, String> {
-    if project_paths.is_empty() {
-        return Err("The export holds no projects".to_string());
+    let projects = describe_projects(project_paths)?;
+    let plan: ExportPlan = serde_json::from_str(setlist_json)
+        .map_err(|error| format!("Invalid setlist export plan: {error}"))?;
+    let mut identities = HashSet::new();
+    if plan.format_version != 1
+        || plan.projects.len() != projects.len()
+        || projects
+            .iter()
+            .zip(&plan.projects)
+            .any(|(actual, expected)| {
+                actual.id != expected.id
+                    || actual.version != expected.version
+                    || actual.file_name != expected.file
+                    || !identities.insert((&actual.id, &actual.version))
+            })
+    {
+        return Err(
+            "The setlist projects or versions changed after checking. Retry exporting.".into(),
+        );
     }
     fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create {}: {e}", dest_dir.display()))?;
-
-    let mut written: Vec<PathBuf> = Vec::new();
-    let outcome = (|| -> Result<(), String> {
-        for (index, path) in project_paths.iter().enumerate() {
-            let (_, output) = bundle::validate_packable(&PathBuf::from(path))
-                .map_err(|e| format!("{path}: {e}"))?;
-            let file_name = output_file_name(&output)?;
-            progress(index, project_paths.len(), &file_name);
-            let target = dest_dir.join(&file_name);
-            bundle::pack_project_to(&PathBuf::from(path), &target, packed_with)?;
-            written.push(target);
-        }
-        // The text files land last: set.json reaching the disk means every
-        // artifact it describes is already there.
-        let setlist_path = dest_dir.join(SETLIST_FILE_NAME);
-        write_text_atomically(&setlist_path, setlist_json)?;
-        written.push(setlist_path);
-        let readme_path = dest_dir.join(SETLIST_README_FILE_NAME);
-        write_text_atomically(&readme_path, readme_md)?;
-        written.push(readme_path);
-        // #126: a README.txt from a pre-v1.5.0 export of the same set
-        // would sit beside the new README.md with retired instructions —
-        // best-effort removal, never a failure of its own.
-        let _ = fs::remove_file(dest_dir.join(LEGACY_README_FILE_NAME));
-        Ok(())
-    })();
-
-    match outcome {
-        Ok(()) => Ok(SetlistExportResult {
-            output_dir: dest_dir.to_string_lossy().into_owned(),
-        }),
-        Err(error) => {
-            for path in &written {
-                let _ = fs::remove_file(path);
-            }
-            Err(error)
+        .map_err(|error| format!("Failed to create {}: {error}", dest_dir.display()))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".pnds-setlist-")
+        .tempdir_in(dest_dir)
+        .map_err(|error| format!("Could not stage the setlist export: {error}"))?;
+    for (index, project) in projects.iter().enumerate() {
+        progress(index, projects.len(), &project.file_name);
+        bundle::pack_project_at(
+            Path::new(&project.path),
+            Some(&staging.path().join(&project.file_name)),
+            false,
+            packed_with,
+        )?;
+    }
+    for project in &projects {
+        let actual = probe_bundle_identity(&staging.path().join(&project.file_name));
+        if actual.is_none_or(|(id, version)| id != project.id || version != project.version) {
+            return Err(format!(
+                "The project ID or version changed during export: {}",
+                project.path
+            ));
         }
     }
+    for (name, text) in [
+        (SETLIST_README_FILE_NAME, readme_md),
+        (SETLIST_FILE_NAME, setlist_json),
+    ] {
+        fs::write(staging.path().join(name), text)
+            .map_err(|error| format!("Failed to write {name}: {error}"))?;
+    }
+    let files = projects
+        .iter()
+        .map(|project| project.file_name.as_str())
+        .chain([SETLIST_README_FILE_NAME, SETLIST_FILE_NAME]);
+    publish_export(dest_dir, staging, files)?;
+    let _ = fs::remove_file(dest_dir.join(LEGACY_README_FILE_NAME));
+    Ok(SetlistExportResult {
+        output_dir: dest_dir.to_string_lossy().into_owned(),
+    })
+}
+
+fn publish_export<'a>(
+    dest: &Path,
+    staging: tempfile::TempDir,
+    files: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
+    let backups = staging.path().join("previous");
+    fs::create_dir(&backups).map_err(|error| error.to_string())?;
+    let mut published = Vec::new();
+    let result = (|| {
+        for name in files {
+            let target = dest.join(name);
+            let has_backup = match fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.file_type().is_file() => {
+                    fs::rename(&target, backups.join(name))?;
+                    true
+                }
+                Ok(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "Export target is not a regular file: {}",
+                        target.display()
+                    )))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            let promoted = fs::rename(staging.path().join(name), &target);
+            published.push((name, has_backup, promoted.is_ok()));
+            promoted?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let mut restored = true;
+        for (name, has_backup, promoted) in published.into_iter().rev() {
+            let target = dest.join(name);
+            if has_backup {
+                restored &= fs::rename(backups.join(name), &target).is_ok();
+            } else if promoted {
+                restored &= fs::remove_file(&target).is_ok();
+            }
+        }
+        if !restored {
+            let recovery = staging.keep();
+            return Err(format!(
+                "Setlist export failed: {error}. Recovery files are in {}",
+                recovery.display()
+            ));
+        }
+        return Err(format!("Setlist export failed: {error}"));
+    }
+    Ok(())
 }
 
 /// The file name half of `bundle_output_path` — the one derivation shared
@@ -298,28 +380,6 @@ fn single_root_name(archive: &mut zip::ZipArchive<File>) -> Option<String> {
     }
 }
 
-/// Writes `contents` to `path` through a `.part` sibling + rename, the
-/// same atomicity idiom the packer uses for its archives.
-fn write_text_atomically(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp = path.with_file_name(format!(
-        ".{}.part",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-    ));
-    let write = File::create(&tmp)
-        .and_then(|mut file| file.write_all(contents.as_bytes()))
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()));
-    match write {
-        Ok(()) => fs::rename(&tmp, path)
-            .map_err(|e| format!("Failed to finalize {}: {e}", path.display())),
-        Err(error) => {
-            let _ = fs::remove_file(&tmp);
-            Err(error)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +423,18 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    fn export_json(name: &str, projects: &[(&str, &str, &str)]) -> String {
+        serde_json::json!({
+            "formatVersion": 1,
+            "name": name,
+            "projects": projects.iter().map(|&(id, version, file)| {
+                serde_json::json!({ "id": id, "version": version, "file": file })
+            }).collect::<Vec<_>>(),
+        })
+        .to_string()
+            + "\n"
     }
 
     fn describe(path: &str) -> SetlistProjectInfo {
@@ -433,7 +505,13 @@ mod tests {
                 good.to_string_lossy().into_owned(),
                 other.to_string_lossy().into_owned(),
             ],
-            "{\"formatVersion\":1}\n",
+            &export_json(
+                "Progress",
+                &[
+                    ("good", "1.0.0", "Good-1.0.0.pnds"),
+                    ("other", "2.0.0", "Other-2.0.0.pnds"),
+                ],
+            ),
             "readme\n",
             APP_VERSION,
             &recorder(ok_steps.clone()),
@@ -447,8 +525,7 @@ mod tests {
             ]
         );
 
-        // The broken third project fails its packability gate — the
-        // announcement list ends before it.
+        // Preflight checks the whole set before announcing a pack.
         let fail_steps: Steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let err = export_setlist(
             &dest,
@@ -456,17 +533,20 @@ mod tests {
                 good.to_string_lossy().into_owned(),
                 broken.to_string_lossy().into_owned(),
             ],
-            "{\"formatVersion\":1}\n",
+            &export_json(
+                "Progress",
+                &[
+                    ("good", "1.0.0", "Good-1.0.0.pnds"),
+                    ("broken", "3.0.0", "Broken-3.0.0.pnds"),
+                ],
+            ),
             "readme\n",
             APP_VERSION,
             &recorder(fail_steps.clone()),
         )
         .unwrap_err();
         assert!(err.contains("Broken"), "unexpected: {err}");
-        assert_eq!(
-            fail_steps.lock().unwrap().as_slice(),
-            &[(0, 2, "Good-1.0.0.pnds".to_string())]
-        );
+        assert!(fail_steps.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -480,7 +560,13 @@ mod tests {
         fixture_project(&second, "second", "Second", "2.0.0", "external");
 
         let dest = parent.path().join("Export");
-        let setlist_json = "{\n  \"formatVersion\": 1\n}\n";
+        let setlist_json = export_json(
+            "Gig",
+            &[
+                ("second", "2.0.0", "Second-2.0.0.pnds"),
+                ("first", "1.0.0", "First-1.0.0.pnds"),
+            ],
+        );
         let readme_md = "# Gig\n\nSpring tour set\n";
         let result = export_setlist(
             &dest,
@@ -488,7 +574,7 @@ mod tests {
                 second.to_string_lossy().into_owned(),
                 first.to_string_lossy().into_owned(),
             ],
-            setlist_json,
+            &setlist_json,
             readme_md,
             APP_VERSION,
             &|_, _, _| {},
@@ -538,7 +624,7 @@ mod tests {
         export_setlist(
             &dest,
             &[project.to_string_lossy().into_owned()],
-            "{\"formatVersion\":1}\n",
+            &export_json("Gig", &[("p", "1.0.0", "P-1.0.0.pnds")]),
             "# Gig\n\nSpring tour set\n",
             APP_VERSION,
             &|_, _, _| {},
@@ -568,14 +654,15 @@ mod tests {
             )
             .unwrap()
         };
-        run("{\"formatVersion\":1,\"name\":\"first\"}\n");
+        run(&export_json("first", &[("p", "1.0.0", "P-1.0.0.pnds")]));
         // A second run into the same directory (idempotent re-export)
         // replaces its own artifacts with the new content.
-        run("{\"formatVersion\":1,\"name\":\"second\"}\n");
+        let next = export_json("second", &[("p", "1.0.0", "P-1.0.0.pnds")]);
+        run(&next);
         assert!(dest.join("P-1.0.0.pnds").is_file());
         assert_eq!(
             fs::read_to_string(dest.join(SETLIST_FILE_NAME)).unwrap(),
-            "{\"formatVersion\":1,\"name\":\"second\"}\n"
+            next
         );
     }
 
@@ -599,7 +686,13 @@ mod tests {
                 good.to_string_lossy().into_owned(),
                 broken.to_string_lossy().into_owned(),
             ],
-            "{\"formatVersion\":1}\n",
+            &export_json(
+                "Gig",
+                &[
+                    ("good", "1.0.0", "Good-1.0.0.pnds"),
+                    ("broken", "2.0.0", "Broken-2.0.0.pnds"),
+                ],
+            ),
             "readme\n",
             APP_VERSION,
             &|_, _, _| {},
@@ -607,8 +700,7 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Broken"), "unexpected: {err}");
 
-        // The first project packed fine, but a failed export leaves no
-        // directory that reads as complete.
+        // A failed export publishes nothing.
         assert!(!dest.join("Good-1.0.0.pnds").exists());
         assert!(!dest.join(SETLIST_FILE_NAME).exists());
         assert!(!dest.join(SETLIST_README_FILE_NAME).exists());
@@ -625,7 +717,13 @@ mod tests {
         fixture_project(&second, "second", "Second", "2.0.0", "external");
 
         let dest = parent.path().join("Export");
-        let setlist_json = "{\"formatVersion\":1,\"name\":\"Gig\"}\n";
+        let setlist_json = export_json(
+            "Gig",
+            &[
+                ("first", "1.0.0", "First-1.0.0.pnds"),
+                ("second", "2.0.0", "Second-2.0.0.pnds"),
+            ],
+        );
         let readme_md = "# Gig\n\nSpring tour set\n";
         export_setlist(
             &dest,
@@ -633,7 +731,7 @@ mod tests {
                 first.to_string_lossy().into_owned(),
                 second.to_string_lossy().into_owned(),
             ],
-            setlist_json,
+            &setlist_json,
             readme_md,
             APP_VERSION,
             &|_, _, _| {},
@@ -656,6 +754,160 @@ mod tests {
         );
         assert_eq!(readout.bundles[1].id, "second");
         assert_eq!(readout.bundles[1].version, "2.0.0");
+    }
+
+    #[test]
+    fn distinct_same_name_projects_round_trip_with_their_own_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let first = parent.path().join("First");
+        let second = parent.path().join("Second");
+        fixture_project(&first, "first", "Shared Name", "1.0.0", "none");
+        fixture_project(&second, "second", "Shared Name", "1.0.0", "none");
+        let paths = [first, second].map(|path| path.to_string_lossy().into_owned());
+        let projects = describe_projects(&paths).unwrap();
+        assert_ne!(projects[0].file_name, projects[1].file_name);
+        let setlist = serde_json::json!({ "formatVersion": 1, "projects": projects.iter().map(|project| serde_json::json!({
+            "id": project.id, "version": project.version, "file": project.file_name
+        })).collect::<Vec<_>>() }).to_string();
+        let target = parent.path().join("Export");
+        export_setlist(
+            &target,
+            &paths,
+            &setlist,
+            "# Lineup",
+            APP_VERSION,
+            &|_, _, _| {},
+        )
+        .unwrap();
+        let readout = read_setlist(&target).unwrap();
+        assert_eq!(readout.bundles.len(), 2);
+        for project in projects {
+            assert!(readout.bundles.iter().any(|bundle| {
+                bundle.id == project.id
+                    && bundle.version == project.version
+                    && bundle.file_name == project.file_name
+            }));
+        }
+    }
+
+    #[test]
+    fn export_rejects_a_version_change_after_checking_and_preserves_the_previous_export() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("Score");
+        fixture_project(&source, "piece", "Score", "1.0.0", "none");
+        let paths = [source.to_string_lossy().into_owned()];
+        let info = describe_projects(&paths).unwrap();
+        let setlist = serde_json::json!({ "formatVersion": 1, "projects": [{
+            "id": "piece", "version": "1.0.0", "file": info[0].file_name
+        }] })
+        .to_string();
+        let target = parent.path().join("Export");
+        export_setlist(
+            &target,
+            &paths,
+            &setlist,
+            "# Previous",
+            APP_VERSION,
+            &|_, _, _| {},
+        )
+        .unwrap();
+        let archive = target.join(&info[0].file_name);
+        let previous = fs::read(&archive).unwrap();
+
+        let err = export_setlist(
+            &target,
+            &paths,
+            &setlist,
+            "# New",
+            APP_VERSION,
+            &|_, _, _| {
+                fixture_project(&source, "piece", "Score", "2.0.0", "none");
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("version"), "{err}");
+        assert_eq!(fs::read(&archive).unwrap(), previous);
+        assert_eq!(
+            fs::read_to_string(target.join(SETLIST_README_FILE_NAME)).unwrap(),
+            "# Previous"
+        );
+    }
+
+    #[test]
+    fn export_restores_existing_files_if_publication_fails() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("Score");
+        fixture_project(&source, "score", "Score", "1.0.0", "none");
+        let paths = [source.to_string_lossy().into_owned()];
+        let plan = export_json("Gig", &[("score", "1.0.0", "Score-1.0.0.pnds")]);
+        let dest = parent.path().join("Export");
+        export_setlist(&dest, &paths, &plan, "# Old", APP_VERSION, &|_, _, _| {}).unwrap();
+        let artifact = dest.join("Score-1.0.0.pnds");
+        let previous = fs::read(&artifact).unwrap();
+
+        let conflicting_target = dest.join(SETLIST_README_FILE_NAME);
+        fs::remove_file(&conflicting_target).unwrap();
+        fs::create_dir(&conflicting_target).unwrap();
+        fs::write(source.join("server.js"), "// revised").unwrap();
+        let error =
+            export_setlist(&dest, &paths, &plan, "# New", APP_VERSION, &|_, _, _| {}).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        assert_eq!(fs::read(&artifact).unwrap(), previous);
+        assert_eq!(
+            fs::read_to_string(dest.join(SETLIST_FILE_NAME)).unwrap(),
+            plan
+        );
+        assert!(conflicting_target.is_dir());
+    }
+
+    #[test]
+    fn selected_bundle_version_survives_renamed_setlist_export_and_install() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("Source");
+        let library = parent.path().join("Library");
+        fs::create_dir(&source).unwrap();
+        let install = |version: &str, document: &str| {
+            fixture_project(&source, "score", "Score", version, "none");
+            fs::write(source.join("README.md"), document).unwrap();
+            let package = parent.path().join(format!("score-{version}.pnds"));
+            bundle::pack_project_at(&source, Some(&package), false, APP_VERSION).unwrap();
+            bundle::install_bundle(&library, &package).unwrap()
+        };
+        let earlier = install("1.0.0", "# Earlier");
+        let latest = install("2.0.0", "# Latest");
+        let export = parent.path().join("Gig");
+        let json = export_json("Gig", &[("score", "1.0.0", "Score-1.0.0.pnds")]);
+        export_setlist(
+            &export,
+            &[earlier.to_string_lossy().into_owned()],
+            &json,
+            "# Gig",
+            APP_VERSION,
+            &|_, _, _| {},
+        )
+        .unwrap();
+        let renamed = export.join("Give this to the performer.pnds");
+        fs::rename(export.join("Score-1.0.0.pnds"), &renamed).unwrap();
+        let read = read_setlist(&export).unwrap();
+        assert_eq!(read.setlist_json, json);
+        assert_eq!(read.bundles.len(), 1);
+        let transferred = &read.bundles[0];
+        assert_eq!(transferred.id, "score");
+        assert_eq!(transferred.version, "1.0.0");
+        assert_eq!(Path::new(&transferred.path), renamed);
+        let received = bundle::install_bundle(
+            &parent.path().join("Receiver"),
+            Path::new(&transferred.path),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(received.join("README.md")).unwrap(),
+            "# Earlier"
+        );
+        assert_eq!(
+            fs::read_to_string(latest.join("README.md")).unwrap(),
+            "# Latest"
+        );
     }
 
     /// #126: a pre-v1.5.0 export (README.txt instructions only, no
@@ -709,7 +961,7 @@ mod tests {
         export_setlist(
             &dest,
             &[project.to_string_lossy().into_owned()],
-            "{\"formatVersion\":1}\n",
+            &export_json("Gig", &[("p", "1.0.0", "P-1.0.0.pnds")]),
             "readme\n",
             APP_VERSION,
             &|_, _, _| {},

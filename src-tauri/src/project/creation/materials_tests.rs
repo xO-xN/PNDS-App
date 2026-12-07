@@ -1206,6 +1206,95 @@ fn imports_wav_bytes_with_duration_and_lists_them_after_reopening() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn imports_aiff_flac_and_m4a_and_preserves_the_original_audio() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = project(temp.path(), "pending-audio-formats");
+    let protection = Protection::default();
+    let mut access = CreationAccess::default();
+    let identity = access.open(&root, &protection).unwrap().project.identity;
+    let fixtures: [(&str, &str, &[u8]); 5] = [
+        (
+            "Sample.AIF",
+            "audio/aiff",
+            include_bytes!("../../../tests/fixtures/pending-audio/tone.aiff"),
+        ),
+        (
+            "Float.aiff",
+            "audio/aiff",
+            include_bytes!("../../../tests/fixtures/pending-audio/tone-float.aiff"),
+        ),
+        (
+            "Sample.flac",
+            "audio/flac",
+            include_bytes!("../../../tests/fixtures/pending-audio/tone.flac"),
+        ),
+        (
+            "Recording.m4a",
+            "audio/mp4",
+            include_bytes!("../../../tests/fixtures/pending-audio/tone-aac.m4a"),
+        ),
+        (
+            "Lossless.m4a",
+            "audio/mp4",
+            include_bytes!("../../../tests/fixtures/pending-audio/tone-alac.m4a"),
+        ),
+    ];
+    let mut imported = Vec::new();
+    for (name, mime, bytes) in fixtures {
+        let source = temp.path().join(name);
+        fs::write(&source, bytes).unwrap();
+        let ImportedCreationResource::Media(track) = access
+            .import_creation_resource(temp.path(), &identity, &source, &protection)
+            .unwrap_or_else(|error| panic!("Could not import {name}: {error:?}"))
+        else {
+            panic!("{name} belongs in the private media catalog");
+        };
+        assert_eq!(track.name, name);
+        assert_eq!(track.mime, mime);
+        assert_eq!(track.size as usize, bytes.len());
+        assert!((100..=250).contains(&track.duration_ms.unwrap()));
+        let (file, saved) = access
+            .prepare_pending_audio(&identity, &track.id, &track.version, &protection)
+            .unwrap();
+        let audition = saved.verified_audio_copy(file).unwrap();
+        assert_eq!(fs::read(audition.path()).unwrap(), bytes);
+        imported.push(track);
+    }
+
+    let mut reopened = CreationAccess::default();
+    let identity = reopened.open(&root, &protection).unwrap().project.identity;
+    assert_eq!(
+        reopened.list_pending_media(&identity, &protection).unwrap(),
+        imported
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rejects_mp3_bytes_with_aiff_flac_or_m4a_extensions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = project(temp.path(), "pending-invalid-audio-formats");
+    let protection = Protection::default();
+    let mut access = CreationAccess::default();
+    let identity = access.open(&root, &protection).unwrap().project.identity;
+    let bytes = include_bytes!("../../../tests/fixtures/pending-audio/silence.mp3");
+
+    for extension in ["aif", "aiff", "flac", "m4a"] {
+        let source = temp.path().join(format!("Renamed.{extension}"));
+        fs::write(&source, bytes).unwrap();
+        assert!(matches!(
+            access.import_creation_resource(temp.path(), &identity, &source, &protection),
+            Err(MaterialError::InvalidAudio)
+        ));
+    }
+    assert!(access
+        .list_pending_media(&identity, &protection)
+        .unwrap()
+        .is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn imports_mp3_and_rejects_a_mismatched_wav_extension() {
     let temp = tempfile::tempdir().unwrap();
     let root = project(temp.path(), "pending-mp3");

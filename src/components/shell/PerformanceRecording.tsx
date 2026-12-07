@@ -24,7 +24,6 @@ import { onRecordingSnapshot } from '@/lib/events'
 import { notifications } from '@/lib/notifications'
 import { useCreationStore } from '@/store/creation-store'
 import { useSessionStore } from '@/store/session-store'
-import { useProjectStore } from '@/store/project-store'
 import {
   Popover,
   PopoverContent,
@@ -67,8 +66,7 @@ function currentContext() {
     generation: session.latestSnapshot?.runtimeGeneration,
     path:
       session.sessionProjectPath ??
-      (creation.active ? creation.workspace?.project.root : null) ??
-      useProjectStore.getState().currentProject?.path,
+      (creation.active ? creation.workspace?.project.root : undefined),
     identity: creation.active
       ? (creation.workspace?.project.identity ?? null)
       : null,
@@ -102,10 +100,10 @@ function acceptSnapshot(
 
 /** Native recording keeps running while either the list or the panel is closed. */
 export function PerformanceRecording({
-  visible = true,
+  showWhenIdle = true,
   onOpenChange,
 }: {
-  visible?: boolean
+  showWhenIdle?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -123,11 +121,10 @@ export function PerformanceRecording({
     state => state.latestSnapshot?.runtimeGeneration
   )
   const livePath = useSessionStore(state => state.sessionProjectPath)
-  const selectedPath = useProjectStore(state => state.currentProject?.path)
   const workspacePath = useCreationStore(state =>
-    state.active ? state.workspace?.project.root : null
+    state.active ? state.workspace?.project.root : undefined
   )
-  const path = livePath ?? workspacePath ?? selectedPath
+  const path = livePath ?? workspacePath
   const [recording, setSnapshot] = useState<RecordingState>({
     snapshot: initial,
     path,
@@ -135,6 +132,10 @@ export function PerformanceRecording({
     generation,
   })
   const snapshot = recording.snapshot
+  const active = snapshot.operationId !== null
+  const entryVisible = showWhenIdle || active
+  const entryEnabled = active || !!workspacePath || (running && !!livePath)
+  const panelAvailable = entryVisible && entryEnabled
   const snapshotRevision = useRef(-1)
   const mounted = useRef(false)
   const request = useRef<{ id: string; valid: boolean } | null>(null)
@@ -148,18 +149,22 @@ export function PerformanceRecording({
       ? catalog.records
       : []
   const [selection, setSelection] = useState<RecordSelection | null>(null)
+  const selectionOnOpen = useRef<RecordSelection | null>(null)
   const selected =
     selection && selection.path === path && selection.identity === identity
       ? selection.id
       : null
   const [panelOpen, setPanelOpen] = useState(false)
-  const [previousVisibility, setPreviousVisibility] = useState(visible)
-  if (previousVisibility !== visible) {
-    setPreviousVisibility(visible)
-    if (!visible) setPanelOpen(false)
+  const panelOpening = useRef<symbol | null>(null)
+  const [previousAvailability, setPreviousAvailability] =
+    useState(panelAvailable)
+  if (previousAvailability !== panelAvailable) {
+    setPreviousAvailability(panelAvailable)
+    if (!panelAvailable) setPanelOpen(false)
   }
-  const popoverOpen = visible && panelOpen
+  const popoverOpen = panelAvailable && panelOpen
   useEffect(() => {
+    if (!popoverOpen) panelOpening.current = null
     onOpenChange?.(popoverOpen)
   }, [popoverOpen, onOpenChange])
   const [busy, setBusy] = useState(false)
@@ -258,8 +263,7 @@ export function PerformanceRecording({
     return () => {
       stale = true
     }
-  }, [path, identity, snapshot.operationId, revision])
-  const active = snapshot.operationId !== null
+  }, [path, identity, revision])
   const activeRecordId =
     active && snapshot.projectPath === path ? snapshot.recordId : null
   const record = records.find(item => item.id === selected)
@@ -312,6 +316,13 @@ export function PerformanceRecording({
       interactionContext.identity !== identity
     )
       setSelection(null)
+    // Only completion changes the saved catalog. A native reread at begin
+    // blocks AppKit painting and consumes the popover's entire exit animation.
+    if (
+      interactionContext.operationId !== null &&
+      snapshot.operationId === null
+    )
+      setRevision(value => value + 1)
     setInteractionContext({
       path,
       identity,
@@ -425,6 +436,7 @@ export function PerformanceRecording({
     passId: string | null = null
   ) {
     if (!path) return
+    const startOpening = panelOpening.current
     await run(mode, async isCurrent => {
       const result = await commands.beginPerformanceRecording(
         mode,
@@ -438,10 +450,26 @@ export function PerformanceRecording({
       acceptSnapshot(snapshotRevision, setSnapshot, result.data)
       if (result.data.error) throw result.data.error
       const id = result.data.recordId ?? recordId
-      if (id) setSelection({ path, identity, id })
+      const currentOpening = panelOpening.current
+      if (id) {
+        const next = { path, identity, id }
+        if (currentOpening && currentOpening !== startOpening)
+          setSelection(next)
+        // Keep the outgoing list intact while Radix plays its exit animation.
+        else selectionOnOpen.current = next
+      }
       setRemoval(null)
+      if (currentOpening && currentOpening === startOpening) closePanel()
       return true
     })
+  }
+  function closePanel() {
+    panelOpening.current = null
+    const panel = panelRef.current
+    const height = panel?.getBoundingClientRect().height
+    if (height)
+      panel?.style.setProperty('--recording-exit-height', `${height}px`)
+    setPanelOpen(false)
   }
   async function stop(discard = false) {
     const operation = discard
@@ -576,9 +604,10 @@ export function PerformanceRecording({
       }
     })
   }
-  function prepareRemoval(recordId: string, passId: string | null) {
+  function requestRemoval(recordId: string, passId: string | null) {
     if (!path || busy || recordId === activeRecordId) return
-    setRemoval({ path, identity, recordId, passId })
+    if (removal && removing(recordId, passId)) void remove(removal)
+    else setRemoval({ path, identity, recordId, passId })
   }
   function showRecord(id: string) {
     if (!path) return
@@ -590,8 +619,24 @@ export function PerformanceRecording({
     <Popover
       open={popoverOpen}
       onOpenChange={value => {
-        setPanelOpen(visible && value)
-        if (!value) setRemoval(null)
+        if (!value) {
+          closePanel()
+          setRemoval(null)
+          return
+        }
+        if (!panelAvailable) return
+        panelOpening.current = Symbol()
+        const pending = selectionOnOpen.current
+        selectionOnOpen.current = null
+        if (!showWhenIdle && activeRecordId && path)
+          setSelection({ path, identity, id: activeRecordId })
+        else if (
+          pending &&
+          pending.path === path &&
+          pending.identity === identity
+        )
+          setSelection(pending)
+        setPanelOpen(true)
       }}
     >
       <PopoverTrigger asChild>
@@ -599,7 +644,8 @@ export function PerformanceRecording({
           type="button"
           data-tauri-drag-region="false"
           className="desktop-summary pnds-focus-ring recording-bar-button"
-          hidden={!visible}
+          hidden={!entryVisible}
+          disabled={!entryEnabled}
           aria-label={t('recording.title')}
           title={t('recording.title')}
         >
@@ -644,7 +690,7 @@ export function PerformanceRecording({
             type="button"
             className="pnds-focus-ring recording-icon recording-quiet"
             aria-label={t('recording.close')}
-            onClick={() => setPanelOpen(false)}
+            onClick={closePanel}
           >
             <X aria-hidden="true" />
           </button>
@@ -714,15 +760,11 @@ export function PerformanceRecording({
               <ul className="recording-list" aria-label={t('recording.saved')}>
                 {records.map(item => {
                   const armed = removing(item.id, null)
+                  const label = recordLabel(item)
                   return (
                     <li
                       key={item.id}
                       data-recording-removal={armed ? 'true' : undefined}
-                      onClick={
-                        armed && removal
-                          ? () => void remove(removal)
-                          : undefined
-                      }
                       onBlurCapture={event => {
                         if (
                           armed &&
@@ -734,17 +776,11 @@ export function PerformanceRecording({
                       <button
                         type="button"
                         className="pnds-focus-ring recording-list-open"
-                        aria-label={t(
-                          armed
-                            ? 'recording.confirmDeleteTarget'
-                            : 'recording.openDetails',
-                          { name: recordLabel(item) }
-                        )}
-                        onClick={armed ? undefined : () => showRecord(item.id)}
+                        aria-label={t('recording.openDetails', { name: label })}
+                        title={label}
+                        onClick={() => showRecord(item.id)}
                       >
-                        {armed
-                          ? t('recording.clickAgainDelete')
-                          : recordLabel(item)}
+                        <span className="truncate">{label}</span>
                       </button>
                       <button
                         type="button"
@@ -753,21 +789,20 @@ export function PerformanceRecording({
                           armed
                             ? 'recording.confirmDeleteTarget'
                             : 'recording.deleteTarget',
-                          { name: recordLabel(item) }
+                          { name: label }
                         )}
                         title={t(
                           armed
                             ? 'recording.clickAgainDelete'
                             : 'recording.deleteTarget',
-                          { name: recordLabel(item) }
+                          { name: label }
                         )}
                         disabled={item.id === activeRecordId || busy}
-                        onClick={
-                          armed
-                            ? undefined
-                            : () => prepareRemoval(item.id, null)
-                        }
+                        onClick={() => requestRemoval(item.id, null)}
                       >
+                        {armed && (
+                          <span>{t('recording.clickAgainDelete')}</span>
+                        )}
                         <X aria-hidden="true" />
                       </button>
                     </li>
@@ -926,11 +961,6 @@ export function PerformanceRecording({
                       <li
                         key={pass.id}
                         data-recording-removal={armed ? 'true' : undefined}
-                        onClick={
-                          armed && removal
-                            ? () => void remove(removal)
-                            : undefined
-                        }
                         onBlurCapture={event => {
                           if (
                             armed &&
@@ -939,9 +969,7 @@ export function PerformanceRecording({
                             setRemoval(null)
                         }}
                       >
-                        <span>
-                          {armed ? t('recording.clickAgainDelete') : label}
-                        </span>
+                        <span>{label}</span>
                         {creation && (
                           <div className="recording-actions">
                             <button
@@ -975,12 +1003,11 @@ export function PerformanceRecording({
                                   : 'recording.deletePassTarget',
                                 { name: label }
                               )}
-                              onClick={
-                                armed
-                                  ? undefined
-                                  : () => prepareRemoval(record.id, pass.id)
-                              }
+                              onClick={() => requestRemoval(record.id, pass.id)}
                             >
+                              {armed && (
+                                <span>{t('recording.clickAgainDelete')}</span>
+                              )}
                               <X aria-hidden="true" />
                             </button>
                           </div>
@@ -1017,10 +1044,7 @@ export function PerformanceRecording({
                 })}
                 disabled={activeDetail || busy}
                 onBlur={() => setRemoval(null)}
-                onClick={() => {
-                  if (removing(record.id, null) && removal) void remove(removal)
-                  else prepareRemoval(record.id, null)
-                }}
+                onClick={() => requestRemoval(record.id, null)}
               >
                 <span>
                   {t(

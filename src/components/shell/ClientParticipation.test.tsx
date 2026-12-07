@@ -87,6 +87,8 @@ const creationOpen: ClientSnapshot = {
 function ClientSurface() {
   return (
     <>
+      <AppToaster />
+      <ClientConnectionToast />
       <ParticipationSidebar />
       <ClientParticipationView />
       <ClientPerformanceAction />
@@ -116,6 +118,7 @@ beforeEach(() => {
     selectedAddress: null,
     preview: null,
     previewCover: null,
+    selectionError: null,
     inspectPending: false,
     error: null,
     address: '',
@@ -167,7 +170,7 @@ it('keeps the Client role menu outside the scrolling connection content', async 
   expect(commands.inspectClientNode).not.toHaveBeenCalled()
   expect(commands.joinClientPerformance).not.toHaveBeenCalled()
 })
-it('does not revive an old inspect error after the user cancels participation', async () => {
+it('does not revive an old inspect error after Client cleanup', async () => {
   usePerformanceRoleStore.getState().selectRole('client')
   useClientParticipationStore.getState().setAddress('http://192.168.1.2:5000/')
   let finishInspect!: (
@@ -193,11 +196,10 @@ it('does not revive an old inspect error after the user cancels participation', 
     </>
   )
   await userEvent.click(screen.getByRole('button', { name: 'Check address' }))
-  await userEvent.click(
-    await within(screen.getByRole('main')).findByRole('button', {
-      name: 'Cancel',
-    })
-  )
+  expect(
+    screen.queryByRole('button', { name: 'Cancel' })
+  ).not.toBeInTheDocument()
+  await act(() => useClientParticipationStore.getState().leave())
   await waitFor(() =>
     expect(useClientParticipationStore.getState().snapshot.phase).toBe('idle')
   )
@@ -240,12 +242,13 @@ it('keeps the node cards clear of loading feedback during a slow inspection', as
   expect(
     sidebar.queryByRole('button', { name: 'Cancel' })
   ).not.toBeInTheDocument()
-  const main = within(screen.getByRole('main'))
-  expect(await main.findByRole('status')).toHaveTextContent(
-    i18n.t('participation.phase.inspecting')
-  )
   expect(
-    screen.getByRole('button', { name: 'Join performance' })
+    within(screen.getByRole('main')).queryByRole('status')
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', {
+      name: i18n.t('participation.phase.inspecting'),
+    })
   ).toBeDisabled()
 
   await act(async () =>
@@ -258,7 +261,11 @@ it('keeps the node cards clear of loading feedback during a slow inspection', as
       },
     })
   )
-  expect(main.getByRole('heading', { name: 'Test instructions' })).toBeVisible()
+  expect(
+    within(screen.getByRole('main')).getByRole('heading', {
+      name: 'Test instructions',
+    })
+  ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Join performance' })).toBeEnabled()
 })
 
@@ -379,13 +386,11 @@ it('translates native participation failures and keeps technical detail separate
         detail: 'address already in use (os error 48)',
       },
     })
-    render(<ParticipationSidebar />)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      '未能准备池客网页的网络入口'
-    )
-    expect(screen.getByRole('alert')).not.toHaveTextContent(
-      'address already in use'
-    )
+    render(<ClientSurface />)
+    expect(await screen.findByText(/未能准备池客网页的网络入口/)).toBeVisible()
+    expect(
+      screen.getByText('address already in use (os error 48)')
+    ).not.toBeVisible()
     await userEvent.click(screen.getByText('技术详情'))
     expect(
       screen.getByText('address already in use (os error 48)')
@@ -537,9 +542,11 @@ it('keeps the selected Host welcome mounted during a recheck and a failed backgr
   const logo = main.getByTestId('welcome-logo-stage')
   await userEvent.click(screen.getByRole('button', { name: 'Check address' }))
   expect(main.getByRole('heading', { name: 'Join a performance' })).toBe(title)
-  expect(await main.findByRole('status')).toHaveTextContent(
-    i18n.t('participation.phase.inspecting')
-  )
+  expect(
+    screen.getByRole('button', {
+      name: i18n.t('participation.phase.inspecting'),
+    })
+  ).toBeDisabled()
   await act(async () =>
     finishInspection({
       status: 'ok',
@@ -635,7 +642,7 @@ it('shows the selected Host welcome with its ready project and requires a distin
   const entry = screen.getByRole('textbox', { name: 'Performance address' })
   expect(entry).toHaveAttribute(
     'placeholder',
-    'Enter or paste a performance address'
+    'Enter or paste a Client connection address'
   )
   expect(
     screen.getByRole('button', { name: 'Join performance' })
@@ -833,7 +840,6 @@ it('accepts a performance address through the keyboard and keeps its form filled
   const form = entry.closest('form')
   expect(form).not.toHaveAttribute('data-filled')
 
-  await user.tab()
   await user.tab()
   expect(entry).toHaveFocus()
   await user.keyboard('192.168.1.2:5000')
@@ -1082,9 +1088,7 @@ it('allows checking an ended Host while waiting for a new performance', async ()
     data: { address, host, readme: '# Score notes' },
   })
   render(<ClientSurface />)
-  expect(
-    screen.getByRole('heading', { name: 'The performance has ended' })
-  ).toBeVisible()
+  expect(await screen.findByText('The performance has ended')).toBeVisible()
   expect(commands.inspectClientNode).not.toHaveBeenCalled()
   await userEvent.click(
     screen.getByRole('button', { name: 'Check performance again' })
@@ -1139,7 +1143,7 @@ it('enters an automatically discovered candidate directly when no score is loade
   )
 })
 
-it('keeps the known offline Host separate from a different Host at the reused address', () => {
+it('announces a replacement Host in the toast and keeps the old node offline', async () => {
   usePerformanceRoleStore.getState().selectRole('client')
   useClientParticipationStore.setState({
     offlinePeers: [
@@ -1161,11 +1165,13 @@ it('keeps the known offline Host separate from a different Host at the reused ad
   })
   render(<ClientSurface />)
   expect(
-    screen.getByRole('heading', {
-      name: 'This address belongs to another host',
-    })
+    await screen.findByText('This address belongs to another host')
   ).toBeVisible()
+  expect(screen.getByText('Stage is now using this address.')).toBeVisible()
   const sidebar = within(screen.getByTestId('participation-sidebar'))
+  expect(
+    sidebar.queryByText('This address belongs to another host')
+  ).not.toBeInTheDocument()
   const original = sidebar.getByRole('button', {
     name: /Original Host.*Offline/,
   })
@@ -1194,13 +1200,12 @@ it.each([
       error: { code, detail: null },
     })
     render(<ClientSurface />)
-    if (heading)
-      expect(screen.getByRole('heading', { name: heading })).toBeVisible()
+    if (heading) expect(await screen.findByText(heading)).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Join performance' })
     ).toBeDisabled()
     expect(screen.queryByTitle('Performance score')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
     expect(commands.inspectClientNode).toHaveBeenCalledWith(
       open.address,
       null,
@@ -1217,8 +1222,6 @@ it.each([
     code: 'participation.errors.incompatible',
     heading: 'Host and Client protocol versions are incompatible',
     help: 'Update PNDS App on both the Host and Client to compatible versions, then check the connection again.',
-    alert:
-      'The Host and Client participation protocol versions are incompatible. Update both PNDS Apps to compatible versions and inspect again.',
     detail: 'Host protocolVersion 2; Client supports protocolVersion 1',
     summary: 'Technical details',
     retry: 'Retry',
@@ -1229,8 +1232,6 @@ it.each([
     code: 'participation.errors.incompatible',
     heading: '池主与池客协议版本不兼容',
     help: '请将池主和池客两端的 PNDS App 更新至兼容版本，再重新检查连接。',
-    alert:
-      '池主与池客的参与协议版本不兼容。请将两端 PNDS App 更新至兼容版本后重新检查。',
     detail: 'Host protocolVersion 2; Client supports protocolVersion 1',
     summary: '技术详情',
     retry: '重试',
@@ -1241,8 +1242,6 @@ it.each([
     code: 'participation.errors.invalidMetadata',
     heading: 'Host connection information is invalid',
     help: 'Check the complete HTTP LAN address and port shown by PNDS Host, then retry.',
-    alert:
-      'The Host returned invalid participation information. Check the Host’s connection address and retry.',
     detail: 'Participation metadata request returned HTTP 404 Not Found',
     summary: 'Technical details',
     retry: 'Retry',
@@ -1261,17 +1260,7 @@ it.each([
   },
 ])(
   'shows $code in $language with collapsed diagnostics and an explicit inspection retry',
-  async ({
-    language,
-    code,
-    heading,
-    help,
-    alert,
-    detail,
-    summary,
-    retry,
-    join,
-  }) => {
+  async ({ language, code, heading, help, detail, summary, retry, join }) => {
     await i18n.changeLanguage(language)
     try {
       usePerformanceRoleStore.getState().selectRole('client')
@@ -1286,17 +1275,20 @@ it.each([
         status: 'ok',
         data: { address, host, readme: '# Score notes' },
       })
-      render(
-        <>
-          <ParticipationSidebar />
-          <ClientParticipationView />
-          <ClientPerformanceAction />
-        </>
+      const errorToast = vi.spyOn(toast, 'error')
+      render(<ClientSurface />)
+      const notice = await screen.findByText(heading)
+      const message = notice.closest('[data-sonner-toast]') as HTMLElement
+      expect(within(message).getByText(help)).toBeVisible()
+      expect(message.querySelector('[data-close-button]')).toBeNull()
+      expect(errorToast).toHaveBeenCalledWith(
+        heading,
+        expect.objectContaining({ duration: Infinity, dismissible: false })
       )
-      expect(screen.getByRole('heading', { name: heading })).toBeVisible()
-      expect(screen.getByText(help)).toBeVisible()
-      expect(screen.getByRole('alert')).toHaveTextContent(alert)
-      expect(screen.getByRole('alert')).not.toHaveTextContent(detail)
+      errorToast.mockRestore()
+      expect(
+        within(screen.getByTestId('participation-sidebar')).queryByText(heading)
+      ).not.toBeInTheDocument()
       expect(screen.getByText(detail)).not.toBeVisible()
       expect(screen.getByText(summary).closest('details')).not.toHaveAttribute(
         'open'
@@ -1343,13 +1335,7 @@ it.each([
         status: 'error',
         error,
       })
-      render(
-        <>
-          <AppToaster />
-          <ClientConnectionToast />
-          <ClientSurface />
-        </>
-      )
+      render(<ClientSurface />)
       await userEvent.click(screen.getByRole('button', { name: checkAddress }))
       const toast = (await screen.findByText(title)).closest(
         '[data-sonner-toast]'
@@ -1366,7 +1352,7 @@ it.each([
       expect(
         within(screen.getByTestId('participation-sidebar')).queryByText(title)
       ).not.toBeInTheDocument()
-      expect(screen.queryByText(error.detail)).not.toBeInTheDocument()
+      expect(screen.getByText(error.detail)).not.toBeVisible()
       act(() =>
         useClientParticipationStore
           .getState()
@@ -1413,12 +1399,10 @@ it('closes the score when native verification reports invalid Host metadata and 
   )
   expect(screen.queryByTitle('Performance score')).not.toBeInTheDocument()
   expect(
-    screen.getByRole('heading', {
-      name: 'Host connection information is invalid',
-    })
+    await screen.findByText('Host connection information is invalid')
   ).toBeVisible()
   expect(commands.inspectClientNode).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
   expect(commands.inspectClientNode).toHaveBeenCalledWith(
     address,
     'a',
@@ -1431,7 +1415,29 @@ it('closes the score when native verification reports invalid Host metadata and 
   expect(commands.joinClientPerformance).not.toHaveBeenCalled()
 })
 
-it('keeps an unadapted project behind inspection even when its Host protocol is compatible', () => {
+it('keeps recovery available when an address retry fails before the old toast exits', async () => {
+  usePerformanceRoleStore.getState().selectRole('client')
+  useClientParticipationStore.getState().setAddress(address)
+  const error = { code: 'participation.errors.unavailable', detail: 'HTTP 503' }
+  vi.mocked(commands.inspectClientNode)
+    .mockResolvedValueOnce({ status: 'error', error })
+    .mockResolvedValueOnce({
+      status: 'error',
+      error: { ...error, detail: 'HTTP 502' },
+    })
+  render(<ClientSurface />)
+  await userEvent.click(screen.getByRole('button', { name: 'Check address' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  const detail = await screen.findByText('HTTP 502')
+  const message = detail.closest('[data-sonner-toast]') as HTMLElement
+  await userEvent.click(within(message).getByText('Technical details'))
+  expect(detail).toBeVisible()
+  expect(message).toHaveAttribute('data-removed', 'false')
+  expect(within(message).getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(commands.inspectClientNode).toHaveBeenCalledTimes(2)
+})
+
+it('keeps an unadapted project behind inspection even when its Host protocol is compatible', async () => {
   usePerformanceRoleStore.getState().selectRole('client')
   useClientParticipationStore.getState().accept({
     ...open,
@@ -1443,9 +1449,7 @@ it('keeps an unadapted project behind inspection even when its Host protocol is 
     },
   })
   render(<ClientSurface />)
-  expect(
-    screen.getByRole('heading', { name: 'Project needs adaptation' })
-  ).toBeVisible()
+  expect(await screen.findByText('Project needs adaptation')).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Join performance' })
   ).toBeDisabled()
@@ -1454,47 +1458,51 @@ it('keeps an unadapted project behind inspection even when its Host protocol is 
 
 it('shows native progress while inspecting, opening and releasing without an invented acceptance state', async () => {
   const { rerender } = render(<ClientSurface />)
-  for (const phase of ['inspecting', 'connecting', 'leaving'] as const) {
+  for (const [phase, label] of [
+    ['inspecting', 'participation.phase.inspecting'],
+    ['connecting', 'participation.ui.preparingAction'],
+    ['leaving', 'participation.ui.exitingAction'],
+  ] as const) {
     act(() =>
       useClientParticipationStore
         .getState()
         .accept({ ...open, revision: 2, phase, pageUrl: null })
     )
     rerender(<ClientSurface />)
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      i18n.t(`participation.phase.${phase}`)
-    )
+    const action = await screen.findByRole('button', { name: i18n.t(label) })
+    expect(action).toBeDisabled()
+    expect(action).toHaveAttribute('aria-busy', 'true')
+    expect(
+      screen.queryByRole('button', { name: /cancel/i })
+    ).not.toBeInTheDocument()
     expect(screen.queryByTitle('Performance score')).not.toBeInTheDocument()
   }
 })
 
-it('keeps the same score through disconnection and puts connection facts in the sidebar', () => {
+it('keeps the same score through disconnection and clears the App toast on recovery', async () => {
   useClientParticipationStore.getState().accept(open)
-  render(
-    <>
-      <ParticipationSidebar />
-      <ClientParticipationView />
-      <ClientPerformanceAction />
-    </>
-  )
+  render(<ClientSurface />)
   const scoreView = screen.getByTitle('Performance score')
   expect(screen.getByRole('button', { name: 'Exit performance' })).toBeEnabled()
-  expect(screen.queryByRole('status')).not.toBeInTheDocument()
   act(() =>
     useClientParticipationStore
       .getState()
       .accept({ ...open, revision: 2, phase: 'disconnected' })
   )
   expect(screen.getByTitle('Performance score')).toBe(scoreView)
+  const notice = await screen.findByText('Cannot connect to the Host')
+  const message = notice.closest('[data-sonner-toast]')
+  expect(message).toBeVisible()
   expect(
-    within(screen.getByTestId('participation-sidebar')).getByText(
+    within(screen.getByTestId('participation-sidebar')).queryByText(
       i18n.t('participation.ui.disconnectedHelp')
     )
-  ).toBeVisible()
+  ).not.toBeInTheDocument()
   act(() =>
     useClientParticipationStore.getState().accept({ ...open, revision: 3 })
   )
   expect(screen.getByTitle('Performance score')).toBe(scoreView)
+  await waitFor(() => expect(message).toHaveAttribute('data-removed', 'true'))
 })
 
 it('announces a verified Host stop once per retained performance and highlights Exit', async () => {
@@ -1504,13 +1512,7 @@ it('announces a verified Host stop once per retained performance and highlights 
     const client = useClientParticipationStore.getState()
     const stoppedHost = { ...host, performance: null }
     client.accept(open)
-    render(
-      <>
-        <AppToaster />
-        <ClientConnectionToast />
-        <ClientSurface />
-      </>
-    )
+    render(<ClientSurface />)
     const scoreView = screen.getByTitle('Performance score')
     const exit = () => screen.getByRole('button', { name: 'Exit performance' })
     const stopped: ClientSnapshot = {
@@ -1560,7 +1562,7 @@ it('announces a verified Host stop once per retained performance and highlights 
     expect(exit()).not.toHaveAttribute('data-client-performance-ended')
     expect(unavailable).toHaveBeenCalledWith(
       'Cannot connect to the Host',
-      expect.objectContaining({ id: 'client-connection-unavailable' })
+      expect.objectContaining({ className: 'client-connection-toast' })
     )
     act(() => client.accept({ ...stopped, revision: 6 }))
     expect(info).toHaveBeenCalledOnce()
@@ -1592,7 +1594,7 @@ it('announces a verified Host stop once per retained performance and highlights 
   }
 })
 
-it.each(['shortcut', 'button'] as const)(
+it.each(['Cmd+W', 'button', 'Enter'] as const)(
   'exits the retained performance once after Cmd+W and confirmation by %s',
   async confirmation => {
     usePerformanceRoleStore.getState().selectRole('client')
@@ -1607,11 +1609,14 @@ it.each(['shortcut', 'button'] as const)(
 
     act(requestPerformanceClose)
 
-    expect(screen.getByRole('button', { name: 'Press again to exit' })).toBe(
+    expect(screen.getByRole('button', { name: 'Press Enter to exit' })).toBe(
       button
     )
     expect(button).toHaveAttribute('data-close-armed', 'true')
-    expect(button).toHaveAttribute('aria-keyshortcuts', 'Meta+W')
+    expect(button).toHaveAttribute('aria-keyshortcuts', 'Meta+W Enter')
+    expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(
+      false
+    )
     expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
     expect(useClientParticipationStore.getState().snapshot.pageUrl).toBe(
       open.pageUrl
@@ -1622,8 +1627,9 @@ it.each(['shortcut', 'button'] as const)(
         snapshot: { ...open, revision: 2, phase: 'disconnected' },
       })
     })
-    expect(button).toHaveAccessibleName('Press again to exit')
+    expect(button).toHaveAccessibleName('Press Enter to exit')
     if (confirmation === 'button') await userEvent.click(button)
+    else if (confirmation === 'Enter') await userEvent.keyboard('{Enter}')
     else await act(async () => requestPerformanceClose())
 
     expect(commands.leaveClientPerformance).toHaveBeenCalledOnce()
@@ -1644,7 +1650,7 @@ it.each([
   render(<ClientPerformanceAction />)
   act(requestPerformanceClose)
   expect(
-    screen.getByRole('button', { name: 'Press again to exit' })
+    screen.getByRole('button', { name: 'Press Enter to exit' })
   ).toBeVisible()
 
   act(() => {
@@ -1682,11 +1688,13 @@ it.each([
   })
 
   expect(
-    screen.queryByRole('button', { name: 'Press again to exit' })
+    screen.queryByRole('button', { name: 'Press Enter to exit' })
   ).not.toBeInTheDocument()
+  fireEvent.keyDown(document.body, { key: 'Enter' })
+  expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
   act(requestPerformanceClose)
   expect(
-    screen.getByRole('button', { name: 'Press again to exit' })
+    screen.getByRole('button', { name: 'Press Enter to exit' })
   ).toBeVisible()
   expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
 })
@@ -1698,7 +1706,7 @@ it('keeps cleanup failure actionable and retries release without checking a new 
     .accept({ ...open, phase: 'cleanupFailed', pageUrl: null })
   render(<ClientSurface />)
   expect(
-    screen.getByRole('heading', { name: 'Participation has not been released' })
+    await screen.findByText('Participation has not been released')
   ).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Retry Leave' }))
   expect(commands.leaveClientPerformance).toHaveBeenCalledOnce()
@@ -1719,9 +1727,7 @@ it('shows a performance change discovered during Join and requires another expli
     data: { ...open, revision: 2 },
   })
   render(<ClientSurface />)
-  expect(
-    screen.getByRole('heading', { name: 'The performance has changed' })
-  ).toBeVisible()
+  expect(await screen.findByText('The performance has changed')).toBeVisible()
   expect(commands.joinClientPerformance).not.toHaveBeenCalled()
   expect(screen.queryByTitle('Performance score')).not.toBeInTheDocument()
   await userEvent.click(
@@ -1827,42 +1833,15 @@ it('keeps a retained score free of persistent management while candidates update
   expect(screen.getByTitle('Performance score')).toBe(page)
   const sidebar = within(screen.getByTestId('participation-sidebar'))
   expect(sidebar.getByText(/Next score/)).toBeVisible()
-  expect(sidebar.getByText('Current score: Score')).toBeVisible()
+  expect(sidebar.queryByText('Current score: Score')).not.toBeInTheDocument()
+  expect(
+    sidebar.queryByRole('button', { name: 'Later' })
+  ).not.toBeInTheDocument()
   expect(
     screen.getByRole('button', { name: 'Switch performance' })
   ).toBeEnabled()
   expect(commands.inspectClientNode).not.toHaveBeenCalled()
   expect(commands.joinClientPerformance).not.toHaveBeenCalled()
-})
-
-it('defers a pending project without discarding it or touching the current score', async () => {
-  const candidate = {
-    ...host,
-    performance: {
-      ...performance,
-      projectId: 'next-project',
-      projectName: 'Next score',
-      performanceId: 'next',
-    },
-  }
-  const waiting: ClientSnapshot = { ...open, phase: 'changed', host: candidate }
-  useClientParticipationStore.getState().accept(waiting)
-  const defer = vi.fn()
-  render(
-    <>
-      <ParticipationSidebar onDeferCandidate={defer} />
-      <ClientParticipationView />
-      <ClientPerformanceAction />
-    </>
-  )
-  const score = screen.getByTitle('Performance score')
-  await userEvent.click(screen.getByRole('button', { name: 'Later' }))
-  expect(defer).toHaveBeenCalledOnce()
-  expect(useClientParticipationStore.getState().snapshot).toBe(waiting)
-  expect(screen.getByText(/Next score/)).toBeVisible()
-  expect(screen.getByTitle('Performance score')).toBe(score)
-  expect(commands.joinClientPerformance).not.toHaveBeenCalled()
-  expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
 })
 
 it('treats a restarted project as a fresh candidate for the footer action', async () => {
@@ -1883,7 +1862,7 @@ it('treats a restarted project as a fresh candidate for the footer action', asyn
   expect(commands.joinClientPerformance).toHaveBeenCalledWith(restarted)
 })
 
-it('keeps an incompatible candidate visible without offering a switch', () => {
+it('keeps an incompatible candidate visible without offering a switch', async () => {
   useClientParticipationStore.getState().accept({
     ...open,
     phase: 'changed',
@@ -1901,7 +1880,10 @@ it('keeps an incompatible candidate visible without offering a switch', () => {
   const sidebar = within(screen.getByTestId('participation-sidebar'))
   expect(sidebar.getByText(/Unadapted score/)).toBeVisible()
   expect(
-    sidebar.getByText(i18n.t('participation.ui.projectIncompatibleHelp'))
+    sidebar.queryByText(i18n.t('participation.ui.projectIncompatibleHelp'))
+  ).not.toBeInTheDocument()
+  expect(
+    await screen.findByText(i18n.t('participation.ui.projectIncompatibleHelp'))
   ).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Switch performance' })
@@ -1975,68 +1957,6 @@ it('enters the displayed new performance with one footer click while retaining t
   expect(screen.getByRole('button', { name: 'Exit performance' })).toBeEnabled()
 })
 
-it('cancels candidate preparation without leaving or replacing the retained score and ignores its late success', async () => {
-  usePerformanceRoleStore.getState().selectRole('client')
-  const candidate = {
-    ...host,
-    performance: {
-      ...performance,
-      projectId: 'candidate-project',
-      performanceId: 'candidate',
-      projectName: 'Candidate score',
-    },
-  }
-  const waiting: ClientSnapshot = {
-    ...open,
-    revision: 2,
-    phase: 'changed',
-    host: candidate,
-  }
-  useClientParticipationStore.getState().accept(waiting)
-  let finish!: (result: { status: 'ok'; data: ClientSnapshot }) => void
-  vi.mocked(commands.joinClientPerformance).mockImplementationOnce(
-    () =>
-      new Promise(resolve => {
-        finish = resolve
-      })
-  )
-  vi.mocked(commands.cancelClientEntry).mockResolvedValueOnce({
-    status: 'ok',
-    data: { ...waiting, revision: 4 },
-  })
-  render(
-    <>
-      <ParticipationSidebar />
-      <ClientParticipationView />
-      <ClientPerformanceAction />
-    </>
-  )
-  const oldScore = screen.getByTitle('Performance score')
-  const sidebar = within(screen.getByTestId('participation-sidebar'))
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Switch performance' })
-  )
-  await userEvent.click(sidebar.getByRole('button', { name: 'Cancel switch' }))
-  expect(commands.cancelClientEntry).toHaveBeenCalledOnce()
-  expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
-  expect(screen.getByTitle('Performance score')).toBe(oldScore)
-  await act(async () =>
-    finish({
-      status: 'ok',
-      data: {
-        ...open,
-        revision: 3,
-        host: candidate,
-        pageUrl: 'http://127.0.0.1:51001/',
-      },
-    })
-  )
-  expect(screen.getByTitle('Performance score')).toBe(oldScore)
-  expect(
-    screen.getByRole('button', { name: 'Switch performance' })
-  ).toBeEnabled()
-})
-
 it.each(['pointer', 'keyboard'] as const)(
   'does not reuse a %s action started on candidate B to enter newly displayed candidate C',
   async input => {
@@ -2103,7 +2023,7 @@ it.each(['pointer', 'keyboard'] as const)(
   }
 )
 
-it('keeps preparation failure beside the candidate operation and retries without inspecting or replacing the old score', async () => {
+it('reports preparation failure in the toast and retries without inspecting or replacing the old score', async () => {
   usePerformanceRoleStore.getState().selectRole('client')
   const candidate = {
     ...host,
@@ -2132,25 +2052,19 @@ it('keeps preparation failure beside the candidate operation and retries without
       },
     },
   })
-  render(
-    <>
-      <ParticipationSidebar />
-      <ClientParticipationView />
-      <ClientPerformanceAction />
-    </>
-  )
+  render(<ClientSurface />)
   const oldScore = screen.getByTitle('Performance score')
   const sidebar = within(screen.getByTestId('participation-sidebar'))
   await userEvent.click(
     screen.getByRole('button', { name: 'Switch performance' })
   )
-  expect(sidebar.getByRole('alert')).toHaveTextContent(
-    'Could not prepare the score page and its required resources. Any current score remains open. Try again.'
-  )
+  const message = (
+    await screen.findByText(
+      'Could not prepare the score page and its required resources. Any current score remains open. Try again.'
+    )
+  ).closest('[data-sonner-toast]') as HTMLElement
+  expect(sidebar.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.getByTitle('Performance score')).toBe(oldScore)
-  expect(screen.getByRole('main')).not.toContainElement(
-    sidebar.getByRole('alert')
-  )
   vi.mocked(commands.joinClientPerformance).mockResolvedValueOnce({
     status: 'ok',
     data: {
@@ -2160,16 +2074,14 @@ it('keeps preparation failure beside the candidate operation and retries without
       pageUrl: 'http://127.0.0.1:51003/',
     },
   })
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Switch performance' })
-  )
+  await userEvent.click(within(message).getByRole('button', { name: 'Retry' }))
   expect(commands.inspectClientNode).not.toHaveBeenCalled()
   expect(commands.joinClientPerformance).toHaveBeenNthCalledWith(2, candidate)
   expect(screen.getByTitle('Performance score')).not.toBe(oldScore)
   expect(sidebar.queryByRole('alert')).not.toBeInTheDocument()
 })
 
-it('keeps the old score and cleanup recovery when cancelling a candidate cannot confirm closure', async () => {
+it('keeps the old score and cleanup recovery when replacement preparation cannot confirm closure', async () => {
   usePerformanceRoleStore.getState().selectRole('client')
   const candidate = {
     ...host,
@@ -2187,14 +2099,7 @@ it('keeps the old score and cleanup recovery when cancelling a candidate cannot 
     host: candidate,
   }
   useClientParticipationStore.getState().accept(waiting)
-  let finish!: (result: { status: 'ok'; data: ClientSnapshot }) => void
-  vi.mocked(commands.joinClientPerformance).mockImplementationOnce(
-    () =>
-      new Promise(resolve => {
-        finish = resolve
-      })
-  )
-  vi.mocked(commands.cancelClientEntry).mockResolvedValueOnce({
+  vi.mocked(commands.joinClientPerformance).mockResolvedValueOnce({
     status: 'ok',
     data: {
       ...waiting,
@@ -2206,28 +2111,19 @@ it('keeps the old score and cleanup recovery when cancelling a candidate cannot 
       },
     },
   })
-  render(
-    <>
-      <ParticipationSidebar />
-      <ClientParticipationView />
-      <ClientPerformanceAction />
-    </>
-  )
+  render(<ClientSurface />)
   const oldScore = screen.getByTitle('Performance score')
   const sidebar = within(screen.getByTestId('participation-sidebar'))
   await userEvent.click(
     screen.getByRole('button', { name: 'Switch performance' })
   )
-  await userEvent.click(sidebar.getByRole('button', { name: 'Cancel switch' }))
   expect(screen.getByTitle('Performance score')).toBe(oldScore)
-  expect(screen.getByRole('button', { name: 'Retry Leave' })).toBeEnabled()
+  expect(
+    await screen.findByRole('button', { name: 'Retry Leave' })
+  ).toBeEnabled()
   expect(
     sidebar.queryByRole('button', { name: 'Refresh' })
   ).not.toBeInTheDocument()
-  await act(async () =>
-    finish({ status: 'ok', data: { ...waiting, revision: 3 } })
-  )
-  expect(screen.getByTitle('Performance score')).toBe(oldScore)
   await userEvent.click(screen.getByRole('button', { name: 'Retry Leave' }))
   expect(commands.leaveClientPerformance).toHaveBeenCalledOnce()
 })

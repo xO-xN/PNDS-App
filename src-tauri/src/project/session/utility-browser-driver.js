@@ -1,4 +1,4 @@
-/* global setTimeout, document, window */
+/* global setTimeout, document, window, URL */
 // Actual installed utility pages in an ordinary browser; no native identity headers.
 globalThis.verifyBrowserEntry = async function () {
   const { id, version } = globalThis.FIXTURE_UTILITY
@@ -13,24 +13,12 @@ globalThis.verifyBrowserEntry = async function () {
       await pause()
     }
   }
-  const signal = (phase, facts = {}) =>
-    window.webkit.messageHandlers.result.postMessage({ phase, ...facts })
-  const current = () => document.querySelector('iframe[data-pnds-current]')
-  const form = document.querySelector('form')
-  if (!form) throw Error(`${id}: missing explicit confirmation`)
-  form.requestSubmit()
-  await wait(
-    () => current()?.contentWindow.PNDS_PARTICIPATION?.preparation,
-    'real page preparation'
-  )
-  const frame = current(),
-    win = frame.contentWindow,
-    context = win.PNDS_PARTICIPATION
-  const documentBefore = frame.contentDocument,
-    timeOrigin = win.performance.timeOrigin
-  let claimKey, claim, identity, behavior
+  const win = window
+  if (win.PNDS_PARTICIPATION || document.querySelector('iframe'))
+    throw Error('Unexpected Host waiting page')
+  const resource = name => new URL(name, win.location.href)
+  let claimKey, identity, behavior
   if (id === 'multichannel-signal-generator') {
-    frame.style.inlineSize = '375px'
     const tone = win.document.querySelector('#rack button'),
       master = win.document.getElementById('master'),
       channel = win.document.getElementById('channel-volume-1')
@@ -51,7 +39,7 @@ globalThis.verifyBrowserEntry = async function () {
     channel.dispatchEvent(new win.Event('input', { bubbles: true }))
     let state
     for (let attempt = 0; attempt < 100; attempt++) {
-      state = await (await win.fetch(context.resource('api/state'))).json()
+      state = await (await win.fetch(resource('api/state'))).json()
       if (
         state.masterValue === 0.3 &&
         state.tones[0].on &&
@@ -66,29 +54,13 @@ globalThis.verifyBrowserEntry = async function () {
       state.tones[0].volume !== 0.4
     )
       throw Error('Actual tone/master controls did not reach Host')
-    const runId = state.runId
-    // Rust reads and alternates controls on the actual internal monitor API.
-    signal('controls', { runId, revision: state.revision })
-    await wait(
-      () =>
-        !tone.classList.contains('active') &&
-        master.value === '450' &&
-        channel.value === '700',
-      'monitor changes reach the same phone controls'
-    )
-    const after = await (await win.fetch(context.resource('api/state'))).json()
-    if (after.runId !== runId)
-      throw Error('Alternating controls restarted the engine')
     behavior = {
       toneChannelAndMasterControls: true,
-      monitorAndPhoneShareRun: true,
-      runId,
-      downstreamMuted: true,
-      hardwareSoundVerified: false,
+      runId: state.runId,
       phoneControls,
     }
   } else if (id === 'local-network-diagnostics') {
-    const socket = win.io(win.location.origin, { ...context.socketOptions })
+    const socket = win.io(win.location.origin, {})
     let state
     socket.on(win.PNDS.events.state, next => {
       state = next
@@ -104,7 +76,7 @@ globalThis.verifyBrowserEntry = async function () {
       performerId: identity,
       metrics: state.diag.clients[identity].metrics,
     }
-    claimKey = context.storageKey(win.PNDS.tokenKey)
+    claimKey = win.PNDS.tokenKey
     socket.close()
   } else if (id === 'telematic-network-diagnostics') {
     await wait(
@@ -113,7 +85,7 @@ globalThis.verifyBrowserEntry = async function () {
         win.document.getElementById('map-svg'),
       'actual map and diagnostic controls'
     )
-    const socket = win.io(win.location.origin, { ...context.socketOptions })
+    const socket = win.io(win.location.origin, {})
     let state
     socket.on(win.PNDS.events.state, next => {
       state = next
@@ -134,8 +106,16 @@ globalThis.verifyBrowserEntry = async function () {
     }
     socket.close()
   } else {
+    await wait(
+      () => win.document.querySelector('.capture-guide'),
+      'actual capture guide'
+    )
+    await wait(
+      () => Number.isInteger(win.eval('deviceId')),
+      'assigned sensor device'
+    )
     identity = win.eval('deviceId')
-    claimKey = context.storageKey(win.PNDS.tokenKey)
+    claimKey = win.PNDS.tokenKey
     if (win.isSecureContext !== false)
       throw Error('LAN HTTP fixture unexpectedly became a secure context')
     if (!/HTTPS/.test(win.document.querySelector('.capture-guide').textContent))
@@ -143,6 +123,7 @@ globalThis.verifyBrowserEntry = async function () {
     if (win.navigator.mediaDevices?.getUserMedia)
       throw Error('Insecure LAN unexpectedly exposes media capture')
     const phases = []
+    const projectResource = win.eval('resource')
     // Load the actual worker/runtime/models without acquiring a camera or
     // fabricating sensor samples. Unsupported engines report their real limit.
     const model = win.eval('createHandposeModel')(
@@ -150,10 +131,10 @@ globalThis.verifyBrowserEntry = async function () {
         maxHands: 1,
         runtime: 'tfjs',
         modelType: 'lite',
-        detectorModelUrl: context.resource(
+        detectorModelUrl: projectResource(
           'vendor/handpose/detector/model.json'
         ),
-        landmarkModelUrl: context.resource(
+        landmarkModelUrl: projectResource(
           'vendor/handpose/landmark/model.json'
         ),
       },
@@ -169,66 +150,7 @@ globalThis.verifyBrowserEntry = async function () {
       hardwareCaptureVerified: false,
     }
   }
-  if (claimKey) {
-    claim = win.localStorage.getItem(claimKey)
-    if (!claim) throw Error(`${id}: missing scoped durable claim`)
-    if (win.localStorage.getItem(win.PNDS.tokenKey) !== null)
-      throw Error('Public page wrote an unscoped claim')
-  }
-  const requests = win.performance
-    .getEntriesByType('resource')
-    .map(item => item.name)
-  if (
-    requests.some(
-      url => !url.startsWith(win.location.origin + context.basePath)
-    )
-  )
-    throw Error(`Resource escaped confirmed scope: ${JSON.stringify(requests)}`)
-  signal('first')
-  await wait(
-    () =>
-      !document.querySelector('[data-pnds-entry]')?.hidden &&
-      document.querySelector('form'),
-    'same-project restart discovery'
-  )
-  if (
-    current().contentDocument !== documentBefore ||
-    win.performance.timeOrigin !== timeOrigin
-  )
-    throw Error('Stop/restart destroyed original document')
-  if ((await win.fetch(context.resource('__pnds/health'))).status !== 409)
-    throw Error('Retired grant reached replacement run')
-  document.querySelector('form').requestSubmit()
-  await wait(
-    () =>
-      current() !== frame &&
-      current()?.contentWindow.PNDS_PARTICIPATION?.preparation,
-    'explicit reentry'
-  )
-  const replacement = current().contentWindow
-  if (replacement.PNDS_PARTICIPATION.performanceId === context.performanceId)
-    throw Error('Restart reused performance identity')
-  if (claimKey) {
-    if (replacement.localStorage.getItem(claimKey) !== claim)
-      throw Error('Reentry lost Host/project claim')
-    const recovered = replacement.eval(
-      id === 'local-network-diagnostics' ? 'clientId' : 'deviceId'
-    )
-    if (recovered !== identity)
-      throw Error('Reentry changed recovered device identity')
-  }
-  const evidence = {
-    passed: true,
-    id,
-    version,
-    behavior,
-    allPageResourcesScoped: true,
-    resourceCount: requests.length,
-    documentPreservedUntilExplicitEntry: true,
-    staleGrantRejected: true,
-    scopedClaimRestored: Boolean(claimKey),
-    preparation: context.preparation,
-  }
-  signal('evidence', evidence)
-  return evidence
+  if (claimKey && !win.localStorage.getItem(claimKey))
+    throw Error(`${id}: direct browser claim missing`)
+  return { passed: true, id, version, behavior, direct: true }
 }

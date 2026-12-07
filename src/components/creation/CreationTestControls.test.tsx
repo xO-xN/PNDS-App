@@ -13,6 +13,7 @@ import { commands, type Manifest } from '@/lib/tauri-bindings'
 import { useCreationStore } from '@/store/creation-store'
 import { useCreationTestStore } from '@/store/creation-test-store'
 import { useCreationFilesStore } from '@/store/creation-files-store'
+import { useSettingsStore } from '@/store/settings-store'
 import { useSessionStore } from '@/store/session-store'
 import { CreationTestControls } from './CreationTestControls'
 import { CreationConsoleFromStores } from '@/test/creation-console'
@@ -165,18 +166,122 @@ beforeEach(async () => {
   vi.clearAllMocks()
 })
 
-it('keeps the compact audio row brief and exposes the applied mode and pending restart to assistive technology', async () => {
+it('shows one actionable prerequisite at a time and never starts a test during recovery', async () => {
+  useCreationTestStore.setState({
+    manifest: null,
+    expanded: true,
+    loading: false,
+  })
+  useSessionStore.setState({ lanIp: null })
+  vi.mocked(commands.getCreationManifest).mockResolvedValueOnce({
+    status: 'ok',
+    data: manifest,
+  })
+  render(<CreationTestControls placement="bar" />)
+  const run = screen.getByRole('button', { name: 'Restart test' })
+  expect(run).toBeDisabled()
+  expect(run).toHaveAccessibleDescription('Manifest unavailable · Reread')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Manifest unavailable · Reread' })
+  )
+  expect(commands.getCreationManifest).toHaveBeenCalledWith('controls')
+  expect(run).toHaveAccessibleDescription('No LAN address · Settings')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'No LAN address · Settings' })
+  )
+  expect(useSettingsStore.getState().focusSection).toBe('node')
+  act(() => {
+    useSettingsStore.getState().closeSettings()
+    useSessionStore.setState({ lanIp: '192.168.1.20' })
+  })
+  expect(run).toBeEnabled()
+  expect(useCreationTestStore.getState().expanded).toBe(true)
+  expect(commands.startCreationProject).not.toHaveBeenCalled()
+})
+
+it.each([true, false])(
+  'focuses the invalid OSC target from the bottom bar (expanded %s)',
+  async expanded => {
+    useCreationTestStore.setState({
+      audioMode: 'external',
+      oscTarget: 'invalid',
+      expanded,
+      loading: false,
+    })
+    render(
+      <>
+        <CreationTestControls placement="bar" />
+        <CreationTestControls placement="pane" />
+      </>
+    )
+    const run = screen.getByRole('button', { name: 'Restart test' })
+    expect(run).toBeDisabled()
+    expect(run).toHaveAccessibleDescription('Invalid OSC target · Edit')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Invalid OSC target · Edit' })
+    )
+    const target = screen.getByRole('textbox', { name: 'App test OSC target' })
+    expect(target).toHaveFocus()
+    fireEvent.change(target, { target: { value: '127.0.0.1:50000' } })
+    expect(run).toBeEnabled()
+    expect(commands.startCreationProject).not.toHaveBeenCalled()
+  }
+)
+
+it('shows pending changes inside the compact audio selector and keeps the applied mode available', async () => {
   render(<CreationTestControls placement="pane" />)
   const running = screen.getByRole('status')
   const mode = screen.getByRole('combobox', { name: 'Test audio mode' })
   expect(running).toHaveTextContent(/^Running$/)
   expect(running).toHaveAccessibleDescription('Running · Internal')
   expect(mode.previousElementSibling).toBe(running)
+  expect(mode).not.toHaveTextContent('Pending')
   await chooseSelectOption('Test audio mode', 'External')
+  expect(within(mode).getByText('Pending')).toBeVisible()
+  expect(mode).toHaveTextContent('External')
   expect(running).toHaveTextContent(/^Running$/)
   expect(running).toHaveAccessibleDescription(/Internal.*restart to apply/)
   expect(mode).toHaveAccessibleDescription(/Internal.*restart to apply/)
   expect(screen.queryByText(/Configuration pending/)).not.toBeInTheDocument()
+  const applied = useSessionStore.getState().latestSnapshot
+  if (!applied) throw new Error('Expected an applied audio configuration')
+  act(() =>
+    useSessionStore.getState().applySnapshot({
+      ...applied,
+      audioMode: 'external',
+      oscTarget: useCreationTestStore.getState().oscTarget,
+    })
+  )
+  expect(mode).not.toHaveTextContent('Pending')
+  const user = userEvent.setup()
+  const target = screen.getByRole('textbox', { name: 'App test OSC target' })
+  await user.clear(target)
+  await user.type(target, 'changed-host:51000')
+  expect(within(mode).getByText('Pending')).toBeVisible()
+  expect(running).toHaveAccessibleDescription(/External.*restart to apply/)
+  expect(commands.startCreationProject).not.toHaveBeenCalled()
+})
+
+it('adjusts the master of a multichannel creation test', () => {
+  const snapshot = useSessionStore.getState().latestSnapshot
+  if (!snapshot) throw new Error('Expected runtime snapshot')
+  useSessionStore.getState().applySnapshot({
+    ...snapshot,
+    volume: 100,
+    channelPlan: {
+      projectChannels: 16,
+      deviceChannels: 4,
+      bridgedChannels: 4,
+      privateBusStart: 4,
+    },
+  })
+  render(<CreationTestControls />)
+  const slider = screen.getByRole('slider', { name: 'Master gain' })
+  expect(slider).toBeEnabled()
+  expect(slider).toHaveValue('100')
+  fireEvent.change(slider, { target: { value: '80' } })
+  expect(commands.setMasterVolume).toHaveBeenCalledWith(80)
+  expect(slider).toHaveValue('80')
 })
 
 it('keeps an unchanged running test dim and available for a manual restart', () => {

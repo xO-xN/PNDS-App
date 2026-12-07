@@ -16,6 +16,7 @@ import {
 import type { SnapshotCheckpoint } from '@/lib/session-snapshot-acceptance'
 import { DEFAULT_OSC_TARGET, updatePreferences } from '@/lib/preferences'
 import { logger } from '@/lib/logger'
+import { creationProjectFolderName } from '@/lib/creation-project-name'
 import { closeProjectionWindow } from '@/lib/projection-window'
 import {
   approveCreationDiscard,
@@ -29,16 +30,21 @@ import {
   mainSessionFacts,
   useSessionStore,
 } from './session-store'
-import { useProjectStore } from './project-store'
+import { selectSelectedPath, useProjectStore } from './project-store'
 
 interface CreationRequest {
   readonly path: string
 }
+type ProjectGeneration =
+  | { kind: 'blank'; options: NewProjectOptions }
+  | { kind: 'bundle'; identity: string; parent: string; folderName: string }
+
 export interface CreationModePlan {
   targetCreation: boolean
   runtime: CreationRuntime
   workspace: CreationWorkspace | null
   preservesRun: boolean
+  selectedPath?: string | null
 }
 interface CreationState {
   active: boolean
@@ -74,9 +80,10 @@ interface CreationState {
   restoreCreationParent: (parent: string | null) => void
   rememberCreationParent: (parent: string) => void
   removeRecent: (path: string) => void
-  open: (path: string, newProject?: NewProjectOptions) => Promise<boolean>
+  open: (path: string, generation?: ProjectGeneration) => Promise<boolean>
   create: (options: NewProjectOptions) => Promise<boolean>
   pick: () => Promise<boolean>
+  createFromBundle: () => Promise<boolean>
 }
 let openQueue: Promise<unknown> = Promise.resolve()
 
@@ -127,10 +134,14 @@ function assertGeneration(
 }
 async function endRuntime(
   runtime: CreationRuntime,
-  owns: () => boolean
+  owns: () => boolean,
+  bundleHandoff = false
 ): Promise<CreationRuntime> {
   if (runtime.snapshot.status === 'idle') return runtime
-  expectOk(await commands.stopProject())
+  if (bundleHandoff && runtime.snapshot.status === 'ready') {
+    if (!expectOk(await commands.stopProjectGeneration(runtime.generation)))
+      throw new Error(i18n.t('creation.switchStale'))
+  } else expectOk(await commands.stopProject())
   if (!owns()) throw new Error(i18n.t('creation.switchStale'))
   const checkpoint = mainSessionFacts.capture()
   const stopped = unwrap(await commands.getCreationRuntime())
@@ -256,20 +267,33 @@ export const useCreationStore = create<CreationState>((set, get) => ({
       const runtime = unwrap(await commands.getCreationRuntime())
       assertAvailable(runtime)
       const targetCreation = !get().active
-      const path =
+      const hostToCreation =
         targetCreation && usePerformanceRoleStore.getState().role !== 'client'
-          ? (targetPath ??
-            (runtime.snapshot.status === 'ready'
-              ? runtime.snapshot.projectPath
-              : useProjectStore.getState().currentProject?.path))
-          : null
+      const fromSelection =
+        hostToCreation &&
+        targetPath === undefined &&
+        runtime.snapshot.status !== 'ready'
+      const selectedPath = fromSelection
+        ? selectSelectedPath(useProjectStore.getState())
+        : undefined
+      const path = hostToCreation
+        ? (targetPath ??
+          (runtime.snapshot.status === 'ready'
+            ? runtime.snapshot.projectPath
+            : selectedPath))
+        : null
       if (path && owns())
         workspace = unwrap(await commands.prepareCreationProject(path))
       if (!owns()) {
         if (workspace) await releaseIdentity(workspace.project.identity)
         return
       }
-      if (targetPath !== undefined && workspace?.project.source !== 'folder') {
+      const source = workspace?.project.source
+      if (
+        targetPath !== undefined &&
+        source !== 'folder' &&
+        source !== 'bundle'
+      ) {
         const error: CreationError = {
           code: 'permission',
           detail: workspace
@@ -286,7 +310,13 @@ export const useCreationStore = create<CreationState>((set, get) => ({
         workspace.project.root === runtime.projectRoot
       set({
         modePhase: 'armed',
-        modePlan: { targetCreation, runtime, workspace, preservesRun },
+        modePlan: {
+          targetCreation,
+          runtime,
+          workspace,
+          preservesRun,
+          selectedPath,
+        },
       })
     } catch (error) {
       if (workspace) await releaseIdentity(workspace.project.identity)
@@ -321,6 +351,13 @@ export const useCreationStore = create<CreationState>((set, get) => ({
       get().epoch === epoch &&
       get().modePlan === plan &&
       get().modePhase === 'settling'
+    const assertSelectedVersion = () => {
+      if (
+        plan.selectedPath !== undefined &&
+        selectSelectedPath(useProjectStore.getState()) !== plan.selectedPath
+      )
+        throw new Error(i18n.t('creation.switchStale'))
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const settled =
       duration > 0
@@ -332,179 +369,192 @@ export const useCreationStore = create<CreationState>((set, get) => ({
     let preparedReleased = false
     let revokedKeyEpoch: number | undefined
     let retiredIdentity: string | null = null
-    let releaseTerminal: (() => void) | undefined
-    try {
-      const {
-        blockCreationTerminalOpen,
-        confirmCreationTerminalLeave,
-        endCreationTerminalForLeave,
-      } = await import('@/lib/creation-terminal-leave')
-      if (!owns()) return false
-      releaseTerminal = blockCreationTerminalOpen()
-      const terminalIdentity = get().workspace?.project.identity ?? ''
-      const draftsUnchanged = captureCreationDrafts()
-      if (get().active && !(await approveCreationDiscard())) return false
-      const needsDraftChoice = get().active && creationNeedsDraftChoice()
-      const drafts = needsDraftChoice
-        ? await prepareCreationDraftChoice()
-        : null
-      if (needsDraftChoice && !drafts) return false
-      let runtime = unwrap(await commands.getCreationRuntime())
-      assertGeneration(runtime, plan.runtime)
-      if (
-        options?.confirmRuntimeStop &&
-        !plan.preservesRun &&
-        runtime.snapshot.status !== 'idle'
-      ) {
-        // Settling owns the plan while the native dialog takes window focus.
-        const approved = await confirm(
-          i18n.t('creation.startCreatingStopMessage'),
-          {
-            title: i18n.t('creation.startCreatingStopTitle', {
-              project: plan.workspace?.project.name,
-            }),
-            kind: 'warning',
-          }
-        )
-        if (!approved || !owns()) return false
-        runtime = unwrap(await commands.getCreationRuntime())
-        assertGeneration(runtime, plan.runtime)
-      }
-      if (get().active) {
-        if (!(await confirmCreationTerminalLeave(terminalIdentity)))
-          return false
-        if (!owns() || !draftsUnchanged()) return false
-        runtime = unwrap(await commands.getCreationRuntime())
-        assertGeneration(runtime, plan.runtime)
-        if (!owns() || !draftsUnchanged()) return false
-        await endCreationTerminalForLeave(terminalIdentity)
-        if (!owns() || !draftsUnchanged()) return false
-        if (drafts && !(await drafts.apply())) return false
-      }
-      const nativeEpoch = unwrap(
-        await commands.beginMainPerformanceKeyHandoff()
-      )
-      if (!owns()) return false
-      if (
-        plan.targetCreation &&
-        usePerformanceRoleStore.getState().role === 'client'
-      ) {
-        if (!(await useClientParticipationStore.getState().leave()))
-          throw new Error('Client participation cleanup failed')
-        if (!owns()) return false
-      }
-      await closeProjectionWindow({ requireCompletion: true })
-      if (!plan.preservesRun) runtime = await endRuntime(runtime, owns)
-      if (get().active) await cleanupCreationParticipants()
-      const workspace =
-        plan.targetCreation && plan.workspace?.project.source === 'folder'
-          ? plan.workspace
-          : null
-      await settled
-      const latest = unwrap(await commands.getCreationRuntime())
-      assertGeneration(latest, runtime)
-      const checkpoint = mainSessionFacts.capture()
-      const adopted = unwrap(
-        await commands.commitCreationProject(
-          workspace?.project.identity ?? null,
-          latest.generation
-        )
-      )
-      unwrap(await commands.hidePerformerQr())
-      const oldIdentity = get().workspace?.project.identity
-      assertModeOutcome(
-        mainSessionFacts.select(checkpoint, adopted.snapshot).snapshot,
-        adopted,
-        plan.targetCreation
-      )
-      if (!owns()) return false
-      // Native ownership must be revoked before creation becomes observable.
-      if (plan.targetCreation) {
-        expectOk(await commands.setMainPerformanceKeyOwner(nativeEpoch, false))
-        revokedKeyEpoch = nativeEpoch
-      }
-      if (!owns()) return false
-      if (oldIdentity && oldIdentity !== workspace?.project.identity) {
-        retiredIdentity = oldIdentity
-        await releaseIdentity(oldIdentity)
-      }
-      if (!workspace && plan.workspace) {
-        await releaseIdentity(plan.workspace.project.identity)
-        preparedReleased = true
-      }
-      if (!owns()) return false
-      // Native ownership and identity release can both await. Validate the
-      // actual facts again in the same synchronous segment as publication.
-      assertModeOutcome(
-        mainSessionFacts.select(checkpoint, adopted.snapshot).snapshot,
-        adopted,
-        plan.targetCreation
-      )
-      committed = !!workspace
-      useProjectStore.getState().clearProject()
-      if (plan.targetCreation) adoptRuntime(adopted, checkpoint)
-      else useSessionStore.getState().resetSession()
-      set(state => ({
-        active: plan.targetCreation,
-        workspace,
-        ...(plan.targetCreation ? {} : { runtimeProject: null }),
-        request: null,
-        opening: false,
-        error: null,
-        recentPaths: workspace
-          ? rememberWorkspace(workspace, state.recentPaths)
-          : state.recentPaths,
-        hoverPaused: true,
-        restoreModeFocus: restoreFocus,
-        modePhase: 'settling',
-      }))
-      // Performance is published first; retain the transition lock until the
-      // native acknowledgment so creation can never lose its original keys.
-      if (!plan.targetCreation)
-        expectOk(await commands.setMainPerformanceKeyOwner(nativeEpoch, true))
-      if (!owns()) return false
-      if (plan.targetCreation) usePerformanceRoleStore.getState().resetRole()
-      else usePerformanceRoleStore.getState().enterPerformance()
-      set({ modePhase: 'idle', modePlan: null })
-      return true
-    } catch (error) {
-      if (owns())
-        set(state => ({
-          modeError: creationTransportError(error),
-          // Native close may already have retired this capability before a
-          // late fact rejects the switch. Do not retain an unusable workspace.
-          ...(retiredIdentity &&
-          state.workspace?.project.identity === retiredIdentity
-            ? { workspace: null, runtimeProject: null }
-            : {}),
-        }))
-      return false
-    } finally {
-      try {
-        clearTimeout(timer)
-        if (revokedKeyEpoch !== undefined && !get().active && owns()) {
-          try {
-            expectOk(
-              await commands.setMainPerformanceKeyOwner(revokedKeyEpoch, true)
-            )
-          } catch (error) {
-            logger.warn('Failed to restore performance keyboard ownership', {
-              error,
-            })
-          }
-        }
-        if (!committed && !preparedReleased && plan.workspace)
-          await releaseIdentity(plan.workspace.project.identity)
-        if (get().modePlan === plan)
-          set({
-            modePhase: 'idle',
-            modePlan: null,
-            restoreModeFocus: restoreFocus,
+    const cleanup = async () => {
+      clearTimeout(timer)
+      if (revokedKeyEpoch !== undefined && !get().active && owns()) {
+        try {
+          expectOk(
+            await commands.setMainPerformanceKeyOwner(revokedKeyEpoch, true)
+          )
+        } catch (error) {
+          logger.warn('Failed to restore performance keyboard ownership', {
+            error,
           })
-      } finally {
-        releaseTerminal?.()
+        }
       }
+      if (!committed && !preparedReleased && plan.workspace)
+        await releaseIdentity(plan.workspace.project.identity)
+      if (get().modePlan === plan)
+        set({
+          modePhase: 'idle',
+          modePlan: null,
+          restoreModeFocus: restoreFocus,
+        })
     }
+    const terminalLeave = await import('@/lib/creation-terminal-leave').catch(
+      async error => {
+        if (owns()) set({ modeError: creationTransportError(error) })
+        await cleanup()
+        return null
+      }
+    )
+    if (!terminalLeave) return false
+    return terminalLeave.withCreationTerminalLeave(async applyLeave => {
+      try {
+        if (!owns()) return false
+        const draftsUnchanged = captureCreationDrafts()
+        if (get().active && !(await approveCreationDiscard())) return false
+        const needsDraftChoice = get().active && creationNeedsDraftChoice()
+        const drafts = needsDraftChoice
+          ? await prepareCreationDraftChoice()
+          : null
+        if (needsDraftChoice && !drafts) return false
+        let runtime = unwrap(await commands.getCreationRuntime())
+        assertGeneration(runtime, plan.runtime)
+        assertSelectedVersion()
+        if (
+          options?.confirmRuntimeStop &&
+          !plan.preservesRun &&
+          runtime.snapshot.status !== 'idle'
+        ) {
+          // Settling owns the plan while the native dialog takes window focus.
+          const approved = await confirm(
+            i18n.t('creation.startCreatingStopMessage'),
+            {
+              title: i18n.t('creation.startCreatingStopTitle', {
+                project: plan.workspace?.project.name,
+              }),
+              kind: 'warning',
+            }
+          )
+          if (!approved || !owns()) return false
+          runtime = unwrap(await commands.getCreationRuntime())
+          assertGeneration(runtime, plan.runtime)
+        }
+        const apply = async () => {
+          assertSelectedVersion()
+          if (get().active && drafts && !(await drafts.apply())) return false
+          const nativeEpoch = unwrap(
+            await commands.beginMainPerformanceKeyHandoff()
+          )
+          if (!owns()) return false
+          if (
+            plan.targetCreation &&
+            usePerformanceRoleStore.getState().role === 'client'
+          ) {
+            if (!(await useClientParticipationStore.getState().leave()))
+              throw new Error('Client participation cleanup failed')
+            if (!owns()) return false
+          }
+          await closeProjectionWindow({ requireCompletion: true })
+          const source = plan.workspace?.project.source
+          if (!plan.preservesRun)
+            runtime = await endRuntime(runtime, owns, source === 'bundle')
+          if (get().active) await cleanupCreationParticipants()
+          const workspace =
+            plan.targetCreation && (source === 'folder' || source === 'bundle')
+              ? plan.workspace
+              : null
+          await settled
+          const latest = unwrap(await commands.getCreationRuntime())
+          assertGeneration(latest, runtime)
+          assertSelectedVersion()
+          const checkpoint = mainSessionFacts.capture()
+          const adopted = unwrap(
+            await commands.commitCreationProject(
+              workspace?.project.identity ?? null,
+              latest.generation
+            )
+          )
+          unwrap(await commands.hidePerformerQr())
+          const oldIdentity = get().workspace?.project.identity
+          assertModeOutcome(
+            mainSessionFacts.select(checkpoint, adopted.snapshot).snapshot,
+            adopted,
+            plan.targetCreation
+          )
+          if (!owns()) return false
+          // Native ownership must be revoked before creation becomes observable.
+          if (plan.targetCreation) {
+            expectOk(
+              await commands.setMainPerformanceKeyOwner(nativeEpoch, false)
+            )
+            revokedKeyEpoch = nativeEpoch
+          }
+          if (!owns()) return false
+          if (oldIdentity && oldIdentity !== workspace?.project.identity) {
+            retiredIdentity = oldIdentity
+            await releaseIdentity(oldIdentity)
+          }
+          if (!workspace && plan.workspace) {
+            await releaseIdentity(plan.workspace.project.identity)
+            preparedReleased = true
+          }
+          if (!owns()) return false
+          // Native ownership and identity release can both await. Validate the
+          // actual facts again in the same synchronous segment as publication.
+          assertModeOutcome(
+            mainSessionFacts.select(checkpoint, adopted.snapshot).snapshot,
+            adopted,
+            plan.targetCreation
+          )
+          committed = !!workspace
+          useProjectStore.getState().clearProject()
+          if (plan.targetCreation) adoptRuntime(adopted, checkpoint)
+          else useSessionStore.getState().resetSession()
+          set(state => ({
+            active: plan.targetCreation,
+            workspace,
+            ...(plan.targetCreation ? {} : { runtimeProject: null }),
+            request: null,
+            opening: false,
+            error: null,
+            recentPaths: workspace
+              ? rememberWorkspace(workspace, state.recentPaths)
+              : state.recentPaths,
+            hoverPaused: true,
+            restoreModeFocus: restoreFocus,
+            modePhase: 'settling',
+          }))
+          // Performance is published first; retain the transition lock until the
+          // native acknowledgment so creation can never lose its original keys.
+          if (!plan.targetCreation)
+            expectOk(
+              await commands.setMainPerformanceKeyOwner(nativeEpoch, true)
+            )
+          if (!owns()) return false
+          if (plan.targetCreation)
+            usePerformanceRoleStore.getState().resetRole()
+          else usePerformanceRoleStore.getState().enterPerformance()
+          set({ modePhase: 'idle', modePlan: null })
+          return true
+        }
+        if (!get().active && plan.workspace?.project.source !== 'folder')
+          return await apply()
+        return await applyLeave({
+          isCurrent: () => owns() && draftsUnchanged(),
+          recheckRuntime: async () => {
+            runtime = unwrap(await commands.getCreationRuntime())
+            assertGeneration(runtime, plan.runtime)
+          },
+          apply,
+        })
+      } catch (error) {
+        if (owns())
+          set(state => ({
+            modeError: creationTransportError(error),
+            // Native close may already have retired this capability before a
+            // late fact rejects the switch. Do not retain an unusable workspace.
+            ...(retiredIdentity &&
+            state.workspace?.project.identity === retiredIdentity
+              ? { workspace: null, runtimeProject: null }
+              : {}),
+          }))
+        return false
+      } finally {
+        await cleanup()
+      }
+    })
   },
   enter: async () => {
     if (!get().active) {
@@ -538,8 +588,46 @@ export const useCreationStore = create<CreationState>((set, get) => ({
     void updatePreferences({ recentCreationProjects: next })
   },
   create: options =>
-    get().open(`${options.parent}/${options.folderName}`, options),
-  open: async (path, newProject) => {
+    get().open(`${options.parent}/${options.folderName}`, {
+      kind: 'blank',
+      options,
+    }),
+  createFromBundle: async () => {
+    const { active, opening, workspace, epoch, lastCreationParent } = get()
+    const bundle = workspace?.project
+    if (
+      !active ||
+      opening ||
+      bundle?.source !== 'bundle' ||
+      get().modePhase !== 'idle'
+    )
+      return false
+    const owns = () =>
+      get().active &&
+      get().epoch === epoch &&
+      get().workspace?.project.identity === bundle.identity
+    try {
+      const parent = await open({
+        directory: true,
+        multiple: false,
+        title: i18n.t('creation.newProject.chooseParent'),
+        defaultPath: lastCreationParent ?? undefined,
+      })
+      if (typeof parent !== 'string' || !owns()) return false
+      const folderName = creationProjectFolderName(bundle.name)
+      get().rememberCreationParent(parent)
+      return get().open(`${parent}/${folderName}`, {
+        kind: 'bundle',
+        identity: bundle.identity,
+        parent,
+        folderName,
+      })
+    } catch (error) {
+      if (owns()) set({ error: creationTransportError(error) })
+      return false
+    }
+  },
+  open: async (path, generation) => {
     if (
       !get().active ||
       get().opening ||
@@ -553,98 +641,119 @@ export const useCreationStore = create<CreationState>((set, get) => ({
     const owns = () => get().active && get().request === request
     const run = async () => {
       if (!owns()) return false
-      const {
-        blockCreationTerminalOpen,
-        confirmCreationTerminalLeave,
-        endCreationTerminalForLeave,
-      } = await import('@/lib/creation-terminal-leave')
-      if (!owns()) return false
-      const releaseTerminal = blockCreationTerminalOpen()
-      const terminalIdentity = get().workspace?.project.identity ?? ''
-      let prepared: CreationWorkspace | null = null
-      let committed = false
-      try {
-        const runtime = unwrap(await commands.getCreationRuntime())
-        assertAvailable(runtime)
-        if (!newProject)
-          prepared = unwrap(await commands.prepareCreationProject(path))
-        if (!owns()) return false
-        if (!(await approveCreationDiscard())) return false
-        const drafts = await prepareCreationDraftChoice()
-        if (!drafts) return false
-        if (!(await confirmCreationTerminalLeave(terminalIdentity)))
-          return false
-        if (!owns() || !drafts.current()) return false
-        assertGeneration(unwrap(await commands.getCreationRuntime()), runtime)
-        if (!owns() || !drafts.current()) return false
-        await endCreationTerminalForLeave(terminalIdentity)
-        if (!owns() || !drafts.current() || !(await drafts.apply()))
-          return false
-        if (!owns()) return false
-        if (newProject) {
-          assertGeneration(unwrap(await commands.getCreationRuntime()), runtime)
-          prepared = unwrap(await commands.createBlankProject(newProject))
+      const terminalLeave = await import('@/lib/creation-terminal-leave').catch(
+        error => {
+          if (owns())
+            set({
+              error: creationTransportError(error),
+              opening: false,
+              request: null,
+            })
+          return null
         }
-        if (!prepared || !owns()) return false
-        let current = unwrap(await commands.getCreationRuntime())
-        assertGeneration(current, runtime)
-        if (
-          prepared.project.root !== runtime.projectRoot ||
-          prepared.project.source !== 'folder'
-        )
-          current = await endRuntime(current, owns)
-        if (!owns()) return false
-        await cleanupCreationParticipants()
-        const checkpoint = mainSessionFacts.capture()
-        const adopted = unwrap(
-          await commands.commitCreationProject(
-            prepared.project.identity,
-            current.generation
-          )
-        )
-        committed = true
-        if (!owns()) {
-          await releaseIdentity(prepared.project.identity)
-          return false
-        }
-        adoptRuntime(adopted, checkpoint)
-        const workspace = prepared
-        set(state => ({
-          workspace,
-          recentPaths: rememberWorkspace(workspace, state.recentPaths),
-          error: null,
-        }))
-        if (newProject)
-          useProjectStore
-            .getState()
-            .registerCreatedProject(
-              workspace.project.root,
-              workspace.project.name
-            )
-        return true
-      } catch (error) {
-        if (owns()) {
-          const failure = creationTransportError(error)
-          set({
-            error:
-              newProject && prepared
-                ? {
-                    ...failure,
-                    detail: `${i18n.t('creation.newProject.createdAt', { path: prepared.project.root })}\n${failure.detail}`,
-                  }
-                : failure,
-          })
-        }
-        return false
-      } finally {
+      )
+      if (!terminalLeave || !owns()) return false
+      return terminalLeave.withCreationTerminalLeave(async applyLeave => {
+        let prepared: CreationWorkspace | null = null
+        let committed = false
         try {
+          const runtime = unwrap(await commands.getCreationRuntime())
+          assertAvailable(runtime)
+          if (!generation)
+            prepared = unwrap(await commands.prepareCreationProject(path))
+          if (!owns()) return false
+          if (!(await approveCreationDiscard())) return false
+          const drafts = await prepareCreationDraftChoice()
+          if (!drafts) return false
+          return await applyLeave({
+            isCurrent: () => owns() && drafts.current(),
+            recheckRuntime: async () => {
+              assertGeneration(
+                unwrap(await commands.getCreationRuntime()),
+                runtime
+              )
+            },
+            apply: async () => {
+              if (!(await drafts.apply())) return false
+              if (!owns()) return false
+              if (generation) {
+                assertGeneration(
+                  unwrap(await commands.getCreationRuntime()),
+                  runtime
+                )
+                prepared = unwrap(
+                  generation.kind === 'blank'
+                    ? await commands.createBlankProject(generation.options)
+                    : await commands.createProjectFromBundle(
+                        generation.identity,
+                        generation.parent,
+                        generation.folderName
+                      )
+                )
+              }
+              if (!prepared || !owns()) return false
+              let current = unwrap(await commands.getCreationRuntime())
+              assertGeneration(current, runtime)
+              if (
+                prepared.project.root !== runtime.projectRoot ||
+                prepared.project.source !== 'folder'
+              )
+                current = await endRuntime(
+                  current,
+                  owns,
+                  prepared.project.source === 'bundle'
+                )
+              if (!owns()) return false
+              await cleanupCreationParticipants()
+              const checkpoint = mainSessionFacts.capture()
+              const adopted = unwrap(
+                await commands.commitCreationProject(
+                  prepared.project.identity,
+                  current.generation
+                )
+              )
+              committed = true
+              if (!owns()) {
+                await releaseIdentity(prepared.project.identity)
+                return false
+              }
+              adoptRuntime(adopted, checkpoint)
+              const workspace = prepared
+              set(state => ({
+                workspace,
+                recentPaths: rememberWorkspace(workspace, state.recentPaths),
+                error: null,
+              }))
+              if (generation)
+                useProjectStore
+                  .getState()
+                  .registerCreatedProject(
+                    workspace.project.root,
+                    workspace.project.name
+                  )
+              return true
+            },
+          })
+        } catch (error) {
+          if (owns()) {
+            const failure = creationTransportError(error)
+            set({
+              error:
+                generation && prepared
+                  ? {
+                      ...failure,
+                      detail: `${i18n.t('creation.newProject.createdAt', { path: prepared.project.root })}\n${failure.detail}`,
+                    }
+                  : failure,
+            })
+          }
+          return false
+        } finally {
           if (prepared && !committed)
             await releaseIdentity(prepared.project.identity)
           if (owns()) set({ opening: false, request: null })
-        } finally {
-          releaseTerminal?.()
         }
-      }
+      })
     }
     const task = openQueue.then(run, run)
     openQueue = task
@@ -655,11 +764,11 @@ export const useCreationStore = create<CreationState>((set, get) => ({
       return false
     const epoch = get().epoch
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
-        title: i18n.t('creation.openFolder'),
-      })
+      const selected = unwrap(
+        await commands.pickProjectOrBundle(
+          i18n.t('creation.openFolderOrBundle')
+        )
+      )
       return typeof selected === 'string' &&
         get().active &&
         get().epoch === epoch

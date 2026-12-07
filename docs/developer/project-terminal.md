@@ -10,7 +10,7 @@
 
 控制和输出均使用 `@/lib/tauri-bindings` 的类型化原生命令。每次读取取走一个有序的原始字节包，消费即释放原生有限队列容量；前端一次只保留一个未完成读取，按批次让出事件循环。UTF-8 跨包字节直接交给 VT，不逐包有损解码；输出和绘制均不进入 React/Zustand。
 
-PTY 所有权独立于演出 SessionManager。EOF 表示输出流结束，不能替代 shell 或其作业已结束的确认。包中先出现 shell 退出码时立即报告退出，仍继续消费其受管作业的后续字节，直到 EOF 或显式结束；退出码不撤销 session 所有权。EOF 尚无退出码时，surface 停止字节读取，每 100 ms 经 `getProjectTerminal` 核对同一会话的最终退出状态；释放或成功结束后停止查询。输出和绘制继续留在 VT，状态回调只发布生命周期。
+PTY 所有权独立于演出 SessionManager。EOF 表示输出流结束，不能替代 shell 或其作业已结束的确认。包中先出现 shell 退出码时立即报告退出，仍继续消费其受管作业的后续字节，直到 EOF 或显式结束；退出码不撤销 session 所有权。EOF 尚无退出码时，surface 停止字节读取，每 100 ms 经 `getProjectTerminal` 核对同一会话的最终退出状态；释放或成功结束后停止查询。输出和绘制继续留在 VT。surface 向工作台发布生命周期和程序活动的状态变化。
 
 surface 的 `dispose()` 只释放显示与订阅；`close()` 等待原生命令确认清理成功。原生 session 即使已观察到 leader 退出，也仍保留未回收的 Child，直到实际受管作业清理完成。失败保留真实错误和可查询会话，不能先把 UI 报为已结束。
 
@@ -30,11 +30,11 @@ Darwin 的 controlling TTY 可以在所有 slave 描述符关闭后仍维持到 
 
 `ReadingWorkspace` 将终端放在创作助手、版本历史与当前文件的同一区域。首次显式访问才创建 view／加载 wrapper 与 WASM，后续切页保持同一个 Canvas、VT 和 PTY；单调 visit intent 区分新打开请求与候选返回等重新挂载，已结束的终端不会因 hidden view 重挂而悄悄新开 shell，新的显式访问或打开按钮才可创建；展开 monitor、切阅读页与原生窗口隐藏分别停止绘制，字节消费者继续工作。只读工程、演出与合并候选没有实际工程终端入口；合并记录恢复失败时继续阻断，显式恢复确认无候选后才可打开。
 
-`creation-terminal-store.ts` 是当前真实会话的低频控制边界：`showCreationTerminal(identity)` 导航／聚焦，`openCreationTerminal(identity, host)` 绑定正式显示，`endCreationTerminal(identity)` 返回实际清理是否成功。store 只保留 identity、sessionId、phase、exitCode、error 、`hasSession` 与短期 `leavePending`，不存输出。`hasSession` 也包括打开中和无法确认的失败 owner；后续离开保护不能用 `phase === running` 代替它。结束会等待未完成的打开，重复结束共享同一操作；失败保留会话与错误，迟到的 EOF／退出仅更新退出事实，不能盖掉结束中或结束失败。只有 native close 成功，或显式结束后的 get 明确确认 owner 已不存在，才释放显示并允许重新打开；查询失败或另一个 session ID 不授权清理该新会话。显示卸载本身不宣称 native owner 已结束。#355 的离开确认与失败保护见下节；完整产品交付仍须方案交接与联合验收。
+`creation-terminal-store.ts` 是当前真实会话的低频控制边界：`showCreationTerminal(identity)` 导航／聚焦，`openCreationTerminal(identity, host)` 绑定正式显示，`endCreationTerminal(identity)` 返回实际清理是否成功。store 记录 identity、sessionId、generation、phase、exitCode、error、`hasSession`、程序 `activity` 与短期 `leavePending`，不存输出。`hasSession` 也包括打开中和无法确认的失败 owner；后续离开保护不能用 `phase === running` 代替它。结束会等待未完成的打开，重复结束共享同一操作；失败保留会话与错误，迟到的 EOF／退出仅更新退出事实，不能盖掉结束中或结束失败。只有 native close 成功，或显式结束后的 get 明确确认 owner 已不存在，才释放显示并允许重新打开；查询失败或另一个 session ID 不授权清理该新会话。显示卸载本身不宣称 native owner 已结束。#355 的离开确认与失败保护见下节；完整产品交付仍须方案交接与联合验收。
 
-异步打开和生命周期回调核对 request 与 actual identity。打开完成时只把实际 workspace 替换、视图退役作为失效，不能把尚未提交的模式确认或工程准备误当成已离开而提前终止会话。启动失败后查询原生 owner；回滚未确认时保留显式结束路径，查询失败也不假报无会话。错误、EOF、已观察 shell 退出与完整受管作业结束分别表达。终端不存在不会自动安装、调用或重启 Agent。
+异步打开和生命周期回调核对 request 与 actual identity。打开完成时只把实际 workspace 替换、视图退役作为失效，不能把尚未提交的模式确认或工程准备误当成已离开而提前终止会话。普通启动失败后查询原生 owner；回滚未确认时保留显式结束路径，查询失败也不假报无会话。结构化 conflict 则直接保留原生返回的旧 identity／sessionId／退出事实，不用当前新 identity 查询并覆盖该清理目标。开发热更新或前端重载后，即使同一目录重新取得了新 identity，也先显示旧会话归属，等待用户显式结束后才可新开；清理失败显示旧 owner 的错误并允许对同一目标重试，不能误关替代会话。错误、EOF、已观察 shell 退出与完整受管作业结束分别表达。终端不存在不会自动安装、调用或重启 Agent。
 
-新会话在本地字体／WASM 加载完成后，从 `theme-variables.css` 的 `--pnds-terminal-*` 读取默认色、光标、选区及标准 16 色快照；四套主题的色值与其他 App palette 一起维护。更改 App 主题不重建当前终端，结束后显式打开的新会话才采用新色板。显式扩展色／RGB 保留。默认正文、选区与 12 个语义彩色槽维持可读对比；保留黑／白作为中性 ANSI 角色，不承诺程序任意指定的 SGR 前背景组合都满足正文对比。
+终端从 `theme-variables.css` 的 `--pnds-terminal-*` 读取默认色、光标、选区及标准 16 色。已打开的终端随 App 主题即时更新配色，并保留 PTY、当前输出和历史。默认正文、选区与 12 个语义彩色槽维持可读对比。黑／白用作中性 ANSI 角色，程序仍可用 SGR 指定自己的前景和背景组合。
 
 键盘依旧使用 App 原有保留键。surface 的 custom callback 仅让既有菜单／web 的 Cmd 保存、控制台、关闭／退出、缩放等精确 chord 冒泡，避免上游 encoder 的 `stopPropagation` 吞掉 App 回退。Ctrl-C／Ctrl-D、Option 编辑、普通复制粘贴与其余终端输入继续由终端处理；没有吞掉全部 Meta。Canvas 宿主是非编辑 group，唯一输入 textarea 的名称来自当前 locale。尺寸命令一次只有一个未完成调用，拖动中的待发尺寸只保留最新值，释放后不再派发。
 
@@ -42,35 +42,47 @@ CLI 写盘继续通过既有 watcher 更新工程文件和草稿。干净文件�
 
 ## 离开当前工程与退出（#355）
 
-切／新建工程、实际替换版本、进入合并候选、离开创作与退出前，使用当前 owner 的 `hasSession` 取得结束批准；打开中、EOF、shell 已退出与启动回滚未确认同样不能跳过。`endCreationTerminal` 等待正在建立的 native owner，再结束同一会话。取消不停止终端、运行或任务，也不保存／丢弃草稿；结束失败保留归属和错误，原操作停止。清理可能已结束部分作业后才发现磁盘记录清除失败，因此错误不保证 shell 仍可输入；真实退出事实继续显示，不能把“无法确认完成”重新标成运行中。
+切／新建工程、从首页进入可编辑工程、实际替换版本、进入合并候选、离开创作与退出前，都须确认结束实际终端会话。前端没有 owner 时，经主窗口的 `getProjectTerminalQuitOwner` 补查。查询失败会阻止原操作。重载找回旧会话后，取消保留它，确认后才按原始 identity 和 sessionId 关闭。打开中、EOF、shell 已退出与启动回滚未确认也需要确认。
 
-`blockCreationTerminalOpen` 为本次实际离开持有可重复释放的 token。所有 token 释放前，统一 `canUseCreationTerminal` 拒绝新建和显式发送启动命令；已发起的打开仍由结束操作接管。scope 保持到原操作提交及旧／预备身份清理结束，避免旧会话结束后、后续 I/O 尚未完成时又开一个终端。它只控制 PNDS 的终端入口，不授予或锁定工程写入权。
+终端栏结束按钮、工程变更的原生确认和退出对话框共用 `creation-terminal-leave.ts` 的复核与结束流程。一次确认关联该次打开的 generation、会话归属和已经显示的程序活动。等待打开和调用方校验后复核，仍在打开的同一次请求可以补齐 sessionId。活动提示需要更新时再次确认，换成其他会话时原确认失效。取消保留终端、草稿和原工作区，结束失败保留归属与错误并阻止原操作。清理失败时继续显示已确认的退出事实。
+
+工程与版本变更通过 `withCreationTerminalLeave` 持有本次打开屏障。调用方在同一作用域内准备选择、提交原操作和清理旧／预备身份，并提供草稿、版本或运行的核对。共享模块在异步终端关闭前后复核，确认当前才直接提交。需要向 Rust 核对运行代次时，关闭完成后再读一次，随后才应用 Save 等选择。所有屏障释放前，`canUseCreationTerminal` 拒绝新建和显式发送启动命令，已发起的打开仍由结束操作接管。这些屏障只控制 PNDS 的终端入口。
 
 草稿确认分成纯选择与应用：`prepareCreationDraftChoice` 捕获参与者与草稿版本，pending 编辑器只返回 Save／Discard／Cancel；收齐草稿、运行与终端的所有可取消选择，复核身份、草稿和运行代次后，先结束终端成功，再应用 Save 或继续原有丢弃／清理。旧 `confirmDiscardCreationDrafts` 仍是选择后立即应用的兼容入口。之后保存或其他原生操作失败会阻止离开并报告实际结果，不承诺跨文件 I/O 能回滚已确认结束的终端。
 
 版本页必须在 `executeSwitch`／`prepareMerge` 的前置退休任务、保存版本、停止运行之前保护；只守底层 checkout／candidate 命令太晚。已审阅的 preview 与 runtime 在等待后再次验证。高级历史的保存版还原和 GitHub fast-forward 也在真正写入前走同一保护；纯比较、下载、预览和普通保存版本不结束终端。切阅读页、展开 monitor、红关闭及现有窗口隐藏继续保留会话，不改 Cmd-W 的既有行为。
 
-Quit 对话框的 Save／Discard／End 动作已经包含结束受管终端的后果，真正关闭成功后才保存草稿、停止主运行和排空历史。`quitNow` 不能绕过未批准的终端确认。Dock 等原生退出若有真实 owner，会恢复主窗口并发出 `TerminalQuitRequestedEvent`，由 AppShell 的同一桥接进入既有对话框；owner、sessionId、等待后的实际工程及 session 都不匹配时丢弃旧请求。重复请求不堆叠对话框，sessionId 尚未回到前端的 opening 仍可确认并等待实际建立完成。
+Quit 对话框的 Save／Discard／End 动作已经包含结束受管终端的后果，真正关闭成功后才保存草稿、停止主运行和排空历史。Dock 等原生退出若有真实 owner，会恢复主窗口并发出 `TerminalQuitRequestedEvent`，由 AppShell 核对原生 identity／sessionId 后进入同一对话框。`getProjectTerminalQuitOwner` 只向主窗口返回这两个处置会话所需的标识，前端重载或旧工程能力撤销后仍可查询。PTY 内容与输入仍按原工程能力限制。上下文变化或标识不匹配时丢弃迟到事件。同一 native token 正在核对时合并重复请求，保留原请求的屏障。
 
 终端已结束但保存／历史仍在等待时，native owner 可能已是 None。`beginProjectTerminalQuit`／`finishProjectTerminalQuit(token)` 以本次序号保留这个短期退出屏障；旧取消或迟到释放只能清自己的序号。原生事件同时携带其 ensure 到的 token；被忽略的事件仅释放该 token，不能解除当前对话框持有的 token。有效 UI 意图另取新 token。`quitApproved` 仅由实际 `quit_app` 清理成功后设置，`markQuitting` 的隐藏动画／beforeunload 标记不是退出批准。
 
-`window::prepare_exit` 在合并任务、主运行及客户端清理前执行 terminal manager 的原生屏障。在同一 session mutex 下禁止后续 open，再有界结束实际 owner；失败保留所有权并允许重试，后续其他退出步骤失败也恢复终端准入。`ExitRequested` 的未批准终端请求先进入确认，已批准退出走同一屏障，`Exit` 仅作保底。无法恢复已销毁的主窗口时明确阻止退出并报告，不以缺失 UI 为理由静默结束终端。
+`window::prepare_exit` 在合并任务、主运行及客户端清理前检查终端。在同一 session mutex 下确认 owner 已清除后才禁止后续 open；发现新的 owner 时保持它存活并重新进入确认。其他退出步骤失败时恢复终端准入。`ExitRequested` 的未批准终端请求先进入确认，已批准退出走同一屏障，实际 `Exit` 清理用于保底。无法恢复已销毁的主窗口时阻止退出并报告。
 
 结束只覆盖该 PTY session 的受管作业。CLI 可以将任务交给脱离该 session 的后台服务；本次 Codex 交互已观察到前端断开后后台任务仍继续。因此结束终端不等于取消全部 Agent 工作，用户应先在 CLI 完成或取消这类任务；PNDS 不终止全局 daemon、不读取其认证，也不为此建立专用 Agent 执行器。
 
 自动回归通过真实工作台及 typed native 边界验证取消、结束失败、保存延迟、pending 选择、五个入口和迟到回复；原生测试使用真实 PTY／作业验证退出准入与失败重试。真实 macOS 退出与发布宿主验收另由 #357 记录，不将 MockRuntime／jsdom 当作实机结果。
 
+### 程序活动与结束提示
+
+新版 Codex 和 Claude Code 直接在内置终端中通过 OSC 7501 上报活动。共用的 `project-terminal-osc.ts` 读取已核对 session 和顺序的 PTY 字节流，支持 BEL、ST 与跨包分片。响应在兼容查询的字节边界加入原有有界输入队列。OSC 7501 能力回复排在随后由 VT 生成的 DA1 回复之前，两个查询同包时也保留顺序。终端视图隐藏时继续处理状态。 [协议及握手](https://www.superlogical.com/rex/docs/build/program-status#feature-detection)
+
+工作台用当前会话中上报的活动调整结束提示。等待操作优先于工作中，上报空闲、完成或失败时用简短确认。未上报或流已断开时用通用关闭警告。解析限长并只保留有界的记录与状态。文案来自 App 本地化，PTY 上报的标题与消息只用于格式校验。带 ID 的上报可分别记录子任务，按协议清除对应记录及其子记录。新的 shell 提示标记、VT 完整重置、关闭或通道失效会清除用于提示的当前状态。CLI 在强制中止时可能来不及发送清除，且普通 shell 可能没有 OSC 133 提示标记。
+
+运行中的当前会话在终端原有状态行显示「程序工作中」或「等待你操作」。查看创作区其他页面时，终端入口用圆点或琥珀色菱形表示同一状态，并附本地化的辅助描述。点击入口回到该会话。启动、结束、断开和错误等会话状态优先显示。
+
+结束按钮、真正离开工程和退出 App 都需要用户确认。工作中或等待操作时默认提供「返回终端」。同区切页和隐藏窗口会保留会话。实际关停前核对会话归属与当前状态，若通用／空闲提示之后出现活动，或活动变为另一种需要提示的状态，先让用户看到对应提示再确认。关闭由原生 PTY 所有权决定，CLI 上报只影响要显示的提示。CLI 脱离 PTY 后的后台任务仍可能继续执行。
+
 ## 终端配色 C（2026-11-17）
 
 用户已确认[终端配色原型 C](../prototypes/terminal-colors-study.html)并授权接入。`theme-variables.css` 按四主题定义完整的 `--pnds-terminal-*`：背景、正文、光标及其文字、选区及其文字、普通／明亮 16 色 ANSI。Pond 为 `#F3F6F8 / #252B30`，Sand 为 `#F4F0E8 / #2C2924`，Stage 为深底浅字 `#1C2420 / #DCE4DE`，Brutal 为 `#FFFCF2 / #1F1F1D`。色值只在 CSS 维护；不复用 App 强调色映射所有 ANSI，不扩展作品主题桥。
 
-`projectTerminalTheme` 从当前根节点的计算样式读取 22 个角色。`createProjectTerminalSurface(parent, identity, themeOverride, onState)`（默认主题传 `undefined`）在本地字体／WASM 加载完成后读取当前主题，统一传给 VT 配置、Canvas 及宿主背景；显式 override 仅供原生边界探针保留纯黑等特殊配色。原生交互入口使用默认 App 配色，自动验证入口另行覆盖四主题的完整默认路径。
+`projectTerminalTheme` 从根节点的计算样式读取 22 个角色。默认 surface 在字体／WASM 加载完成后读取一次，随后监听根节点的 `data-color-theme`，把最新色板应用到 VT、Canvas、宿主与输入法预览。标题栏、状态和搜索高亮直接继承当前 CSS 色值。释放 surface 时断开观察器。显式 `themeOverride` 供原生边界探针使用固定色板。
 
-当前固定 Ghostty wrapper 的 `options.theme` 在打开后只报告尚未完整支持修改，不会更新 VT 全部颜色。因此当前配色在创建时快照，已打开会话保持同一配色；新建终端采用最新 App 主题。不得仅改 DOM 底色造成浅字浅底，也不通过重建 VT 丢弃历史、输入或 PTY 会话。16–255 索引色及程序显式 RGB 保留输出原值。
+兼容补丁 v7 让 `options.theme` 原位更新 Ghostty 的默认前景、背景、光标和 16 色基准色板，并标记画面为需要重绘。Canvas 同时更新光标和选区样式。正常屏幕、备用屏幕和历史中的默认色与 0–15 索引色按新色板显示。16–255 索引色、显式 RGB 和程序设置的颜色覆盖保持原值。隐藏的终端更新色板，恢复可见时重绘。
 
-固定 next wrapper 原生支持方块光标文字色，兼容补丁 v4 额外修复宽字符续格：回查起始格后沿既有字素路径重绘，并裁剪到当前光标格。v3 的本地 Fira Code、分数字宽和 Canvas backing store 修复保留；原始发行与已知 v1／v2／v3 升级均须产生 provenance 固定的 v4 SHA。WASM 修补资产和采用结论保持既有记录。
+Canvas 按 VT 的可见性、形状和闪烁状态绘制光标。PNDS 默认使用闪烁方块，CLI 可用 DECSCUSR 指定光标形状和闪烁，清零时恢复默认。方块和下划线在双格字素的任一格都覆盖整个字素，行尾换行占位按单格处理。静止光标只在闪烁阶段变化或所在行需要重画时重绘。纯黑背景与其他 RGB 背景同样绘制。
 
-真实 WASM 回归覆盖四主题 16 色的前景／背景字节、默认正文、选区绘制、显式索引／RGB 不变、异步加载期间换主题，以及方块光标的英文／中文／组合字符／emoji。`theme-palette.test.mjs` 核算正文、12 个彩色前景、光标和选区文字的对比度。原生验证追加真实 WebKit CSS、四主题默认 surface、16 色 VT 与光标／选区 Canvas 像素；普通原生采用验证仍保留既有纯黑与进程清理探针。
+真实 WASM 回归覆盖四套主题的默认色和 16 色、可见与隐藏时的换色、主屏幕／备用屏幕／历史、显式索引／RGB、选区以及异步加载期间换主题。`theme-palette.test.mjs` 核算正文、12 个彩色前景、光标和选区文字的对比度。原生验证覆盖光标和选区的 Canvas 像素，完整工作台夹具核对换色后的画布、标题栏和已有搜索高亮。
 
 ## Shell 环境与外部 Rex
 
@@ -83,6 +95,8 @@ Quit 对话框的 Save／Discard／End 动作已经包含结束受管终端的�
 ## 固定依赖和局部修补
 
 这是第三方 wrapper，不等于官方稳定 VT ABI 或 Ghostty.app 完整原生组件。实际 npm 发布包、WASM 哈希、源码 gitHead、Ghostty 子模块 SHA 和原始版权许可保存在 `src-tauri/licenses/GHOSTTY-WEB.txt`。安装后运行 `scripts/patch-ghostty-web.mjs`；脚本核对固定 wrapper 版本、原始／已修补 ESM SHA 和显式资产 SHA 后应用可审阅的少量兼容修改，遇到未知字节直接失败。npm 原版 WASM 不被覆盖；源码补丁、构建工具链、字节一致的未修改对照构建和复现步骤见 `vendor/ghostty-web/`。
+
+`npm run dev` 和 `npm run build` 会在 Vite 启动前重新校验并应用补丁。从已有 checkout 更新代码时也会执行这一步。开发期从已修补的 ESM 直接加载 `ghostty-web`，因为本地补丁升级不会改变 npm 版本，Vite 的预打包缓存可能仍含旧接口。`dev-watch.test.mjs` 用真实 Vite 中间件重放旧副本已经预打包、安装文件随后升级的情况。
 
 - 底层页回收保留实际 backing capacity，并在 WASM ReleaseSmall 的两条页初始化路径清零复用内存，避免字素输出持续增长和 resize 后卡死。改动保持 VT API、终端状态、历史裁剪及 renderer，不插入清空历史指令。
 - 新增公开 `Terminal.setVisible`，隐藏时取消无条件 rAF，并阻止输入回显的直接绘制，继续消费 VT 输出；恢复时完整重绘。没有运行期修改私有字段或替换全局 rAF。隐藏不保证完全没有短期输入/滚动动画绘制。
@@ -102,13 +116,57 @@ helper 的候选矩形在 focus、keydown 和 compositionstart 时按公开 VT c
 
 macOS 候选窗与未提交的拼音是两层显示。输入 helper 保持透明，`createProjectTerminalSurface` 在 `compositionupdate` 时用独立的绝对定位 span 展示 `event.data`，沿用终端当前字体、行高和主题色；定位取公开 Canvas 指标与 VT cursor，长组合文字在右边缘向内避让，不挤动 Canvas。预览不接收指针、不进入 React/Zustand 或 PTY，唯一输入焦点和候选矩形仍归原 textarea。确认、取消、失焦、隐藏或释放后清除预览；最终汉字继续由 wrapper 的既有提交与去重流程发送。回归必须同时验证组合过程可见、未提交文字不外发、结束清理及汉字只提交一次，不能只验证最终输入字节。
 
-固定 patch v4 可以从精确已知的 v1／v2／v3 输出升级，或由原始 npm ESM 应用；各路径必须产生 `vendor/ghostty-web/provenance.json` 中相同的 ESM SHA，未知中间字节仍拒绝。公开焦点、Canvas 选区焦点、组合只提交一次以及候选矩形的 DOM／真实 VT 回归不能替代物理 macOS 输入法与画布不移位的验收。
+固定 patch v7 可以从精确已知的 v1 至 v6 输出升级，也可以应用到原始 npm ESM。各路径产生 `vendor/ghostty-web/provenance.json` 中相同的 ESM SHA。实体 macOS 输入法验收仍覆盖候选矩形、画布位置和候选文字只提交一次。
+
+Ghostty VT 保留主屏幕和备用屏幕各自的 Kitty 键盘标志栈。Web 封装使用当前 VT 状态配置底层键盘编码器。在增强模式中，Shift+Enter 与普通回车产生不同字节，按下、重复及松键按所请求的标志上报。CLI 退出时可弹出增强模式，普通 shell 沿用传统回车。Ctrl+V 交给 CLI，可触发 Codex 从系统剪贴板读取图片。Cmd+V 经 WebKit 的文本粘贴事件和 VT 的 bracketed paste 状态发送。
+
+焦点上报开启时，以终端输入框、窗口焦点和当前视图可见性共同确定上报状态。鼠标上报优先处理滚轮，关闭鼠标上报时，只有备用屏幕启用滚动模式才把滚轮转成方向键。同步输出开启时继续消费 PTY 字节并回复终端查询，Canvas 等同步结束后绘制整帧。CLI 未结束一个同步区间时，绘制最多等待一秒。
+
+分块粘贴失败时，同一串行输入队列先尝试补发 bracketed paste 结束标记，再处理已经排队的输入。若结束标记也发送失败，该会话暂停输入并保留结束入口，以免后续按键进入残缺的粘贴帧。
 
 ## 字体与格宽
 
-终端固定使用 13px Fira Code，回退到系统等宽字体；不改 App 其他文字的字体。`public/fonts/FiraCode-VF.woff2` 是官方 6.2 发行包中的单个完整可变字体，覆盖正常与粗体，随 App 离线分发；原始许可在 `public/fonts/OFL-fira-code.txt`。来源为 `https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip`，没有运行期 CDN 或系统安装步骤。`src/App.css` 声明字体，surface 在创建 Canvas、测量格宽和打开原生 PTY 之前等待字体加载。加载失败走已有启动错误流程，不留下半开的原生会话。仍按 cell 绘制普通字形，不提供跨 cell 的编程连字。
+终端固定使用 13px Fira Code、17px 单元格行高，回退到系统等宽字体；不改 App 其他文字的字体。`public/fonts/FiraCode-VF.woff2` 是官方 6.2 发行包中的单个完整可变字体，覆盖正常与粗体，随 App 离线分发；原始许可在 `public/fonts/OFL-fira-code.txt`。来源为 `https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip`，没有运行期 CDN 或系统安装步骤。`src/App.css` 声明字体，surface 在创建 Canvas、测量格宽和打开原生 PTY 之前等待字体加载。加载失败走已有启动错误流程，不留下半开的原生会话。仍按 cell 绘制普通字形，不提供跨 cell 的编程连字。
 
 兼容补丁保留 `measureText('M').width` 的实际 CSS 像素宽度，取消逐格向上取整；只对 Canvas 的设备像素尺寸向上取整，并按实际 backing size 设置绘制缩放。重绘检查使用相同的设备像素计算，避免小数尺寸触发每帧重建；终端 resize／字体变化沿用 renderer 的唯一尺寸设置，不重复重置 Canvas 和变换。格宽继续供选区、鼠标和输入法候选矩形使用。真实 wrapper 回归覆盖小数字宽、浮点噪声、1／1.25／2 倍缩放、窗口调整和字体加载顺序。
+
+## 终端状态栏与内容留白
+
+状态栏沿用创作助手顶部栏的左右 12px、上下 8px 留白、12px 控件文字和细分隔线。左侧保留本地化真实状态与终端图标，右侧以轻量按钮显式打开或结束；结束仍是清理实际 shell 与受管命令，保留打开中、清理中和离开保护的禁用条件。长状态单行截断，完整文本仍由 status 语义提供给辅助技术。
+
+终端 surface 自身采用 border-box 和左右 12px 内边距，留白随终端背景换色。FitAddon 读取真实 padding 后计算列数。光标、鼠标、选区和 IME 以 Canvas 的实际位置定位。四主题原生探针核对 Canvas 与宿主边缘的实际距离。
+
+## 文件拖入终端
+
+文件树现有的 AppKit 文件 URL 拖出和 Finder 文件／目录拖入，共用 `handleFileDrag` 的原生坐标命中。终端内容宿主标注 `data-creation-terminal-drop`；拖过可输入的当前会话时显示内侧描边，离开或放下时清除。终端区域始终消费其文件 drop，打开中、结束中、EOF、退出或错误时也不回退到工程打开／素材导入。创作助手的私有素材拖拽标记继续过滤，不将虚拟路径送进 PTY。
+
+`creation-terminal-store` 在每次命中和插入时检查当前工程准入、可见宿主、精确 owner/session 和 running 状态；不为 drop 自动创建或等待新 shell，隐藏、过期宿主和离开保护期间均不输入。有效路径经 `projectTerminalPaths` 转为绝对地址的 shell 参数，多项用空格连接并保留末尾空格，再经 surface 的公开 `paste()` 进入现有有界队列并聚焦输入。普通路径使用单引号转义；含控制字符的罕见文件名使用 bash/zsh ANSI-C 引用，保留名称但不发送原始 Return、Tab、Escape 或粘贴结束序列。空路径、相对路径和 NUL 拒绝整次插入。
+
+拖放只插入保存文件的路径，不发送 Return、不读文件正文，也不保存未提交草稿。CLI 是否读取该文件仍由用户在 CLI 中提交后决定。工作台测试覆盖原生 drop 路由、真实 VT bracketed paste、多个路径、焦点、生命周期与归属保护；原生 PTY 验证字面参数往返及显式 Return 前不执行。物理 macOS 同窗拖放仍需手工核对。
+
+## 搜索与文件定位
+
+终端搜索位于原有顶栏内，沿用演出 client 地址框的 12px 圆角、低阴影和 150ms 横向展开，不新增第二栏或改变 Canvas 高度；Brutal 与 client 一样遵循主题的方角和即时切换规则。鼠标悬停时从 32px 放大镜向标题侧展开，焦点停在原控件，包括已有焦点的放大镜按钮。空白且失焦后移开收起，有搜索词或内部焦点时保持展开。点击、触摸、键盘激活放大镜或终端内 `⌘F` 展开并聚焦同一 `SearchField`，折叠时只有触发按钮参与键盘导航。空白、组合输入及等待搜索时只显示输入框。输入完成并停顿 200ms 后自动搜索，收到当前查询的结果时在框内右端显示右对齐计数。空白、零匹配 `0 / 0` 和单条 `1 / 1` 都使用相同的展开宽度。至少两条匹配时才向左扩展，为上下跳转腾出空间。清空后恢复为单独的输入框。计数显示时才发布 live-region 语义，避免隐藏内容干扰原生弹窗的背景隔离。减少动态效果时关闭过渡。
+
+顶栏根据终端区自身宽度分配空间。搜索展开时先为状态保留宽度，再收窄搜索框。在窄栏中隐藏装饰图标，结束按钮用图标、完整辅助名称与悬停提示表示同一动作。长生命周期状态可截断，悬停显示全文。
+
+字面匹配默认忽略大小写。终端实例通过 `SearchField.clearable = false` 隐藏清空按钮。悬停展开后，原鼠标位置在输入区内。已有结果时，点击右侧计数区域也会聚焦输入框。Enter／Shift+Enter 循环定位。焦点在搜索控件内时，Escape 关闭搜索并恢复终端输入焦点。焦点在终端输入时，Escape 仍由 CLI 接收。搜索词可用键盘清空。组合输入和 WebKit key-code 229 期间由输入法处理按键。搜索快捷键由当前可见终端的 capture 边界处理。
+
+`project-terminal-search.ts` 在查询非空且终端实际可见时扫描 VT 保留内容，输出变化最多每 120ms 合并更新一次，计数未变不发布 React 状态。搜索模块在写入 PTY 输出包时按历史行数补偿视口，跳过写入回底和恢复视口产生的中间滚动通知，并在合并扫描时一次重建高亮。手动滚动即时更新高亮，结果跳转定位完成后重建一次。主屏幕与备用屏幕切换、历史收缩或视口无法恢复时，先清除旧匹配和高亮，下一次扫描按实际缓冲区重建。VT 淘汰一批旧行时当前视口可能回到底部。
+
+匹配坐标和临时索引属于 disposable surface，正文、历史与逐帧绘制仍不进入 Zustand。导航使用公开滚动 API。透明且不接收指针的 DOM 高亮层按真实 Canvas 偏移、字宽和行高定位，保持选区、链接、IME 和复制行为。切走工作台、原生窗口隐藏或 WebView 文档隐藏时暂停滚动订阅、计时器和高亮，PTY 继续处理字节。恢复可见后按原查询重新读取 VT。关闭查询、结束或释放时清理搜索状态。
+
+搜索与文件链接共用 `project-terminal-text.ts` 的 UTF-16 → 单元格映射，从公开 WASM grapheme API 读取组合字符和 emoji，跳过宽字符续格。已知屏幕软换行合为一段；固定 ABI 没有旧滚动历史的软换行标记，因此旧历史按物理行匹配，不猜测硬换行，也不建立额外原始输出档案。alternate screen 仅搜索当下屏幕；它没有保留的旧界面不属于搜索历史。
+
+`projectTerminalFileLinks` 通过公开 link provider 匹配当前文本文件清单里的完整工程相对路径、`./` 路径或工程内绝对路径，支持 `:line`、`:line:column` 和已知的屏幕软换行。路径里的空格、中文和正则元字符按字面处理；不猜测 basename、不接受工程外路径、`../` 或任意终端 URI。只有不带其他修饰键的 `⌘点击` 才激活。store 在激活时复核实际 surface/request、当前可见工程与终端准入；编辑器接口再次验证当前文本文件清单，所以被删掉或改名的缓存链接不能打开旧文件。
+
+文件定位复用 `openCreationFileAtLine(identity, path, line, column = 1)` 与已有 TextBuffer。行列从 1 开始，列按 UTF-16 计数并夹到行尾；无效行列拒绝，原来的三参数调用保持行首语义。定位保留未保存草稿，不保存、刷新或重建终端。真实工作台／VT 回归覆盖搜索快捷键、流入输出时的视口、匹配计数、字素、换行、删除后的链接拒绝和编辑器行列。原生静态入口另测高亮的真实 WebKit 坐标及合成 Cmd-click 路由；合成鼠标事件不替代物理 macOS 手势。
+
+## 行高与终端颜色查询（2026-11-17）
+
+兼容补丁 v5 保留实测字宽，以完整字体 ascent/descent 居中基线，13px 字号采用 17px 行高；其他字号按 17/13 比例缩放，字体本身需要更高单元格时优先容纳。Canvas、FitAddon、光标、选区与 IME 共用同一 metrics，不拉伸 Canvas 或单独偏移字符。
+
+固定 WASM 尚不回应 OSC 10/11 颜色查询。`project-terminal-colors.ts` 经共用 OSC 读取器补充前景／背景查询的回应，支持 BEL、ST 和跨包分片。回应读取 VT 此刻的实际默认颜色，包括切换 App 主题后生效的新色值，经既有有界输入队列返回同一 PTY。OSC 颜色查询的暂存上限是 32 字节，解析会拒绝取消、畸形及超长命令，跳过 DCS/APC/PM/SOS 字符串内部的伪查询。现有 DSR 等回应继续由 wrapper/VT 负责。
 
 ## 验证入口
 
@@ -155,6 +213,8 @@ surface 在初值未知时暂停绘制，取得快照后采用 `paneVisible && n
 `writeProjectTerminalTask(identity, contents)` 将有界 UTF-8 正文发布为 `.pnds-creation/terminal-task-<unique>.md`。实际 root 由 held creation identity 决定，文件夹可编辑且没有 PNDS 合并候选；私有目录保持 0700，新文件为 0600。复用同目录 `TextPublication` 的 Create／Exact 权限与 no-clobber 发布，发布前重新验证实际 root 和私有目录 inode，失败不会覆盖旧任务。没有任务索引、完成状态、执行 journal 或自动归档。正常导出文件不进入工程版本、Git 分享或 `.pnds`；普通 Git 符号链接仍按原契约拒绝，打包继续排除私有目录的 canonical alias。切版和结束终端不删除这份静态文件。
 
 文件成功后只复制指向本次文件的短提示，再调用真实 `showCreationTerminal(identity)` 导航／聚焦。已有 CLI 和输出保留，不执行 paste／Return，不重启 CLI。该函数接受访问意图不等于原生 shell 已打开；成功提示只报告提示已复制，终端自己的 opening／error 继续表达启动结果。生成、复制或打开失败均保留当前方案并允许显式重试。
+
+任务文件附上装机 `pnds resources --help`。被明确要求接入收件箱图片或音频时，终端 Agent 可提交本次资源、工程副本和保存版引用，由当前工作台核验。通过后资源行显示「已接入」，由创作者在左下角批量清理。提交状态和失败原因也在这里查看。 [创作资源接入](./pending-documents.md#confirming-media-saved-by-a-terminal-agent)
 
 命令直接在终端输入，不提供独立的「常用命令」表单、保存偏好或专用发送桥。旧偏好中的 `terminalLaunchCommand` 按未知字段忽略，重新保存时自然去除；其他偏好保留，不新增迁移。普通输入与括号粘贴继续走既有有界字节队列，分片写入失败后不再发送该项的后续内容。
 

@@ -1,6 +1,18 @@
 import { SYSTEM_DEFAULT_DEVICE } from '@/lib/preferences'
 import type { CreationProject, SessionSnapshot } from '@/lib/tauri-bindings'
 
+const PENDING_AUDIO_FORMAT_LABELS = new Map([
+  ['audio/wav', 'WAV'],
+  ['audio/mpeg', 'MP3'],
+  ['audio/aiff', 'AIFF'],
+  ['audio/flac', 'FLAC'],
+  ['audio/mp4', 'M4A'],
+])
+
+export function pendingAudioFormatLabel(mime: string) {
+  return PENDING_AUDIO_FORMAT_LABELS.get(mime) ?? mime
+}
+
 /** The ready runtime may report a launch path that aliases the open workspace. */
 export function creationTestOutput(
   project: Pick<CreationProject, 'root'> | null | undefined,

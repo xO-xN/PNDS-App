@@ -2,11 +2,47 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { writeFileSync } from 'node:fs'
 import { readFile, writeFile, mkdir, symlink, unlink } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import vm from 'node:vm'
 const [root, clientEntry, performerPort, monitorPort] = process.argv.slice(2)
+const timingDirectory = process.env.PNDS_TEST_TIMING_DIR
+let checksFinishedAt
+let activeResources
+if (timingDirectory) {
+  const startedAt = performance.now()
+  process.once('exit', () => {
+    const exitedAt = performance.now()
+    const checksEnd = checksFinishedAt ?? exitedAt
+    const fixture = {
+      pid: process.pid,
+      fixture: 'blank-monitor-views',
+      test: 'blank_monitor_views_are_lazy_and_converge_after_public_configuration',
+    }
+    const phases = [
+      {
+        ...fixture,
+        phase: 'node.exercise',
+        startMs: startedAt,
+        durationMs: checksEnd - startedAt,
+      },
+      {
+        ...fixture,
+        phase: 'node.drain',
+        startMs: checksEnd,
+        durationMs: exitedAt - checksEnd,
+        activeResources,
+      },
+    ]
+    writeFileSync(
+      path.join(timingDirectory, `node-${process.pid}.jsonl`),
+      phases.map(phase => JSON.stringify(phase)).join('\n') + '\n'
+    )
+  })
+}
 const { io } = createRequire(import.meta.url)(clientEntry)
 const declarations = await readFile(
   path.join(root, 'public/monitor-view.json'),
@@ -47,11 +83,11 @@ try {
       path.join(root, 'public/monitor-view.json'),
       run === 'empty' ? '{}' : declarations
     )
-    const child = spawn(
-      process.execPath,
-      ['server.js', '--audio-mode', 'none'],
-      { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
-    )
+    const child = spawn(process.execPath, ['server.js', '--preview-score'], {
+      cwd: root,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     activeChild = child
     let output = ''
     child.stdout.on('data', bytes => {
@@ -249,11 +285,11 @@ try {
     await writeFile(target, JSON.stringify(expected))
     await unlink(configuration)
     await symlink(target, configuration)
-    const child = spawn(
-      process.execPath,
-      ['server.js', '--audio-mode', 'none'],
-      { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
-    )
+    const child = spawn(process.execPath, ['server.js', '--preview-score'], {
+      cwd: root,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     activeChild = child
     let output = ''
     child.stdout.on('data', bytes => {
@@ -349,11 +385,11 @@ try {
     '{"detailLevel":{"default":1e400}}',
   ]) {
     await writeFile(path.join(root, 'public/monitor-view.json'), invalid)
-    const child = spawn(
-      process.execPath,
-      ['server.js', '--audio-mode', 'none'],
-      { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
-    )
+    const child = spawn(process.execPath, ['server.js', '--preview-score'], {
+      cwd: root,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     activeChild = child
     let output = ''
     child.stdout.on('data', bytes => {
@@ -371,4 +407,8 @@ try {
   }
 } finally {
   clearTimeout(timer)
+  if (timingDirectory) {
+    checksFinishedAt = performance.now()
+    activeResources = process.getActiveResourcesInfo().sort()
+  }
 }

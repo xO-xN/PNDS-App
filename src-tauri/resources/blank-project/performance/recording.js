@@ -14,6 +14,13 @@ export function createPerformanceRecording({
     workHooks.some(key => typeof performance[key] !== 'function')
   )
     throw new Error('Incomplete work recording callbacks')
+  if (
+    performance.releasePlaybackWork !== undefined &&
+    typeof performance.releasePlaybackWork !== 'function'
+  )
+    throw new Error('Invalid work playback release callback')
+  const livePlayback =
+    !performance.applyWork || Boolean(performance.releasePlaybackWork)
   const inputSnapshot = () => performance.snapshotInput()
   function workCall(operation) {
     try {
@@ -53,9 +60,9 @@ export function createPerformanceRecording({
     lastReset = 0
   let restoringHeld = [],
     pendingReleased = []
-  function clearContacts() {
+  function clearContacts(sources = new Set([...live, ...replay.values()])) {
     let failure = null
-    for (const source of new Set([...live, ...replay.values()])) {
+    for (const source of sources) {
       try {
         performance.release(source)
       } catch (error) {
@@ -104,12 +111,26 @@ export function createPerformanceRecording({
     }
     if (snapshotError) throw snapshotError
   }
-  function restoreContacts(source, contacts, performerId = source) {
+  function releasePlayback() {
+    try {
+      performance.releasePlaybackWork?.([...replay.values()])
+    } finally {
+      clearContacts(replay.values())
+    }
+    replay.clear()
+  }
+  function restoreContacts(source, contacts, recordedId = null) {
     if (!Array.isArray(contacts)) throw new Error('Invalid recorded contacts')
     const events = []
     for (const contact of contacts) {
       const event = { ...contact, kind: 'contact', phase: 'start' }
-      applyBusiness(source, 'input', event, 0, performerId)
+      applyBusiness(
+        source,
+        'input',
+        event,
+        recordedId === null ? null : 0,
+        recordedId ?? source
+      )
       events.push({ kind: 'input', payload: event })
     }
     return events
@@ -121,19 +142,20 @@ export function createPerformanceRecording({
       !Array.isArray(performers)
     )
       throw new Error('Invalid Blank recording state')
-    // Ordinary Record stop leaves real fingers held. Preserve these live
-    // sources across an overdub restore; replay sources are never live seeds.
+    // Restore the shared score while retaining real held input. Only an
+    // overdub records the restored live contacts as time-zero seeds.
     const currentState = performance.snapshot()
-    const liveIds = adapter.mode === 'overdub' ? [...live] : []
-    const held = currentState.performers.filter(performer =>
-      liveIds.includes(performer.id)
-    )
+    const overdub = adapter.mode === 'overdub'
+    const keepLive = overdub || livePlayback
+    const liveIds = keepLive ? [...live] : []
+    const held = keepLive
+      ? currentState.performers.filter(performer => live.has(performer.id))
+      : []
     restoringHeld = held
-    rememberReleased(
-      inputSnapshot().performers.filter(
-        performer => live.has(performer.id) && !liveIds.includes(performer.id)
+    if (!keepLive)
+      rememberReleased(
+        inputSnapshot().performers.filter(performer => live.has(performer.id))
       )
-    )
     clearContacts()
     replay.clear()
     seeds.clear()
@@ -157,8 +179,10 @@ export function createPerformanceRecording({
       // Native rerecord/delete retains initialState while omitting that pass.
       if (source) restoreContacts(source, performer.contacts, performer.id)
     }
-    for (const performer of held)
-      seeds.set(performer.id, restoreContacts(performer.id, performer.contacts))
+    for (const performer of held) {
+      const events = restoreContacts(performer.id, performer.contacts)
+      if (overdub) seeds.set(performer.id, events)
+    }
     restoringHeld = []
   }
   function apply(event) {
@@ -190,6 +214,7 @@ export function createPerformanceRecording({
     restore,
     apply,
     release,
+    ...(livePlayback ? { releasePlayback } : {}),
     ...(performance.advanceWork
       ? { advance: elapsedMs => performance.advanceWork(elapsedMs) }
       : {}),
@@ -199,6 +224,13 @@ export function createPerformanceRecording({
       return held
     },
   })
+  function state() {
+    return {
+      mode: adapter.mode,
+      resetEpoch,
+      liveInputAllowed: adapter.mode !== 'playback' || livePlayback,
+    }
+  }
   return {
     join(id) {
       live.add(id)
@@ -248,7 +280,7 @@ export function createPerformanceRecording({
       return adapter.mode
     },
     get state() {
-      return { mode: adapter.mode, resetEpoch }
+      return state()
     },
     async handle(request, response) {
       try {
@@ -266,7 +298,7 @@ export function createPerformanceRecording({
       if (handled && (adapter.mode !== lastMode || resetEpoch !== lastReset)) {
         lastMode = adapter.mode
         lastReset = resetEpoch
-        onMode?.({ mode: adapter.mode, resetEpoch, released: pendingReleased })
+        onMode?.({ ...state(), released: pendingReleased })
         pendingReleased = []
       }
       return handled

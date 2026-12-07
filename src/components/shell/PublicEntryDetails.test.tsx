@@ -9,6 +9,7 @@ import { fireEvent } from '@/test/test-utils'
 import { commands } from '@/lib/tauri-bindings'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
+import { useProjectionStore } from '@/store/projection-store'
 import { useSessionStore } from '@/store/session-store'
 import { useCreationStore } from '@/store/creation-store'
 import { useHostEntry } from '@/hooks/use-host-entry'
@@ -57,7 +58,11 @@ beforeEach(() => {
     role: 'client',
   })
   useSettingsStore.setState({ nodeNameSetting: 'Stage' })
-  useSessionStore.setState({ lanIp: '192.168.8.20', lanAddressesLoaded: true })
+  useSessionStore.setState({
+    latestSnapshot: null,
+    lanIp: '192.168.8.20',
+    lanAddressesLoaded: true,
+  })
   useCreationStore.setState({ active: true })
 })
 
@@ -66,15 +71,17 @@ it('prepares an idle entry across roles and explains the actual conflict address
     status: 'ok',
     data: {
       status: 'waiting',
-      url: 'http://192.168.8.20:44222/',
+      url: null,
+      controlUrl: 'http://192.168.8.20:44222/',
       error: null,
       portChanged: true,
     },
   })
   render(<OnlineEntry />)
   expect(await screen.findByText('http://192.168.8.20:44222/')).toBeVisible()
-  expect(screen.getByText('No public performance')).toBeVisible()
-  expect(screen.getByText(/Update your saved entry/i)).toBeVisible()
+  expect(screen.getByText('Project has not started')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Copy address' })).toBeNull()
+  expect(screen.getByText(/Client connection port changed/i)).toBeVisible()
   expect(commands.syncHostEntry).toHaveBeenCalledWith('192.168.8.20')
   expect(commands.startProject).not.toHaveBeenCalled()
   expect(commands.startCreationProject).not.toHaveBeenCalled()
@@ -89,7 +96,7 @@ it('does not publish a guessed URL before the native listener reports its addres
   render(<OnlineEntry />)
   await waitFor(() => expect(commands.syncHostEntry).toHaveBeenCalled())
   expect(screen.queryByText(/http:\/\//)).not.toBeInTheDocument()
-  expect(screen.getByText('Entry not bound')).toBeVisible()
+  expect(screen.getByText('Project has not started')).toBeVisible()
 })
 
 it('reports a runtime fault through read-only polls without rebinding the entry', async () => {
@@ -98,7 +105,8 @@ it('reports a runtime fault through read-only polls without rebinding the entry'
     status: 'ok',
     data: {
       status: 'waiting',
-      url: 'http://192.168.8.20:44222/',
+      url: null,
+      controlUrl: 'http://192.168.8.20:44222/',
       error: null,
       portChanged: false,
     },
@@ -106,9 +114,10 @@ it('reports a runtime fault through read-only polls without rebinding the entry'
   vi.mocked(commands.getHostEntry).mockResolvedValue({
     status: 'ok',
     data: {
-      status: 'error',
-      url: 'http://192.168.8.20:44222/',
-      error: 'participation.errors.hostEntryRuntime: stopped',
+      status: 'waiting',
+      url: null,
+      error: null,
+      controlError: 'participation.errors.hostEntryRuntime: stopped',
       portChanged: false,
     },
   })
@@ -120,9 +129,13 @@ it('reports a runtime fault through read-only polls without rebinding the entry'
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4000)
     })
-    expect(screen.getByText('http://192.168.8.20:44222/')).toBeVisible()
-    expect(screen.getByText('Public entry unavailable')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Copy address' })).toBeDisabled()
+    expect(
+      screen.queryByText('http://192.168.8.20:44222/')
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Host participation entry could not run'
+    )
+    expect(screen.queryByRole('button', { name: 'Copy address' })).toBeNull()
     expect(commands.syncHostEntry).toHaveBeenCalledTimes(1)
     expect(commands.getHostEntry).toHaveBeenCalledTimes(2)
   } finally {
@@ -130,23 +143,59 @@ it('reports a runtime fault through read-only polls without rebinding the entry'
   }
 })
 
-it('copies and generates QR from the same held idle entry without starting a performance', async () => {
+it('copies and encodes the same complete performer URL for the ready generation', async () => {
   const url = 'http://192.168.8.20:44222/'
   useHostEntryStore.setState({
-    snapshot: { status: 'waiting', url, error: null, portChanged: false },
+    snapshot: {
+      status: 'ready',
+      url,
+      generation: '12',
+      error: null,
+      portChanged: false,
+    },
   })
   render(<PublicEntryDetails />)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Copy address' }))
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(url))
   await user.click(screen.getByRole('button', { name: 'Show entry QR' }))
-  await waitFor(() => expect(commands.getHostEntryQr).toHaveBeenCalledWith(url))
+  await waitFor(() =>
+    expect(commands.getHostEntryQr).toHaveBeenCalledWith(url, '12')
+  )
   expect(
-    await screen.findByRole('img', { name: 'Public performance entry QR' })
+    await screen.findByRole('img', {
+      name: 'Scan to open the current project on your device',
+    })
   ).toHaveAttribute('src', 'data:image/png;base64,ZW50cnk=')
   expect(commands.startProject).not.toHaveBeenCalled()
   expect(commands.startCreationProject).not.toHaveBeenCalled()
   expect(commands.syncHostEntry).not.toHaveBeenCalled()
+})
+
+it('does not copy a ready invitation whose runtime changes during the click', async () => {
+  const url = 'http://192.168.8.20:52341/'
+  useSessionStore.getState().applySnapshot({ ...live, runtimeGeneration: '12' })
+  useHostEntryStore.setState({
+    snapshot: {
+      status: 'ready',
+      url,
+      generation: '12',
+      error: null,
+      portChanged: false,
+    },
+  })
+  render(<PublicEntryDetails compact />)
+  const copy = screen.getByRole('button', { name: 'Copy address' })
+  copy.addEventListener(
+    'click',
+    () =>
+      useSessionStore
+        .getState()
+        .applySnapshot({ ...live, runtimeGeneration: '13' }),
+    { once: true }
+  )
+  await userEvent.click(copy)
+  expect(writeText).not.toHaveBeenCalled()
 })
 
 it('keeps the quick invitation to its copyable address and QR, leaving diagnostics in Settings', async () => {
@@ -158,20 +207,23 @@ it('keeps the quick invitation to its copyable address and QR, leaving diagnosti
       error: null,
       portChanged: true,
       projectName: 'Running score',
-      browserParticipation: 1,
+      nativePerformerUrl: url,
+      generation: '12',
     },
   })
   render(<PublicEntryDetails compact />)
   expect(screen.queryByText('Address')).not.toBeInTheDocument()
-  expect(screen.getByText('192.168.8.20:44222')).toBeVisible()
+  expect(screen.getByText(url)).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy address' })).toBeEnabled()
   expect(
-    await screen.findByRole('img', { name: 'Public performance entry QR' })
+    await screen.findByRole('img', {
+      name: 'Scan to open the current project on your device',
+    })
   ).toBeVisible()
-  expect(screen.getByText('Performer entry')).toBeVisible()
+  expect(screen.getByText('Project performer address')).toBeVisible()
   expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   expect(
-    screen.queryByText('Public performance available')
+    screen.queryByText('Performer address available')
   ).not.toBeInTheDocument()
   expect(screen.queryByText('Running score')).not.toBeInTheDocument()
   expect(screen.queryByText(/Update your saved entry/i)).not.toBeInTheDocument()
@@ -180,14 +232,20 @@ it('keeps the quick invitation to its copyable address and QR, leaving diagnosti
   ).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Copy address' }))
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(url))
-  expect(commands.getHostEntryQr).toHaveBeenCalledWith(url)
+  expect(commands.getHostEntryQr).toHaveBeenCalledWith(url, '12')
   expect(commands.startProject).not.toHaveBeenCalled()
 })
 
 it('reports QR failure and retries without publishing a stale result after the entry fails', async () => {
   const url = 'http://192.168.8.20:44222/'
   useHostEntryStore.setState({
-    snapshot: { status: 'waiting', url, error: null, portChanged: false },
+    snapshot: {
+      status: 'ready',
+      url,
+      generation: '12',
+      error: null,
+      portChanged: false,
+    },
   })
   vi.mocked(commands.getHostEntryQr).mockReset()
   vi.mocked(commands.getHostEntryQr).mockResolvedValueOnce({
@@ -229,17 +287,88 @@ it('reports QR failure and retries without publishing a stale result after the e
   expect(commands.stopProject).not.toHaveBeenCalled()
 })
 
-it('discloses the running project ports and a labeled legacy fallback independently of another selected card', async () => {
+it('keeps one quick invitation QR slot through loading, failure and retry', async () => {
+  const url = 'http://192.168.8.20:44222/'
+  useHostEntryStore.setState({
+    snapshot: {
+      status: 'ready',
+      url,
+      generation: '12',
+      error: null,
+      portChanged: false,
+    },
+  })
+  let finish!: (
+    result: Awaited<ReturnType<typeof commands.getHostEntryQr>>
+  ) => void
+  vi.mocked(commands.getHostEntryQr).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve
+      })
+  )
+  render(<PublicEntryDetails compact />)
+  const pending = screen.getByRole('status')
+  const slot = pending.parentElement
+  const copy = screen.getByRole('button', { name: 'Copy address' })
+  expect(slot).toHaveClass('public-entry-qr-slot')
+  await act(async () => finish({ status: 'error', error: 'encoder failed' }))
+  expect(slot).toContainElement(screen.getByRole('alert'))
+  await userEvent.click(screen.getByRole('button', { name: 'Retry entry QR' }))
+  expect(slot).toContainElement(await screen.findByRole('img'))
+  expect(screen.getByRole('button', { name: 'Copy address' })).toBe(copy)
+  expect(commands.getHostEntryQr).toHaveBeenNthCalledWith(2, url, '12')
+})
+
+it('can hide a projected invitation when reopening the popover cannot regenerate its QR', async () => {
+  const url = 'http://192.168.8.20:52341/'
+  const dataUrl = 'data:image/png;base64,cHJvamVjdGVk'
+  const generation = '12'
+  usePerformanceRoleStore.setState({ role: 'host' })
+  useCreationStore.setState({ active: false })
+  useSessionStore
+    .getState()
+    .applySnapshot({ ...live, runtimeGeneration: generation })
+  useHostEntryStore.setState({
+    snapshot: {
+      status: 'ready',
+      url,
+      generation,
+      error: null,
+      portChanged: false,
+    },
+  })
+  useProjectionStore.setState({
+    windowExists: true,
+    invitation: { url, dataUrl, sourceKey: `host:${generation}` },
+  })
+  vi.mocked(commands.getHostEntryQr).mockResolvedValueOnce({
+    status: 'error',
+    error: 'entry query unavailable',
+  })
+  try {
+    render(<PublicEntryDetails compact />)
+    expect(await screen.findByRole('img')).toHaveAttribute('src', dataUrl)
+    const withdraw = screen.getByRole('button', { name: 'Hide projected QR' })
+    expect(withdraw).toBeEnabled()
+    await userEvent.click(withdraw)
+    expect(useProjectionStore.getState().invitation).toBeNull()
+  } finally {
+    useProjectionStore.setState({ windowExists: false, invitation: null })
+  }
+})
+
+it('shares the actual running project for browsers and explains separate native compatibility', async () => {
   useSessionStore.setState({ sessionStatus: 'ready', latestSnapshot: live })
   useProjectStore.setState({ pendingPreflightPath: '/another-project' })
   useHostEntryStore.setState({
     snapshot: {
       status: 'ready',
-      url: 'http://192.168.8.20:7341/',
+      url: 'http://192.168.8.20:52341/',
+      controlUrl: 'http://192.168.8.20:7341/',
       error: null,
       portChanged: false,
       projectName: 'Running score',
-      browserParticipation: null,
     },
   })
   render(<PublicEntryDetails />)
@@ -251,17 +380,14 @@ it('discloses the running project ports and a labeled legacy fallback independen
   expect(screen.getByText('52341')).toBeVisible()
   expect(screen.getByText('52342')).toBeVisible()
   expect(screen.getByText('http://192.168.8.20:52341/')).toBeVisible()
-  fireEvent.click(
-    screen.getByRole('button', { name: 'Copy legacy performer address' })
-  )
+  fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
   await waitFor(() =>
     expect(writeText).toHaveBeenCalledWith('http://192.168.8.20:52341/')
   )
-  expect(screen.getByText(/not guaranteed.*switch/i)).toBeVisible()
   expect(commands.startProject).not.toHaveBeenCalled()
 })
 
-it('retains actual local service diagnostics during a public fault and omits stale services after Stop', async () => {
+it('retains applied port diagnostics during an HTTPS fault and omits stale services after Stop', async () => {
   useSessionStore.setState({
     sessionStatus: 'ready',
     latestSnapshot: {
@@ -272,24 +398,19 @@ it('retains actual local service diagnostics during a public fault and omits sta
   useHostEntryStore.setState({
     snapshot: {
       status: 'error',
-      url: 'http://192.168.8.20:7341/',
-      error: 'participation.errors.hostEntryRuntime: fault',
+      url: null,
+      error: 'The HTTPS entry failed',
       portChanged: false,
     },
   })
   render(<PublicEntryDetails />)
-  expect(screen.getByRole('button', { name: 'Copy address' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Copy address' })).toBeNull()
   expect(
     screen.queryByRole('button', { name: 'Show entry QR' })
   ).not.toBeInTheDocument()
-  expect(screen.getByText(/local performance continues/)).toBeVisible()
-  expect(
-    screen.getByText('participation.errors.hostEntryRuntime: fault')
-  ).not.toBeVisible()
+  expect(screen.getByText('Performer address unavailable')).toBeVisible()
   fireEvent.click(screen.getByText('Connection and port details'))
-  expect(
-    screen.getByText('participation.errors.hostEntryRuntime: fault')
-  ).toBeVisible()
+  expect(screen.getAllByText('The HTTPS entry failed').at(-1)).toBeVisible()
   expect(screen.getByText('53111')).toBeVisible()
   expect(screen.getByText('53112')).toBeVisible()
   expect(screen.queryByText('52341')).not.toBeInTheDocument()
@@ -301,7 +422,7 @@ it('retains actual local service diagnostics during a public fault and omits sta
   expect(commands.stopProject).not.toHaveBeenCalled()
 })
 
-it('shows the complete held address and real status in Settings and copies it with the icon', async () => {
+it('shows the complete project address and real status in Settings and copies it with the icon', async () => {
   const url = 'http://192.168.8.20:44222/join?room=one&piece=two'
   useCreationStore.setState({ active: false })
   useHostEntryStore.setState({
@@ -311,14 +432,15 @@ it('shows the complete held address and real status in Settings and copies it wi
       error: null,
       portChanged: false,
       projectName: 'Running score',
-      browserParticipation: 1,
+      nativePerformerUrl: url,
+      generation: '12',
     },
   })
   render(<PublicEntryDetails variant="settings" />)
   const address = screen.getByText(url)
   expect(address).toHaveAttribute('dir', 'ltr')
   expect(address).toHaveAttribute('tabindex', '0')
-  expect(screen.getByText('Public performance available')).toBeVisible()
+  expect(screen.getByText('Performer address available')).toBeVisible()
   const copy = screen.getByRole('button', { name: 'Copy address' })
   expect(copy).toHaveTextContent('')
   await userEvent.click(copy)
@@ -330,7 +452,7 @@ it('shows the complete held address and real status in Settings and copies it wi
   expect(commands.syncHostEntry).not.toHaveBeenCalled()
 })
 
-it('keeps a failed Settings entry address for diagnosis and disables inviting', () => {
+it('disables Settings sharing after the performer address fails', () => {
   const url = 'http://192.168.8.20:44222/'
   useCreationStore.setState({ active: false })
   useHostEntryStore.setState({
@@ -342,8 +464,8 @@ it('keeps a failed Settings entry address for diagnosis and disables inviting', 
     },
   })
   render(<PublicEntryDetails variant="settings" />)
-  expect(screen.getByText(url)).toBeVisible()
-  expect(screen.getByText('Public entry unavailable')).toBeVisible()
+  expect(screen.queryByText(url)).not.toBeInTheDocument()
+  expect(screen.getByText('Performer address unavailable')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy address' })).toBeDisabled()
   expect(writeText).not.toHaveBeenCalled()
 })

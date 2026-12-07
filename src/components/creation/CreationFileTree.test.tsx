@@ -172,6 +172,69 @@ it('searches Chinese purposes and paths in either view and keeps technical warni
   ).toBeInTheDocument()
 })
 
+it.each(['Escape', 'Enter'])(
+  'keeps keyboard focus separate from the open file and returns it after rename %s',
+  async key => {
+    const user = userEvent.setup()
+    const options = { ...props(), selected: 'manifest.json' }
+    render(<CreationFileTree {...options} />)
+    const selected = screen.getByRole('treeitem', { name: 'manifest.json' })
+    const readme = screen.getByRole('treeitem', { name: 'README.md' })
+    act(() => selected.focus())
+    await user.keyboard('{ArrowDown}')
+    expect(readme).toHaveFocus()
+    expect(selected).toHaveAttribute('aria-selected', 'true')
+    expect(readme).toHaveAttribute('aria-selected', 'false')
+    expect(options.onSelect).not.toHaveBeenCalled()
+    await user.keyboard('{F2}')
+    const name = screen.getByRole('textbox', { name: 'New file name' })
+    expect(name).toHaveFocus()
+    fireEvent.keyDown(name, { key: 'Escape', keyCode: 229 })
+    expect(name).toHaveFocus()
+    await user.keyboard(`{${key}}`)
+    expect(readme).toHaveFocus()
+    expect(commands.renameCreationFile).not.toHaveBeenCalled()
+  }
+)
+
+it('returns focus to the renamed row when the inventory updates', async () => {
+  const options = props()
+  const previous = 'public/monitor.js'
+  const next = 'public/renamed.js'
+  function TreeFromWorkspace() {
+    const currentFiles = useCreationStore(state => state.workspace?.files)
+    const selected = useCreationFilesStore(state => state.activePath)
+    return (
+      <CreationFileTree
+        {...options}
+        files={currentFiles ?? []}
+        selected={selected}
+      />
+    )
+  }
+  vi.mocked(commands.renameCreationFile).mockResolvedValueOnce({
+    status: 'ok',
+    data: next,
+  })
+  vi.mocked(commands.listCreationFiles).mockResolvedValueOnce({
+    status: 'ok',
+    data: files.map(file =>
+      file.path === previous ? { ...file, path: next } : file
+    ),
+  })
+  const user = userEvent.setup()
+  render(<TreeFromWorkspace />)
+  act(() => screen.getByRole('treeitem', { name: previous }).focus())
+  await user.keyboard('{F2}')
+  const name = screen.getByRole('textbox', { name: 'New file name' })
+  await user.clear(name)
+  await user.type(name, 'renamed.js{Enter}')
+  const renamed = await screen.findByRole('treeitem', { name: next })
+  expect(renamed).toHaveFocus()
+  expect(renamed).toHaveAttribute('aria-selected', 'true')
+  expect(commands.renameCreationFile).toHaveBeenCalledOnce()
+})
+
 it('opens selected technical files and uses keyboard disclosure and inline filtering without synthetic paths', async () => {
   const options = { ...props(), selected: 'package.json' }
   render(<CreationFileTree {...options} />)

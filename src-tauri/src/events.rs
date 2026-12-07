@@ -70,14 +70,31 @@ pub struct ClientSnapshotEvent {
 #[serde(rename_all = "camelCase")]
 pub struct ClientViewInputEvent {
     pub command: Option<bool>,
+    // With no modifier update, None reports leaving the edge.
     pub edge: Option<ClientPointerEdge>,
+    pub clicked_score_page: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ClientPointerEdge {
     Left,
     Right,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ClientPointerEdge {
+    pub(crate) fn at_window_x(x: f64, width: f64, tolerance: f64) -> Option<Self> {
+        if width <= 0.0 || !(0.0..=width).contains(&x) {
+            None
+        } else if x < tolerance {
+            Some(Self::Left)
+        } else if x >= width - tolerance {
+            Some(Self::Right)
+        } else {
+            None
+        }
+    }
 }
 
 /// Physical trackpad movement in the main shell's top-left coordinates.
@@ -215,4 +232,28 @@ pub fn events_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         PerformerDestroyedEvent,
         PerformerVisibilityEvent,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientPointerEdge;
+
+    #[test]
+    fn locates_sidebar_edges_at_the_configured_window_scale() {
+        use ClientPointerEdge::{Left, Right};
+
+        for (x, edge) in [
+            (-1.0, None),
+            (0.0, Some(Left)),
+            (27.0, Some(Left)),
+            (28.0, None),
+            (371.0, None),
+            (372.0, Some(Right)),
+            (400.0, Some(Right)),
+            (401.0, None),
+        ] {
+            assert_eq!(ClientPointerEdge::at_window_x(x, 400.0, 28.0), edge);
+        }
+        assert_eq!(ClientPointerEdge::at_window_x(0.0, 0.0, 28.0), None);
+    }
 }

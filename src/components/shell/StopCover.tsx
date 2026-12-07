@@ -35,7 +35,7 @@ export function StopCover({
     return () => cancelAnimationFrame(raf)
   }, [phase])
   // Latest parent callback without restarting the clear timer on every
-  // AppShell re-render (the PndsLogoCanvas dissolveEndRef pattern).
+  // AppShell re-render.
   const fadedOutRef = useRef(onFadedOut)
   useEffect(() => {
     fadedOutRef.current = onFadedOut

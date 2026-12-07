@@ -41,16 +41,18 @@ App 支持 `schemaVersion` 1 和 2。自包含工程可使用 1，非空 `shared
 
 ## 可选字段
 
-| 字段                                                           | 含义                                                                  |
-| -------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `description`                                                  | 工程说明字符串。                                                      |
-| `sharedLibraries`                                              | 确切共享包引用。                                                      |
-| `telematic`                                                    | 工程支持跨互联网演奏。App 管理节点、hub、token 和房间。               |
-| `scoreServer.supportsPerformerUrl`                             | 工程接受完整 `PNDS_PERFORMER_URL`，其资源及 Socket.IO 使用该 origin。 |
-| `scoreServer.needsHttps`                                       | 普通浏览器使用需安全上下文的 API。                                    |
-| `scoreServer.runtimePorts`、`scoreServer.browserParticipation` | 独立的监听器交接与浏览器接入能力。                                    |
-| `audio.outputChannels`                                         | 声明离散输出信号数，整数 1–64，缺省为 2。                             |
-| `audio.standaloneTarget`                                       | 工程脱离 App 调试时使用的目标字符串。                                 |
+| 字段                               | 含义                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `description`                      | 工程说明字符串。                                                      |
+| `sharedLibraries`                  | 确切共享包引用。                                                      |
+| `telematic`                        | 工程支持跨互联网演奏。App 管理节点、hub、token 和房间。               |
+| `scoreServer.supportsPerformerUrl` | 工程接受完整 `PNDS_PERFORMER_URL`，其资源及 Socket.IO 使用该 origin。 |
+| `scoreServer.needsHttps`           | 普通浏览器使用需安全上下文的 API。                                    |
+
+| `scoreServer.runtimePorts`、`scoreServer.directParticipation`、`scoreServer.clientProjection` | 整数 `1` | 声明受管端口、原生池客直连和统一投影面。 |
+| `audio.outputChannels` | 声明离散输出信号数，整数 1–64，缺省为 2。 |
+| `audio.inputChannels` | Internal 可打开的硬件输入通道数，整数 0–2，缺省为 0。正数要求支持 `internal`。 |
+| `audio.standaloneTarget` | 工程脱离 App 调试时使用的目标字符串。 |
 
 `telematic`、`supportsPerformerUrl` 和 `needsHttps` 仅在值为布尔 `true` 时启用。节点注入见[运行环境](./runtime-contract.md#3-app-注入的环境变量)，HTTPS 入口选择见[浏览器演奏接入](./browser-participation.md#完整-performer-url-与可信-https)。
 
@@ -60,7 +62,7 @@ App 支持 `schemaVersion` 1 和 2。自包含工程可使用 1，非空 `shared
 
 `audio.supportedModes` 包含 `internal` 时，`audio.synthdefs` 必须是非空路径数组，`audio.scsynth.blockSize` 和 `audio.scsynth.audioBusChannels` 必须是正整数。
 
-`audio.scsynth.audioBusChannels` 至少为 `2 × audio.outputChannels`。块大小是 scsynth 合成块大小。运行采样率由 App 音频设置决定。见[多通道音频](./runtime-contract.md#7-internal-多通道音频)。
+`audio.scsynth.audioBusChannels` 至少为 `2 × audio.outputChannels + audio.inputChannels`。输入和输出使用不同设备时，聚合设备内的输出起点可能要求更多 bus。块大小是 scsynth 合成块大小。运行采样率由 App 音频设置决定。见[多通道音频](./runtime-contract.md#7-internal-多通道音频)。
 
 ## 音频模式字段
 
@@ -84,6 +86,6 @@ App 支持 `schemaVersion` 1 和 2。自包含工程可使用 1，非空 `shared
 
 包校验和、目标平台和运行资产清单属于 [.pnds 工程包](./pnds-bundle.md)。
 
-## 浏览器演奏接入版本 1（#295）
+## 工程直连能力
 
-`scoreServer.browserParticipation` 只接受整数 `1`。声明 v1 的工程使用确认 URL 前缀加载页面、资源与连接。缺省表示未声明该能力。见[浏览器演奏接入协议](./browser-participation.md#浏览器演奏接入协议-1)。
+`scoreServer.directParticipation` 与 `scoreServer.clientProjection` 接受整数 `1`，分别声明[原生池客核验](./browser-participation.md#原生池客直连)和[池主与池客共用的投影面](./browser-participation.md#池客投影)。旧 `scoreServer.browserParticipation` 是已退役的公共等待页的兼容声明，beta.6 工程直连可以省略。

@@ -16,6 +16,21 @@
   font-size: 13px;
   text-align: start;
 }
+/* Radix retains the content until animationend. Brutal keeps its immediate exit. */
+:root:not([data-color-theme='brutal'])
+  .recording-panel.pnds-glide-surface[data-state='closed'] {
+  block-size: var(--recording-exit-height, auto);
+  pointer-events: none;
+  animation: recording-panel-fade-out 180ms ease-out both;
+}
+@keyframes recording-panel-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
 .recording-header {
   display: flex;
   align-items: center;
@@ -181,7 +196,6 @@
 }
 .recording-panel [data-recording-removal='true'] {
   color: var(--pnds-danger-foreground);
-  cursor: pointer;
 }
 .recording-panel [data-recording-removal='true']::before {
   transform: translateX(0);
@@ -193,13 +207,22 @@
   background: transparent;
   color: var(--pnds-danger-foreground);
 }
-.recording-panel [data-recording-removal='true'] .recording-list-open {
-  justify-content: flex-end;
-  text-align: end;
+.recording-panel [data-recording-removal='true'] .recording-delete {
+  inline-size: auto;
+  padding-inline: 8px;
+  white-space: nowrap;
 }
-.recording-passes > li[data-recording-removal='true'] > span {
-  flex: 1;
-  text-align: end;
+.recording-list > li[data-recording-removal='true'] > .recording-list-open {
+  padding-inline-end: 6px;
+}
+.recording-list > li[data-recording-removal='true'] > .recording-delete {
+  position: static;
+  align-self: center;
+  flex: none;
+  margin-inline-end: 6px;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
 }
 .recording-panel [data-recording-removal='true'] .recording-rerecord {
   display: none;
@@ -375,6 +398,10 @@
   border-radius: 0;
 }
 @media (prefers-reduced-motion: reduce) {
+  :root:not([data-color-theme='brutal'])
+    .recording-panel.pnds-glide-surface[data-state='closed'] {
+    animation: none;
+  }
   .recording-list > li,
   .recording-list > li::before,
   .recording-passes > li::before,

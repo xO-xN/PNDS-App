@@ -23,7 +23,11 @@ import {
   creationTransportError,
   useCreationStore,
 } from '@/store/creation-store'
-import { commands, type CreationError } from '@/lib/tauri-bindings'
+import {
+  commands,
+  type AudioMode,
+  type CreationError,
+} from '@/lib/tauri-bindings'
 import { notifications } from '@/lib/notifications'
 import { useCreationReadingStore } from '@/store/creation-reading-store'
 import { loadPreferences } from '@/lib/preferences'
@@ -46,6 +50,8 @@ import {
   validRepositoryName,
 } from './creation-new-repository'
 
+const AUDIO_MODES = ['internal', 'external', 'none'] as const
+
 export function CreationNewProject({
   onClose,
   onCloseAutoFocus,
@@ -66,6 +72,7 @@ export function CreationNewProject({
   const [gitEmail, setGitEmail] = useState('')
   const [preferredGitName, setPreferredGitName] = useState('')
   const [description, setDescription] = useState('')
+  const [audioMode, setAudioMode] = useState<AudioMode>('internal')
   const lastParent = useCreationStore(state => state.lastCreationParent)
   const [selectedParent, setSelectedParent] = useState<string | null>(null)
   const parent = selectedParent ?? lastParent ?? ''
@@ -194,6 +201,7 @@ export function CreationNewProject({
         gitName: versionAuthor,
         gitEmail,
         description,
+        audioMode,
         locale: i18n.resolvedLanguage ?? 'en',
       })
       if (!success || !live.current) return
@@ -321,6 +329,36 @@ export function CreationNewProject({
                 }}
               />
             </label>
+            <div className="grid gap-1 text-sm">
+              <label htmlFor="creation-new-audio-mode">
+                {t('creation.newProject.audioMode')}
+              </label>
+              <Select
+                value={audioMode}
+                disabled={locked || !!createdProject}
+                onValueChange={mode => setAudioMode(mode as AudioMode)}
+              >
+                <SelectTrigger
+                  id="creation-new-audio-mode"
+                  aria-describedby="creation-new-audio-hint"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUDIO_MODES.map(mode => (
+                    <SelectItem key={mode} value={mode}>
+                      {t(`creation.testMode.${mode}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p
+                id="creation-new-audio-hint"
+                className="text-xs text-muted-foreground"
+              >
+                {t(`creation.newProject.audioHint.${audioMode}`)}
+              </p>
+            </div>
             <div className="grid gap-1">
               <label htmlFor="creation-parent" className="text-sm">
                 {t('creation.newProject.parent')}
@@ -602,9 +640,6 @@ export function CreationNewProject({
                   <span className="text-xs">
                     {t('creation.newProject.blank.source')}
                   </span>
-                  <p className="text-xs">
-                    {t('creation.newProject.audioHint')}
-                  </p>
                 </div>
               </div>
             </details>

@@ -2,30 +2,20 @@
 import dgram from 'node:dgram'
 import { readFile } from 'node:fs/promises'
 
-import { pathToFileURL } from 'node:url'
+import { encodeOsc, osc } from './osc.js'
 
-const shared = process.env.PNDS_SHARED_LIBRARIES
-  ? JSON.parse(process.env.PNDS_SHARED_LIBRARIES)['osc-min']
-  : null
-if (
-  process.env.PNDS_SHARED_LIBRARIES &&
-  (!shared?.path || shared.version !== '2.1.2')
-)
-  throw new Error('Missing exact shared osc-min 2.1.2 entry')
-const osc = await import(shared ? pathToFileURL(shared.path).href : 'osc-min')
 function message(address, args) {
-  const view = osc.toBuffer({
+  return encodeOsc(
     address,
-    args: args.map(value => ({
+    args.map(value => ({
       type: Buffer.isBuffer(value)
         ? 'blob'
         : typeof value === 'string'
           ? 'string'
           : 'integer',
       value,
-    })),
-  })
-  return Buffer.from(view.buffer, view.byteOffset, view.byteLength)
+    }))
+  )
 }
 function reply(bytes) {
   const packet = osc.fromBuffer(bytes)
@@ -33,18 +23,9 @@ function reply(bytes) {
   return { address: packet.address, args: packet.args.map(arg => arg.value) }
 }
 
-export async function createAudio(mode) {
-  const target = mode === 'none' ? null : process.env.PNDS_OSC_TARGET
-  if (mode !== 'none' && !target) throw new Error('PNDS_OSC_TARGET is required')
-  // External has no piece protocol yet and sends no messages; None opens no audio socket.
-  if (mode !== 'internal')
-    return {
-      status: mode === 'none' ? 'disabled' : 'ready',
-      target,
-      close: async () => {
-        /* No audio resources exist in preview modes. */
-      },
-    }
+export async function createAudio() {
+  const target = process.env.PNDS_OSC_TARGET
+  if (!target) throw new Error('PNDS_OSC_TARGET is required')
   const bus = Number(process.env.PNDS_AUDIO_OUTPUT_BUS)
   const channels = Number(process.env.PNDS_AUDIO_OUTPUT_CHANNELS)
   if (

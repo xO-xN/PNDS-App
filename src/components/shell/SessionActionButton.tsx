@@ -14,7 +14,7 @@ import {
   useStartGateInputs,
   type StartGateInputs,
 } from '@/lib/session-flow'
-import { useProjectStore } from '@/store/project-store'
+import { selectSelectedPath, useProjectStore } from '@/store/project-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useCreationStore } from '@/store/creation-store'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
@@ -87,7 +87,7 @@ function readCloseTarget(): CloseConfirmation | null {
     kind: 'close',
     runId: session.runId,
     projectPath: session.sessionProjectPath,
-    selectedPath: useProjectStore.getState().currentProject?.path ?? null,
+    selectedPath: selectSelectedPath(useProjectStore.getState()),
   }
 }
 
@@ -118,8 +118,8 @@ function closeTargetMatches(
  * v1.1.2: Enter is a keyboard alias for the submit — Load when idle and
  * loadable, Reload/restart while a pending config change waits. v1.2.0:
  * ⌘Enter is the same alias (no macOS system conflict), the plain-Esc
- * close-project alias was retired. ⌘W arms and confirms Close in this
- * button, and Escape cancels the pending confirmation.
+ * close-project alias was retired. ⌘W arms Close in this button. Enter or
+ * ⌘W confirms, and Escape cancels the pending confirmation.
  *
  * #58: a telematic-declared selection with incomplete node config turns
  * the button into「设置节点」(routes to the settings Node section) — see
@@ -161,7 +161,7 @@ export function SessionActionButton() {
     if (matches) void stopAndReset()
   }
 
-  const requestClose = useEffectEvent(() => {
+  const requestClose = () => {
     const target = readCloseTarget()
     if (closeTargetMatches(confirmation.current, target)) {
       confirmClose()
@@ -169,8 +169,18 @@ export function SessionActionButton() {
       confirmation.current = target
       setArmed(target?.kind ?? null)
     }
-  })
-  useEffect(() => onPerformanceCloseRequest(() => requestClose()), [])
+  }
+  const requestCloseFromKeyboard = useEffectEvent(requestClose)
+  const confirmCloseFromKeyboard = useEffectEvent(confirmClose)
+  useEffect(
+    () =>
+      onPerformanceCloseRequest({
+        request: () => requestCloseFromKeyboard(),
+        isArmed: () => confirmation.current?.kind === 'close',
+        confirm: () => confirmCloseFromKeyboard(),
+      }),
+    []
+  )
 
   useEffect(() => {
     const cancel = () => {
@@ -303,6 +313,7 @@ export function SessionActionButton() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.repeat) {
         if (
           event.key === 'Enter' &&
@@ -323,7 +334,7 @@ export function SessionActionButton() {
       if (
         event.target instanceof Element &&
         event.target.closest(
-          '[data-mode-switch], [data-folder-rename], .performance-role-switch, [role="tab"]'
+          '[data-mode-switch], [data-folder-browser-trigger], .performance-role-switch, [role="tab"]'
         )
       )
         return
@@ -359,7 +370,7 @@ export function SessionActionButton() {
   const label = busy
     ? busyLabel
     : closeArmed
-      ? t('closeProject.pressAgain')
+      ? t('closeProject.confirm')
       : action === 'close'
         ? t('sidebar.closeProject')
         : action === 'reload'
@@ -381,7 +392,7 @@ export function SessionActionButton() {
     }
     switch (action) {
       case 'close':
-        void stopAndReset()
+        requestClose()
         break
       case 'reload':
         void restart()
@@ -416,7 +427,7 @@ export function SessionActionButton() {
         data-testid={action === 'node' ? 'setup-node-button' : undefined}
         data-performance-action={action}
         data-close-armed={closeArmed || undefined}
-        aria-keyshortcuts={closeArmed ? 'Meta+W' : undefined}
+        aria-keyshortcuts={closeArmed ? 'Meta+W Enter' : undefined}
         aria-pressed={action === 'load' ? armed === 'switch' : undefined}
         aria-label={
           armed === 'switch'

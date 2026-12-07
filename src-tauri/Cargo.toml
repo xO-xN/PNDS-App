@@ -7,7 +7,7 @@ members = ["dnsd"]
 [package]
 name = "pnds-app"
 default-run = "pnds-app"
-version = "1.7.0-beta.4"
+version = "1.7.0-beta.6"
 description = "在演出现场运行 PNDS 数字乐谱工程的 macOS 桌面 Host 应用"
 authors = ["xO-xN"]
 edition = "2021"
@@ -118,6 +118,7 @@ reqwest = { version = "0.13", default-features = false, features = ["system-prox
 # #165: native generic-password Keychain API, with no plaintext fallback.
 security-framework = "3"
 objc2-core-audio = { version = "0.3", features = ["block2", "dispatch2"] }
+objc2-core-audio-types = "0.3"
 dispatch2 = "0.3"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer"] }
 objc2-core-foundation = "0.3"
@@ -152,6 +153,10 @@ hickory-proto = "0.26"
 # #139: test certificate material (CA → intermediate → leaf) for the
 # validation pipeline tests; production anchors stay webpki-roots.
 rcgen = "0.13"
+
+# Snapshot and fixture tests hash the full saved inputs in debug builds.
+[profile.test.package.sha2]
+opt-level = 3
 
 # Optimize for smaller binary size in release builds
 [profile.release]

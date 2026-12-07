@@ -23,6 +23,12 @@ export function CreationModeButton() {
   const paused = useCreationStore(state => state.hoverPaused)
   const restoreFocus = useCreationStore(state => state.restoreModeFocus)
   const opening = useCreationStore(state => state.opening)
+  const stoppingBundle = useCreationStore(state =>
+    state.modePlan?.runtime.snapshot.status === 'ready' &&
+    state.modePlan.workspace?.project.source === 'bundle'
+      ? state.modePlan.workspace.project.name
+      : null
+  )
   const fileUnsaved = useCreationFilesStore(selectUnsavedCount)
   const pendingUnsaved = useCreationPendingStore(selectPendingUnsavedCount)
   const unsaved = fileUnsaved + pendingUnsaved
@@ -61,7 +67,9 @@ export function CreationModeButton() {
     }
   }, [restoreFocus, phase])
   const warning = !active
-    ? null
+    ? stoppingBundle
+      ? t('creation.bundle.stopForReading', { project: stoppingBundle })
+      : null
     : unsaved > 0
       ? t('creation.discardHintCount', { count: unsaved })
       : creationHasUnsavedChanges()

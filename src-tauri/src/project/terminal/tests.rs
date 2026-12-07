@@ -205,7 +205,7 @@ fn preparing_app_exit_ends_the_real_terminal_and_blocks_new_sessions_until_exit_
 }
 
 #[test]
-fn failed_native_exit_preserves_the_terminal_before_cancelling_merge_work_or_stopping_runtime() {
+fn native_exit_requires_explicit_terminal_cleanup_before_touching_other_work() {
     use tauri::Manager as _;
     let (temporary, access, identity) = workspace();
     let data = temporary.path().join("app-data");
@@ -247,14 +247,17 @@ fn failed_native_exit_preserves_the_terminal_before_cancelling_merge_work_or_sto
         .creation_runtime()
         .generation;
 
+    assert!(!crate::window::prepare_exit(app.handle()).unwrap());
+    let owner = manager.quit_owner().unwrap().unwrap();
+    assert_eq!(owner.identity, identity);
+    assert_eq!(owner.session_id, session.id);
+
     // The new job is not in the initial record. Its identity must be durably
     // refreshed before signalling any managed job, including the shell.
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let failed = crate::window::prepare_exit(app.handle());
+    let failed = manager.close(&identity, &session.id);
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(failed
-        .unwrap_err()
-        .starts_with("creation.terminal.exitFailed:"));
+    assert!(failed.is_err());
     assert!(!cancelled.load(Ordering::Acquire));
     assert_eq!(
         app.state::<crate::project::session::SessionManager>()
@@ -276,8 +279,8 @@ fn failed_native_exit_preserves_the_terminal_before_cancelling_merge_work_or_sto
         "failed cleanup restores admission to the retained owner"
     );
 
-    // Terminal teardown can succeed before a different exit barrier refuses.
-    // Retaining the App must not leave terminal admission permanently closed.
+    manager.close(&identity, &session.id).unwrap();
+    // A later exit barrier can refuse after the user has ended the terminal.
     let merge = app.state::<crate::project::merge_runtime::MergeRuntimeState>();
     let busy = merge.runtime.lock().unwrap();
     let later = crate::window::prepare_exit(app.handle());
@@ -289,9 +292,18 @@ fn failed_native_exit_preserves_the_terminal_before_cancelling_merge_work_or_sto
         .open(&access, &identity, &Protection::default(), 80, 24)
         .unwrap();
     assert_ne!(replacement.id, session.id);
-    crate::window::prepare_exit(app.handle()).unwrap();
+    assert!(!crate::window::prepare_exit(app.handle()).unwrap());
+    assert_eq!(
+        manager.quit_owner().unwrap().unwrap().session_id,
+        replacement.id
+    );
+    manager.close(&identity, &replacement.id).unwrap();
+    assert!(crate::window::prepare_exit(app.handle()).unwrap());
     assert!(manager.get(&identity).unwrap().is_none());
     assert!(cancelled.load(Ordering::Acquire));
+    assert!(manager
+        .open(&access, &identity, &Protection::default(), 80, 24)
+        .is_err());
 }
 
 #[test]

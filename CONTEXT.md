@@ -18,7 +18,7 @@ _Avoid_: 池谱（当作物体名）、score（指工程）、作品
 
 **工程版本 / Project version**:
 创作者主动保存的某个工程内容状态，是比较、切换及继续创作的起点。它与 App 自身的发布版本、聊天记录和交接基线分别独立。
-_Avoid_: 聊天快照、工程副本（指已保存的工程版本时）
+_Avoid_: 工程包版本、聊天快照、工程副本（指已保存的工程版本时）
 
 **初始工程版本 / Initial project version**:
 新建工程时记录的第一个工程内容状态，是创作者开始编辑前的基线。
@@ -84,8 +84,12 @@ _Avoid_: electronic score、digital sheet、e-score
 产品定位语，用作欢迎页副标题。
 
 **`.pnds` 工程包 / `.pnds` bundle**:
-工程的打包分发形态，安装进 App 后成为可演出的工程。
+工程的打包分发形态，在 App 内可只读查看，安装后可用于演出。
 _Avoid_: archive、zip、package file
+
+**工程包版本 / Bundle version**:
+同一工程分发时用来区分各版工程包的版本，取自工程声明的版本号。
+_Avoid_: 工程版本、App 版本（指工程包版本时）
 
 **演出 / Performance**:
 从加载工程到关停的一次运行，乐手视角的说法。内部技术生命周期叫 session；面向用户的文案只说「演出 / performance」。
@@ -260,12 +264,16 @@ _Avoid_: 页面就绪、加载成功（指演奏端连接时）
 池主向浏览器演奏端与原生池客共同提供、归属于该池主的参与入口；演奏者从这里查看当前工程并选择进入一次演出。
 _Avoid_: LAN IP、QR IP、工程包地址（指参与入口时）
 
+**工程演奏地址 / Project performer URL**:
+当前运行工程的 performer 页完整网址，演奏者可直接打开该地址进入工程页面。
+_Avoid_: 公共入口、LAN IP、工程包地址（指工程演奏地址时）
+
 **浏览器演奏端 / Browser performer**:
-通过浏览器或浏览器提供的独立窗口使用演奏入口、参与工程演奏的方式；保存主屏幕或桌面入口是演奏者的可选操作。
+通过浏览器或浏览器提供的独立窗口参与工程演奏的设备或页面。
 _Avoid_: 池客（指 PNDS App 角色时）、完整 PWA（概括所有浏览器参与方式时）
 
 **演奏端二维码 / Performer QR code**:
-供设备扫码接入、内容为完整网址的二维码；演出时指向池主演奏入口，创作测试时指向当前测试运行的 performer 页。
+供设备扫码接入的二维码，内容为完整的演奏网址。演出改用工程演奏地址的决定见 [ADR-0028](docs/adr/0028-direct-project-performance-connections.md)。
 _Avoid_: QR 模块（指 App 的二维码显示功能时）、工程包（指二维码功能时）
 
 **断线继续演奏 / Performance continuation after disconnect**:
@@ -335,25 +343,25 @@ App 内的帮助窗口，浏览帮助语料四本书：教程、创作者指南�
 _Avoid_: 创作交接单（指实现说明时）
 
 **投影窗口 / projection window**:
-面向场地屏幕的演出显示窗口：原生标题栏、单实例、跨工程保持原位与全屏，由侧栏按钮打开；内容经「投影开演」门控，主窗口 monitor 显示不受影响。设计决策见 ADR-0006。
+面向场地屏幕显示工程简介或投影面的窗口。池主投影使用本机工程，池客投影使用所选池主的工程。设计决定见 [ADR-0006](docs/adr/0006-projection-window.md) 和 [ADR-0029](docs/adr/0029-client-projector-renders-the-project-venue-view.md)。
 _Avoid_: monitor 窗口、外部窗口、镜像窗口、浏览器 monitor
 
 **投影开演 / projection start**:
-指挥在主窗口触发的投影内容切换动作（▶ 按钮 / ⌘⏎），可反向：投影窗口在「简介」与 monitor 页之间渐变过渡。
+操作者使本机投影窗口从工程简介切到投影面的动作。撤回后投影回到简介。
 _Avoid_: 开始演出（指该动作时）、start show
 
 **投影已开演 / projection started**:
-「投影开演」后的状态：按钮常亮绿，投影窗口显示 monitor 页；session 级，每次 Load / 切换工程重置回简介态。
+本机投影窗口正在展示该场演出的投影面。
 _Avoid_: 演出中（指投影状态时）
 
 **投影待机 / projection standby**:
-无运行工程时投影窗口的状态（错误态同此）：主题底色 + PNDS 标识 + 「无演出」。
+投影窗口没有可展示的当前演出时的状态。画面显示主题底色、PNDS 标识和「无演出」。
 _Avoid_: 屏保、no-signal 画面
 
 **简介 / intro**:
 投影开演前投影窗口的状态与内容：渲染工程根目录 `README.md`——封面格式与主窗口 README 面板同版式（含封面图），其余为文本文档视图；无 README 时回落工程名卡片。
 _Avoid_: README 页（作状态名）、封面
 
-**投影面 / surface**:
-monitor 页正被投影窗口加载到场地屏幕这一事实，由首帧查询参数 `?surface=venue` 表达（运行契约 §14）：工程可选按它分支渲染观众画面，未适配工程与主窗画面一致；取值集合从 `venue` 起步，工程必须容忍未知取值。
+**投影面 / venue view**:
+工程随本次演出状态更新、供场地观众观看的实时画面。操作者通过 App 决定何时在投影窗口展示投影面。
 _Avoid_: 投影模式、屏幕类型、venue 页

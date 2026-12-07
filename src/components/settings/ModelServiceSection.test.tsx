@@ -91,7 +91,8 @@ describe('model service settings (#165)', () => {
       )
     )
     await user.type(output, '8192')
-    fireEvent.submit(modelForm())
+    await user.tab()
+    expect(modelForm()).toContainElement(document.activeElement as HTMLElement)
     await waitFor(() =>
       expect(commands.savePreferences).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -495,13 +496,18 @@ describe('model service settings (#165)', () => {
       await user.click(
         screen.getByRole('button', { name: 'Creation assistant' })
       )
-      await user.type(
-        screen.getByLabelText('API base URL'),
-        'https://model.example/v1'
-      )
-      await user.type(screen.getByLabelText('Model name'), 'model-one')
-      await user.type(screen.getByLabelText('API key'), 'retain-me')
-      fireEvent.submit(modelForm())
+      const address = screen.getByLabelText('API base URL')
+      const key = screen.getByLabelText('API key')
+      await waitFor(() => expect(address).toBeEnabled())
+      fireEvent.change(address, {
+        target: { value: 'https://model.example/v1' },
+      })
+      fireEvent.change(screen.getByLabelText('Model name'), {
+        target: { value: 'model-one' },
+      })
+      fireEvent.change(key, { target: { value: 'retain-me' } })
+      await user.click(key)
+      await user.keyboard('{Enter}')
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Configuration was not saved'
       )
@@ -749,7 +755,10 @@ describe('model service settings (#165)', () => {
       'https://model.example/v1'
     )
     await user.type(screen.getByLabelText('Model name'), 'model-two')
-    await user.type(screen.getByLabelText('API key'), 'new-private-key{Enter}')
+    const key = screen.getByLabelText('API key')
+    await user.type(key, 'new-private-key{Enter}')
+    expect(key).not.toHaveFocus()
+    expect(commands.saveModelCredential).toHaveBeenCalledWith('new-private-key')
 
     expect(await screen.findByText('Configuration saved.')).toBeVisible()
     expect(screen.getByLabelText('API key')).toHaveValue('')

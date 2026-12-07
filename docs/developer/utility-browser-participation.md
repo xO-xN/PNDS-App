@@ -1,10 +1,13 @@
 # Utility participation and delivery (#308–#311)
 
-The four tools are separate repositories. Edit the maintenance trees in
-`../PNDS-1.6.2-projects/`, never the older same-named siblings or generated
-`src-tauri/resources/utilities/` output. The current Telematic source is the
-v0.8.0 feature commit `e3a1b1355`; its internet-only diagnostics, local geography,
-optional location metadata and HUB behavior supersede the spec's v0.7.1 input.
+For beta.6 direct invitations, see the [fixed-resource and trusted HTTPS verification](../acceptance/366-beta6-local-performance-and-bundles.md). The sections below document the earlier browser entry migration and its release pins.
+
+The four tools have independent Git repositories in `../PNDS Projects/Tools/`.
+The older checkouts are in
+`../PNDS-development-archive-2026-11-22/legacy-tools/`. The App stages generated
+resources from the tags and hashes in `utilities.json`. Telematic v0.8.1 includes
+the internet-only diagnostics, local geography, optional location metadata and
+HUB behavior introduced in feature commit `e3a1b1355`.
 
 ## Runtime and document ownership
 
@@ -44,7 +47,11 @@ that an installed icon makes it secure.
 ## Published tools and fixed resource boundary
 
 The existing per-tool `.github/workflows/package.yml` runtime allowlists define
-package contents. Following explicit user authorization, the four maintained
+package contents. A manual run selects an existing release tag. Both triggers
+check out that tag and verify that `HEAD` resolves to the same commit. Before
+packaging, each workflow also verifies that the release tag is `v` plus the same
+version declared in both `manifest.json` and `package.json`.
+Following explicit user authorization, the four maintained
 repositories committed their adaptations and published tagged prereleases:
 Multichannel 1.4.0, Local Diagnostics 0.7.2, Telematic 0.8.1 and Sensor Meter 0.4.5.
 Each CI-produced artifact was compared with its committed runtime files, published
@@ -78,7 +85,10 @@ verifies its pinned local models with `npm run fetch:handpose`. App checks remai
 `npm run check:all`. Explicit installed-package and ordinary WebKit acceptance
 tests read `PNDS_UTILITIES_CANDIDATES` and write evidence under
 `PNDS_UTILITY_EVIDENCE_DIR`; they install the actual candidate bundles through the
-production installer and start the production session manager.
+production installer and start the production session manager. For released
+packages, the fixture registry points to local source snapshots exported from
+the pinned tags, so comparison uses the exact published sources even when a
+maintenance checkout has current edits.
 
 The tests verify source/package/installed bytes, owned-port conflicts, public
 confirmation, queried resources, native private sources, actual page readiness

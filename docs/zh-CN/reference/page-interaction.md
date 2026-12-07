@@ -1,6 +1,6 @@
 # 页面交互：键盘、指针与触摸
 
-monitor 与 performer 页面接收标准 Web 输入事件。
+monitor 与 performer 页面接收标准 Web 输入事件。声明 `clientProjection: 1` 的工程提供无交互[投影面](./browser-participation.md#池客投影)，窗口输入和缩放由 App 处理。本页所述投影页面输入适用于兼容 monitor 副本。
 
 ## 总则：嵌入模型与键位两层
 

@@ -7,6 +7,10 @@ import { logger } from '@/lib/logger'
 import { useCreationStore } from '@/store/creation-store'
 import { useCreationPendingStore } from '@/store/creation-pending-store'
 import { useAssistantStore } from '@/store/assistant-store'
+import {
+  canPasteCreationTerminalFiles,
+  pasteCreationTerminalFiles,
+} from '@/store/creation-terminal-store'
 import { loadAssistantFileReferences } from './assistant-file-references'
 import {
   isAssistantMaterialMarker,
@@ -25,13 +29,16 @@ export async function handleFileDrag(event: DragDropEvent): Promise<void> {
   const target =
     !recording && useCreationStore.getState().active
       ? hit?.closest<HTMLElement>(
-          '[data-creation-inbox], [data-assistant-reference-drop]'
+          '[data-creation-inbox], [data-assistant-reference-drop], [data-creation-terminal-drop]'
         )
       : null
   const composer = target?.hasAttribute('data-assistant-reference-drop')
     ? target
     : null
-  const inbox = composer ? null : target
+  const terminal = target?.hasAttribute('data-creation-terminal-drop')
+    ? target
+    : null
+  const inbox = composer || terminal ? null : target
   const enabled = inbox && !inbox.hasAttribute('data-creation-inbox-disabled')
   const highlighted = event.type !== 'drop' && enabled ? inbox : null
   const previous = document.querySelector('[data-creation-inbox-drag-over]')
@@ -50,11 +57,27 @@ export async function handleFileDrag(event: DragDropEvent): Promise<void> {
     previousReference?.removeAttribute('data-assistant-reference-drag-over')
     referenceHighlight?.setAttribute('data-assistant-reference-drag-over', '')
   }
+  const terminalIdentity = terminal?.dataset.creationTerminalDrop ?? ''
+  const terminalEnabled =
+    terminal && canPasteCreationTerminalFiles(terminalIdentity, terminal)
+  const terminalHighlight =
+    event.type !== 'drop' && terminalEnabled ? terminal : null
+  const previousTerminal = document.querySelector(
+    '[data-creation-terminal-drag-over]'
+  )
+  if (previousTerminal !== terminalHighlight) {
+    previousTerminal?.removeAttribute('data-creation-terminal-drag-over')
+    terminalHighlight?.setAttribute('data-creation-terminal-drag-over', '')
+  }
   // This region owns its imports, even while its controls are disabled.
   // Native drag events are broadcast to both this router and the panel.
   if (event.type !== 'drop' || recording) return
   const materialDrag = takeAssistantMaterialDrag(event.paths)
   const paths = event.paths.filter(path => !isAssistantMaterialMarker(path))
+  if (terminal) {
+    pasteCreationTerminalFiles(terminalIdentity, terminal, paths)
+    return
+  }
   if (composer) {
     if (referenceEnabled)
       await addDroppedReferences(

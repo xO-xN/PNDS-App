@@ -5,12 +5,9 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   Plus,
-  X,
   Play,
   SquarePen,
-  Command,
   Music,
-  Folder,
   FolderOpen,
   AlertCircle,
   Pencil,
@@ -22,7 +19,8 @@ import {
   isProtectedFolder,
   selectSelectedPath,
   useProjectStore,
-  visibleProjectPaths,
+  visibleProjectCards,
+  planProjectCardMove,
 } from '@/store/project-store'
 import {
   isSessionBusy,
@@ -30,7 +28,6 @@ import {
   useSessionStore,
 } from '@/store/session-store'
 import { useSettingsStore } from '@/store/settings-store'
-import { useKeyboardStore } from '@/store/keyboard-store'
 import { notifications } from '@/lib/notifications'
 import { promptOpenProject } from '@/lib/open-project'
 import { Spinner } from '@/components/ui/spinner'
@@ -43,10 +40,12 @@ import {
   canSelectFocusedPerformanceProject,
   loadPerformanceProject,
 } from '@/lib/performance-selection'
-import { reclaimIfManagedBundle } from '@/lib/bundle-project'
+import {
+  reclaimIfManagedBundle,
+  removeInstalledBundle,
+} from '@/lib/bundle-project'
 import { revealScrollTarget } from '@/lib/list-reveal'
-import { folderDisplayName, projectDisplayName } from '@/lib/display-names'
-import { startFolderRename } from '@/lib/project-rename'
+import { projectDisplayName } from '@/lib/display-names'
 import { builtinUtilityId } from '@/lib/builtin-utilities'
 import { utilityCardIcon } from './utility-icons'
 import { cardShift, insertionIndexFor, reorderedList } from '@/lib/drag-reorder'
@@ -58,6 +57,8 @@ import { CardSelectionPill } from './CardSelectionPill'
 import { sidebarDragAdapter, type DragSource } from './sidebar-drag-adapter'
 import { useSidebarFolderSwipe } from './use-sidebar-folder-swipe'
 import { FolderSwitch } from './FolderSwitch'
+import { BundleVersionLabel, BundleVersionMenu } from './BundleVersionMenu'
+import { runPreflight } from '@/lib/open-project'
 import { InlineNameInput } from './InlineNameInput'
 import {
   ContextMenu,
@@ -67,9 +68,13 @@ import {
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
 } from '@/components/ui/context-menu'
 import { SidebarTrafficLights } from './TrafficLights'
 import { cn } from '@/lib/utils'
+import type { ProjectCard } from '@/lib/project-cards'
 import { hasOpenOverlay, isEditableTarget } from '@/hooks/use-command-keyboard'
 import { useCreationStore } from '@/store/creation-store'
 
@@ -119,19 +124,15 @@ function ListEmptyState({
  * is explicit via the Load button (§8). Entries can be reordered by
  * dragging anywhere on the card — the dragged card becomes a
  * semi-transparent floating clone while the remaining cards yield a
- * full-card-sized gap at the midpoint-judged drop slot (v1.1.2 T4); the ✕
- * (remove from history) appears on every card except the live session's
- * project and the bundled tools (user report after #63: a merely selected
- * or broken project must always be removable). v1.2.3 (#39): selecting
+ * full-card-sized gap at the midpoint-judged drop slot. Selecting
  * while a session runs is free
  * (select + preflight, never a confirmation); starting B on top of A is
  * confirmed at the Load action, not here.
  *
- * FolderSwitch sits below the scrolling project list: the Home
+ * FolderSwitch sits above the scrolling project list: the Home
  * view lists ungrouped projects, compact tabs select a user folder or
  * Utilities, and the current folder names the list. Management remains in
- * its context menu. Holding Cmd numbers the first nine projects of the
- * current view. Project titles and remove buttons are pointer-only;
+ * its context menu. Cards show their position in the current view. Project titles are pointer-only;
  * ⌘1..9 and sidebar-owned plain ↑/↓ select projects.
  *
  * v1.2.2 (issue #29): the project column polishes up — the import entry
@@ -185,6 +186,10 @@ export function Sidebar({
   // their cards never drag, never rename, never leave the list.
   const utilityPaths = useProjectStore(state => state.utilityPaths)
   const projectFolders = useProjectStore(state => state.projectFolders)
+  const bundleIdentities = useProjectStore(state => state.bundleIdentities)
+  const bundleVersionChoices = useProjectStore(
+    state => state.bundleVersionChoices
+  )
   const currentProject = useProjectStore(state => state.currentProject)
   const pendingPreflightPath = useProjectStore(
     state => state.pendingPreflightPath
@@ -203,7 +208,6 @@ export function Sidebar({
   // the selection — selecting B while A runs moves the pill but never the
   // accent bar or the folder in-use dot.
   const sessionProjectPath = useSessionStore(state => state.sessionProjectPath)
-  const commandKeyPressed = useKeyboardStore(state => state.commandKeyPressed)
   const busy = isSessionBusy(sessionStatus)
   // v1.1.2 T3: the running bar shows from the moment the session starts,
   // not only once ready (spec issue #4: 使用中指示点; the folder switch's
@@ -217,8 +221,6 @@ export function Sidebar({
   const projectContentRef = useRef<HTMLDivElement | null>(null)
   /** v1.2.1 (issue #25): the independently scrolling project column. */
   const projectScrollRef = useRef<HTMLDivElement | null>(null)
-  const folderNameRef = useRef<HTMLButtonElement | null>(null)
-  const wasRenamingFolder = useRef(false)
   const revealedFolderRef = useRef<{ id: string | null } | null>(null)
 
   /**
@@ -261,19 +263,25 @@ export function Sidebar({
     if (target.kind === 'breadcrumb') {
       // Dropping on the unfiled segment returns the project to
       // ungrouped (the old breadcrumb bar).
-      if (store.activeFolderId) {
-        store.removeProjectFromFolder(store.activeFolderId, source.path)
+      if (
+        store.activeFolderId &&
+        !store.removeProjectFromFolder(store.activeFolderId, source.path)
+      ) {
+        notifications.warning(
+          i18n.t('sidebar.projectLimitReached', {
+            limit: PROJECT_LIMIT_PER_DIRECTORY,
+          })
+        )
       }
       return false
     }
     // Reordering follows the active view: inside a folder it is the
     // set order, at the top level the master list (spec issue #7).
-    const visible = visibleProjectPaths(
-      store.recentProjectPaths,
-      store.projectFolders,
-      store.activeFolderId
+    const cards = visibleProjectCards(store, store.activeFolderId)
+    const visible = cards.map(card => card.path)
+    const fromIndex = cards.findIndex(card =>
+      card.members.includes(source.path)
     )
-    const fromIndex = visible.indexOf(source.path)
     if (fromIndex < 0) return false
     const next = reorderedList(
       visible,
@@ -311,48 +319,20 @@ export function Sidebar({
     clearClickSuppression,
   } = dragController
 
-  // v1.1.2 T3: one folder-aware derivation drives the list, the number
-  // badges and the drag indices (spec issue #7: 可见列表与序号派生).
-  const visiblePaths = visibleProjectPaths(
+  // The visible folder order drives card ordinals and drag indices.
+  const index = {
     recentProjectPaths,
     projectFolders,
-    activeFolderId
-  )
+    bundleIdentities,
+    bundleVersionChoices,
+    utilityPaths,
+  }
+  const visibleCards = visibleProjectCards(index, activeFolderId)
+  const visiblePaths = visibleCards.map(card => card.path)
   const activeFolder =
     activeFolderId === null
       ? null
       : (projectFolders.find(folder => folder.id === activeFolderId) ?? null)
-  const activeFolderName =
-    activeFolderId !== null && isProtectedFolder(activeFolderId)
-      ? t('sidebar.utilitiesFolder')
-      : activeFolder
-        ? folderDisplayName(activeFolder)
-        : t('sidebar.unfiled')
-  const renamingFolder =
-    activeFolder !== null &&
-    renameTarget?.kind === 'folder' &&
-    renameTarget.id === activeFolder.id
-
-  const finishFolderRename = (rawName?: string) => {
-    const store = useProjectStore.getState()
-    const target = store.renameTarget
-    if (target?.kind !== 'folder' || target.id !== activeFolderId) return
-    store.setRenameTarget(null)
-    const name = rawName?.trim()
-    if (name && !store.renameFolder(target.id, name))
-      notifications.warning(i18n.t('sidebar.folderNameTaken', { name }))
-  }
-
-  useLayoutEffect(() => {
-    if (
-      wasRenamingFolder.current &&
-      !renamingFolder &&
-      document.activeElement === document.body
-    )
-      folderNameRef.current?.focus({ preventScroll: true })
-    wasRenamingFolder.current = renamingFolder
-  }, [renamingFolder])
-
   // v1.2.0 (issue #16): the one listing name for `path` (display-names.ts)
   // — a v1.1.2 T6 display-name override (spec issue #10) wins, then the
   // manifest-declared name learned at preflight, then the title-cased path
@@ -361,17 +341,28 @@ export function Sidebar({
     projectDisplayName(
       path,
       projectDisplayNames,
-      manifestProjectNames,
+      bundleIdentities[path]
+        ? { [path]: bundleIdentities[path].name }
+        : manifestProjectNames,
       currentProject
     )
 
-  /** ✕ (remove from history) — offered on every card except the live
-   * session's project and the bundled tools (user report after #63);
-   * removing a selected-but-idle or broken card is exactly the escape
-   * hatch the ✕ is for. Removing the app-side index never touches the
-   * on-disk project (spec issue #4); v1.2.0 (issue #16) additionally
-   * reclaims bundle installs under the app-managed bundles/ directory. */
   const handleRemove = (path: string) => {
+    const project = useProjectStore.getState()
+    const session = useSessionStore.getState()
+    if (
+      !project.recentProjectPaths.includes(path) ||
+      project.utilityPaths.includes(path) ||
+      isSessionBusy(session.sessionStatus) ||
+      session.commandPending ||
+      (isSessionLive(session.sessionStatus) &&
+        session.sessionProjectPath === path)
+    )
+      return
+    if (project.bundleIdentities[path]) {
+      void removeInstalledBundle(path)
+      return
+    }
     // The store persists the index as part of the removal commit (and
     // takes the card's transient selection/error state with it).
     useProjectStore.getState().removeRecentProject(path)
@@ -408,34 +399,57 @@ export function Sidebar({
   // preflight — a failed selection keeps its pill; selection is free even
   // onto a bad project.
   const selectedPath = useProjectStore(selectSelectedPath)
-  const menuTargetSelected = menuPath !== null && menuPath === selectedPath
-  const canOpenMenuProject =
-    menuTargetSelected &&
-    currentProject?.path === menuPath &&
-    !creationOpening &&
-    canLoadSelectedProjectFrom(startGate, pendingPreflightPath, pendingChanges)
-  const canCreateMenuProject =
-    menuTargetSelected &&
-    !utilityPaths.includes(menuPath) &&
+  const menuCard = visibleCards.find(card => card.path === menuPath)
+  const menuTargetSelected = !!menuCard && menuPath === selectedPath
+  const menuAvailable =
+    !!menuCard &&
     !busy &&
     !startGate.commandPending &&
     !startGate.modeSwitchBlocked &&
     !creationOpening
-  const projectMenuReason = !menuTargetSelected
+  const protectedReason = !menuCard
     ? t('desktop.menu.selectProjectReason')
-    : utilityPaths.includes(menuPath)
+    : utilityPaths.includes(menuCard.path)
       ? t('desktop.menu.utilityProtectedReason')
-      : menuPath === sessionProjectPath && sessionLive
+      : sessionLive && menuCard.path === sessionProjectPath
         ? t('desktop.menu.runningProjectReason')
         : undefined
+  const canOpenMenuProject =
+    menuAvailable &&
+    (!menuTargetSelected ||
+      (currentProject?.path === menuPath &&
+        canLoadSelectedProjectFrom(
+          startGate,
+          pendingPreflightPath,
+          pendingChanges
+        )))
+
+  const openMenuProject = async (path: string) => {
+    const project = useProjectStore.getState()
+    if (
+      !project.recentProjectPaths.includes(path) ||
+      selectSelectedPath(project) !== selectedPath
+    )
+      return
+    if (!menuTargetSelected) {
+      if (
+        !(await canSelectFocusedPerformanceProject()) ||
+        selectSelectedPath(useProjectStore.getState()) !== selectedPath ||
+        !useProjectStore.getState().recentProjectPaths.includes(path)
+      )
+        return
+      if (!(await runPreflight(path))) return
+    }
+    await loadPerformanceProject(path)
+  }
 
   const beginCreation = async (path: string) => {
     const epoch = useCreationStore.getState().epoch
     if (
-      selectSelectedPath(useProjectStore.getState()) !== path ||
       !(await canSelectFocusedPerformanceProject()) ||
       useCreationStore.getState().epoch !== epoch ||
-      selectSelectedPath(useProjectStore.getState()) !== path
+      selectSelectedPath(useProjectStore.getState()) !== selectedPath ||
+      !useProjectStore.getState().recentProjectPaths.includes(path)
     )
       return
     await useCreationStore.getState().prepareModeSwitch(path)
@@ -530,7 +544,9 @@ export function Sidebar({
   // folder's end, the breadcrumb returns it to ungrouped (the folder
   // row's own derivations live in FolderSwitch).
   const dragProjectIndex =
-    drag?.kind === 'project' ? visiblePaths.indexOf(drag.path) : -1
+    drag?.kind === 'project'
+      ? visibleCards.findIndex(card => card.members.includes(drag.path))
+      : -1
   const listDrop = dropTarget?.kind === 'list' ? dropTarget : null
   const projectInsertionIndex =
     drag?.kind === 'project' && listDrop
@@ -544,29 +560,18 @@ export function Sidebar({
   let dragOrdinal = drag ? previewPaths.indexOf(drag.path) + 1 : 0
   if (drag && dropTarget?.kind === 'folder') {
     const destination = projectFolders[dropTarget.index]
-    if (
-      destination &&
-      !isProtectedFolder(destination.id) &&
-      (destination.projectPaths.includes(drag.path) ||
-        destination.projectPaths.length < PROJECT_LIMIT_PER_DIRECTORY)
-    ) {
-      // Filing appends after removing any existing membership.
+    if (destination) {
       dragOrdinal =
-        destination.projectPaths.filter(path => path !== drag.path).length + 1
+        planProjectCardMove(index, drag.path, destination.id, activeFolderId)
+          ?.ordinal ?? dragOrdinal
     }
   } else if (drag && dropTarget?.kind === 'breadcrumb' && activeFolder) {
-    const homePreview = visibleProjectPaths(
-      recentProjectPaths,
-      projectFolders.map(folder => ({
-        ...folder,
-        projectPaths: folder.projectPaths.filter(path => path !== drag.path),
-      })),
-      null
-    )
-    dragOrdinal = homePreview.indexOf(drag.path) + 1
+    dragOrdinal =
+      planProjectCardMove(index, drag.path, null, activeFolder.id)?.ordinal ??
+      dragOrdinal
   }
-  // Card pitch fallback: h-14.25 (57px) + gap-1 (4px). Real drags measure it.
-  const stride = dragGhost?.stride ?? 61
+  // Card pitch fallback: 56px + gap-1 (4px). Real drags measure it.
+  const stride = dragGhost?.stride ?? 60
 
   /** v1.2.2 (issue #29): "add to the list" — same promptOpenProject as
    *  the ⌘O menu path, hidden in the fixed Utilities view. It rides the
@@ -596,13 +601,16 @@ export function Sidebar({
     )
   }
 
-  const renderCard = (path: string, index: number, preview = false) => {
+  const renderCard = (card: ProjectCard, index: number, preview = false) => {
+    const { path } = card
     const ordinal =
       (preview || previewPaths === visiblePaths
         ? index
         : previewPaths.indexOf(path)) + 1
     const isCurrent = path === currentProject?.path
-    const isDragged = !preview && drag?.kind === 'project' && drag.path === path
+    const multiple = card.members.length > 1
+    const isDragged =
+      !preview && drag?.kind === 'project' && card.members.includes(drag.path)
     const renamingProject =
       !preview && renameTarget?.kind === 'project' && renameTarget.path === path
     // v1.3.2 (user report after #75): a bundled utility tool is
@@ -612,7 +620,10 @@ export function Sidebar({
     // (from the moment the session starts, not only once ready) —
     // an idle selection stays white-card-only, and selecting
     // another card while one runs never moves the bar.
-    const isSessionCard = sessionLive && path === sessionProjectPath
+    const isSessionCard =
+      sessionLive &&
+      sessionProjectPath !== null &&
+      card.members.includes(sessionProjectPath)
     const isSelected = preview
       ? sessionStatus === 'ready' && isCurrent
       : path === selectedPath
@@ -629,10 +640,9 @@ export function Sidebar({
       preview || projectInsertionIndex === null || dragProjectIndex < 0
         ? 0
         : cardShift(dragProjectIndex, projectInsertionIndex, index, stride)
-    const showBadge = commandKeyPressed && index < 9
     return (
       <div
-        key={path}
+        key={card.key}
         data-testid={
           preview
             ? undefined
@@ -666,14 +676,6 @@ export function Sidebar({
                 selectProject(path)
               }
         }
-        onContextMenu={
-          preview
-            ? undefined
-            : () => {
-                if (!renamingProject && !busy && path !== selectedPath)
-                  selectProject(path)
-              }
-        }
         style={
           cardOffset !== 0
             ? { transform: `translateY(${cardOffset}px)` }
@@ -684,7 +686,7 @@ export function Sidebar({
           // squeezes the cards instead of overflowing into scroll.
           // z-10 keeps text and the fixed live-session rail
           // above the shared sliding selection surface.
-          'pnds-project-card group relative z-10 mx-5 flex h-14.25 shrink-0 select-none items-center rounded-xl px-3',
+          'pnds-project-card group relative z-10 mx-5 flex shrink-0 select-none items-center',
           suppressTransition
             ? 'transition-none'
             : 'transition-[background-color,border-color,box-shadow,transform] duration-200',
@@ -706,7 +708,7 @@ export function Sidebar({
             data-testid={preview ? undefined : 'running-bar'}
             aria-hidden="true"
             data-running-project-marker=""
-            className="pnds-project-marker absolute top-3.5 bottom-3.5 w-[3px] rounded-[2px]"
+            className="pnds-project-marker absolute inset-y-3.5 w-[3px] rounded-[2px]"
           />
         )}
         <span
@@ -772,24 +774,7 @@ export function Sidebar({
           </button>
         )}
 
-        {/* Right slot: ⌘N hint while Cmd is held (v1.1.2), the
-    in-flight preflight spinner (v1.2.3 #39), else ✕ remove
-    from history. User report after #63: the ✕ is offered on
-    EVERY card except the session's live one (正在演出的那张
-    — removing the performing project is what Close is for)
-    and the bundled tools (app content, v1.3.2) — a merely
-    selected or broken project must always be removable. */}
-        {showBadge ? (
-          <span
-            data-testid={preview ? undefined : 'project-number-badge'}
-            className="flex w-5 shrink-0 items-center justify-center gap-0.5 text-(--pnds-text-secondary)"
-          >
-            <Command size={10} strokeWidth={2.5} aria-hidden="true" />
-            <span className="translate-y-[0.5px] text-[10px] leading-none font-semibold">
-              {index + 1}
-            </span>
-          </span>
-        ) : isChecking ? (
+        {isChecking && !multiple ? (
           <span
             data-testid="card-preflight-checking"
             className="flex w-5 shrink-0 items-center justify-center"
@@ -799,36 +784,39 @@ export function Sidebar({
               aria-label={t('sidebar.checkingProject')}
             />
           </span>
-        ) : preview || isSessionCard || isUtility ? (
-          /* Bundled tools are permanent (v1.3.2); the live
-         session's project is closed through Close — both
-         keep the spacer, no ✕. */
-          <span className="w-5 shrink-0" />
-        ) : (
-          <button
-            type="button"
-            aria-label={t('sidebar.removeFromHistory')}
-            tabIndex={-1}
-            onClick={e => {
-              e.stopPropagation()
-              handleRemove(path)
+        ) : multiple && preview ? (
+          <span className="pnds-bundle-version-trigger">
+            <BundleVersionLabel version={bundleIdentities[path]?.version} />
+          </span>
+        ) : multiple ? (
+          <BundleVersionMenu
+            card={card}
+            name={cardName(path)}
+            identities={bundleIdentities}
+            manual={bundleVersionChoices[card.key]}
+            runningPath={sessionLive ? sessionProjectPath : null}
+            disabled={busy || renamingProject}
+            onOpenChange={onPopupOpenChange}
+            onChoose={versionPath => {
+              const store = useProjectStore.getState()
+              const selected = store.chooseBundleVersion(card.key, versionPath)
+              if (selected && selected !== selectSelectedPath(store)) {
+                void runPreflight(selected)
+              }
             }}
-            className="pnds-project-remove pnds-focus-ring w-5 shrink-0 text-(--pnds-text-secondary) opacity-0 transition hover:text-(--pnds-text) active:scale-90 focus-visible:opacity-100 group-hover:opacity-100"
-          >
-            <X size={14} />
-          </button>
-        )}
+          />
+        ) : null}
       </div>
     )
   }
 
   const renderFolderList = (
     folderId: string | null,
-    paths: string[],
+    cards: ProjectCard[],
     preview: boolean
   ) => (
     <>
-      {paths.map((path, index) => renderCard(path, index, preview))}
+      {cards.map((card, index) => renderCard(card, index, preview))}
       {folderId === null && recentProjectPaths.length === 0 && (
         <ListEmptyState
           testId={preview ? undefined : 'no-projects-empty'}
@@ -839,7 +827,7 @@ export function Sidebar({
       )}
       {folderId !== null &&
         projectFolders.some(folder => folder.id === folderId) &&
-        paths.length === 0 && (
+        cards.length === 0 && (
           <ListEmptyState
             testId={preview ? undefined : 'folder-empty'}
             label={t('sidebar.folderEmpty')}
@@ -861,6 +849,12 @@ export function Sidebar({
       onMouseEnter={event => {
         if (
           variant === 'overlay' &&
+          !(
+            event.target instanceof Element &&
+            event.target.closest(
+              '[data-folder-browser-trigger], .folder-stepper-viewport'
+            )
+          ) &&
           !event.currentTarget.contains(document.activeElement) &&
           !hasOpenOverlay()
         )
@@ -875,7 +869,7 @@ export function Sidebar({
           isEditableTarget(event.target) ||
           hasOpenOverlay() ||
           (event.target as HTMLElement).closest(
-            '[role="combobox"], [role="slider"], [role="tablist"], select, .performance-role-switch'
+            '[role="combobox"], [role="slider"], [role="tablist"], select, .performance-role-switch, [data-bundle-version-trigger]'
           ) ||
           useCreationStore.getState().active ||
           useCreationStore.getState().modePhase !== 'idle'
@@ -887,8 +881,7 @@ export function Sidebar({
           moveProjectSelection(event.key === 'ArrowDown' ? 1 : -1)
       }}
       className={cn(
-        'relative flex w-[320px] flex-col rounded-[var(--app-corner-radius)] text-sm outline-none',
-        drag?.kind === 'project' ? 'overflow-visible' : 'overflow-hidden',
+        'relative flex w-[320px] flex-col overflow-hidden rounded-[var(--app-corner-radius)] text-sm outline-none',
         variant === 'static' &&
           'm-3 border border-(--pnds-border) bg-(--pnds-sidebar-bg) shadow-sm',
         variant === 'overlay' &&
@@ -904,57 +897,19 @@ export function Sidebar({
         <PerformanceRoleButton />
       </div>
       <nav className="flex min-h-0 flex-1 flex-col">
-        <div className="performance-sidebar-folder-header">
-          <h2
-            id={folderHeadingId}
-            className="performance-sidebar-project-heading"
-            title={activeFolderName}
-          >
-            <Folder
-              size={14}
-              className="performance-sidebar-folder-icon"
-              aria-hidden="true"
-            />
-            {renamingFolder ? (
-              <InlineNameInput
-                key={activeFolder.id}
-                testId="folder-name-input"
-                value={activeFolder.name}
-                className="performance-folder-name pnds-focus-ring min-w-0 flex-1 rounded-lg border border-(--pnds-input) bg-(--pnds-pill) px-2 text-start text-[13px] outline-none"
-                onCommit={finishFolderRename}
-                onCancel={() => finishFolderRename()}
-              />
-            ) : activeFolder && !isProtectedFolder(activeFolder.id) ? (
-              <button
-                ref={folderNameRef}
-                data-folder-rename=""
-                type="button"
-                className="performance-sidebar-folder-name pnds-focus-ring rounded-sm text-start"
-                title={t('sidebar.folderRenameHint')}
-                aria-description={t('sidebar.folderRenameHint')}
-                onDoubleClick={() => startFolderRename(activeFolder.id)}
-                onKeyDown={event => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey ||
-                    !['Enter', ' '].includes(event.key)
-                  )
-                    return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  startFolderRename(activeFolder.id)
-                }}
-              >
-                <bdi>{activeFolderName}</bdi>
-              </button>
-            ) : (
-              <bdi className="performance-sidebar-folder-name">
-                {activeFolderName}
-              </bdi>
-            )}
-          </h2>
+        <div
+          data-testid="sidebar-browser-controls"
+          className="performance-sidebar-folder-header"
+        >
+          <FolderSwitch
+            projectIndex={index}
+            visible={visible}
+            headingId={folderHeadingId}
+            panelId={folderPanelId}
+            dragController={dragController}
+            onPopupOpenChange={onPopupOpenChange}
+            onDialogOpenChange={setFolderDialogOpen}
+          />
         </div>
         {/* v1.2.1 (issue #25): the project column is its own vertical
             scroll region — overflow cards stay reachable while the folder
@@ -997,7 +952,7 @@ export function Sidebar({
                   pillRef={cardPillRef}
                   instant={suppressTransition}
                 />
-                {renderFolderList(activeFolderId, visiblePaths, false)}
+                {renderFolderList(activeFolderId, visibleCards, false)}
                 {swipePreview && (
                   <div
                     aria-hidden="true"
@@ -1012,11 +967,7 @@ export function Sidebar({
                   >
                     {renderFolderList(
                       swipePreview.folderId,
-                      visibleProjectPaths(
-                        recentProjectPaths,
-                        projectFolders,
-                        swipePreview.folderId
-                      ),
+                      visibleProjectCards(index, swipePreview.folderId),
                       true
                     )}
                   </div>
@@ -1043,7 +994,7 @@ export function Sidebar({
                 disabled={!canOpenMenuProject}
                 icon={<Play />}
                 description={t(
-                  menuTargetSelected
+                  menuCard
                     ? 'desktop.menu.openProjectDescription'
                     : 'desktop.menu.selectProjectReason'
                 )}
@@ -1051,14 +1002,18 @@ export function Sidebar({
                 aria-keyshortcuts="Meta+Alt+Enter"
                 onSelect={() => {
                   menuAction.current = () => {
-                    if (menuPath) void loadPerformanceProject(menuPath)
+                    if (menuCard) void openMenuProject(menuCard.path)
                   }
                 }}
               >
                 {t('desktop.openProject')}
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={!canCreateMenuProject}
+                disabled={
+                  !menuAvailable ||
+                  !menuCard ||
+                  utilityPaths.includes(menuCard.path)
+                }
                 icon={<SquarePen />}
                 description={t(
                   menuPath && utilityPaths.includes(menuPath)
@@ -1071,18 +1026,17 @@ export function Sidebar({
                   }
                 }}
               >
-                {t('desktop.startCreation')}
+                {t(
+                  menuPath && bundleIdentities[menuPath]
+                    ? 'desktop.viewBundleInCreation'
+                    : 'desktop.startCreation'
+                )}
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={
-                  !menuTargetSelected ||
-                  utilityPaths.includes(menuPath) ||
-                  (menuPath === sessionProjectPath && sessionLive)
-                }
+                disabled={!menuAvailable || !!protectedReason}
                 icon={<Pencil />}
                 description={
-                  projectMenuReason ??
-                  t('desktop.menu.renameProjectDescription')
+                  protectedReason ?? t('desktop.menu.renameProjectDescription')
                 }
                 onSelect={() => {
                   menuAction.current = () => {
@@ -1102,38 +1056,60 @@ export function Sidebar({
               <ContextMenuLabel id={projectRemovalId}>
                 {t('desktop.menu.projectRemoval')}
               </ContextMenuLabel>
-              <ContextMenuItem
-                variant="destructive"
-                disabled={
-                  !menuTargetSelected ||
-                  utilityPaths.includes(menuPath) ||
-                  (menuPath === sessionProjectPath && sessionLive)
-                }
-                icon={<Trash2 />}
-                description={
-                  projectMenuReason ??
-                  t('desktop.menu.removeProjectDescription')
-                }
-                onSelect={() => {
-                  if (menuPath) handleRemove(menuPath)
-                }}
-              >
-                {t('desktop.removeProject')}
-              </ContextMenuItem>
+              {menuCard && menuCard.members.length > 1 ? (
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger
+                    disabled={!menuAvailable}
+                    className="gap-2 text-destructive"
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" />
+                    {t('bundle.removeVersionMenu')}
+                  </ContextMenuSubTrigger>
+                  <ContextMenuSubContent
+                    aria-label={t('bundle.removeVersionMenu')}
+                    className="performance-surface-popover max-h-(--radix-context-menu-content-available-height) overflow-y-auto"
+                  >
+                    {menuCard.members.map(path => {
+                      const version = bundleIdentities[path]?.version
+                      const running = sessionLive && sessionProjectPath === path
+                      return (
+                        <ContextMenuItem
+                          key={path}
+                          variant="destructive"
+                          disabled={running || utilityPaths.includes(path)}
+                          aria-label={t('bundle.removeVersion', { version })}
+                          description={
+                            running
+                              ? t('bundle.removeRunningVersion', { version })
+                              : undefined
+                          }
+                          onSelect={() => handleRemove(path)}
+                        >
+                          <bdi>{version}</bdi>
+                        </ContextMenuItem>
+                      )
+                    })}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              ) : (
+                <ContextMenuItem
+                  variant="destructive"
+                  disabled={!menuAvailable || !!protectedReason}
+                  icon={<Trash2 />}
+                  description={
+                    protectedReason ??
+                    t('desktop.menu.removeProjectDescription')
+                  }
+                  onSelect={() => {
+                    if (menuCard) handleRemove(menuCard.path)
+                  }}
+                >
+                  {t('desktop.removeProject')}
+                </ContextMenuItem>
+              )}
             </ContextMenuGroup>
           </ContextMenuContent>
         </ContextMenu>
-        <div
-          data-testid="sidebar-browser-controls"
-          className="performance-sidebar-browser-controls"
-        >
-          <FolderSwitch
-            panelId={folderPanelId}
-            dragController={dragController}
-            onPopupOpenChange={onPopupOpenChange}
-            onDialogOpenChange={setFolderDialogOpen}
-          />
-        </div>
       </nav>
 
       {/* v1.1.2 T4/T5: the dragged card's semi-transparent floating clone
@@ -1150,7 +1126,7 @@ export function Sidebar({
             ref={cloneRef}
             data-testid="drag-clone"
             aria-hidden="true"
-            className="performance-project-ghost pointer-events-none fixed top-0 left-0 z-50 flex items-center rounded-[10px] border border-(--pnds-project-selection-border) bg-(--pnds-project-selection) ps-4 pe-2.5 opacity-75 shadow-(--pnds-project-selection-shadow)"
+            className="performance-project-ghost pointer-events-none fixed top-0 left-0 z-50 flex items-center rounded-xl border border-(--pnds-project-selection-border) bg-(--pnds-project-selection) px-2 opacity-75 shadow-(--pnds-project-selection-shadow)"
             style={{
               width: dragGhost.width,
               height: dragGhost.height,
@@ -1168,7 +1144,13 @@ export function Sidebar({
             <span className="desktop-project-title flex-1 truncate text-(--pnds-project-selection-foreground)">
               {cardName(drag.path)}
             </span>
-            <span className="w-5 shrink-0" />
+            {(visibleCards[dragProjectIndex]?.members.length ?? 0) > 1 && (
+              <span className="pnds-bundle-version-trigger">
+                <BundleVersionLabel
+                  version={bundleIdentities[drag.path]?.version}
+                />
+              </span>
+            )}
           </div>,
           document.body
         )}

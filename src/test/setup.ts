@@ -127,7 +127,7 @@ vi.mock('@/lib/tauri-bindings', async () => {
     health: null,
     error: null,
     outputTail: [],
-    volume: 80,
+    volume: 100,
     projectionStarted: false,
     httpsEntry: { status: 'off', url: null, error: null },
   }
@@ -172,6 +172,9 @@ vi.mock('@/lib/tauri-bindings', async () => {
     },
     commands: {
       getCreationGitMerge: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', data: null }),
+      getProjectTerminalQuitOwner: vi
         .fn()
         .mockResolvedValue({ status: 'ok', data: null }),
       beginProjectTerminalQuit: vi
@@ -319,6 +322,9 @@ vi.mock('@/lib/tauri-bindings', async () => {
         .fn()
         .mockResolvedValue({ status: 'ok', data: null }),
       syncClientScoreView: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', data: null }),
+      postClientScoreTheme: vi
         .fn()
         .mockResolvedValue({ status: 'ok', data: null }),
       leaveClientPerformance: vi.fn().mockResolvedValue({
@@ -582,6 +588,10 @@ vi.mock('@/lib/tauri-bindings', async () => {
         status: 'error',
         error: { code: 'io', detail: 'confirmCreationGitRecord not mocked' },
       }),
+      createProjectFromBundle: vi.fn().mockResolvedValue({
+        status: 'error',
+        error: { code: 'io', detail: 'createProjectFromBundle not mocked' },
+      }),
       createBlankProject: vi.fn().mockResolvedValue({
         status: 'error',
         error: { code: 'io', detail: 'createBlankProject not mocked' },
@@ -665,6 +675,15 @@ vi.mock('@/lib/tauri-bindings', async () => {
       importCreationResource: vi
         .fn()
         .mockResolvedValue({ status: 'error', error: 'storage' }),
+      getCreationMediaIntegrationSubmission: vi.fn().mockResolvedValue({
+        status: 'ok',
+        data: null,
+      }),
+      listCreationIntegratedPendingMedia: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', data: [] }),
+      clearCreationIntegratedPendingMedia: vi.fn(),
+      startCreationMediaIntegrationCheck: vi.fn(),
       listCreationPendingMedia: vi
         .fn()
         .mockResolvedValue({ status: 'ok', data: [] }),
@@ -1064,6 +1083,10 @@ vi.mock('@/lib/tauri-bindings', async () => {
         status: 'ok',
         data: 'data:image/png;base64,ZW50cnk=',
       }),
+      getClientEntryQr: vi.fn().mockResolvedValue({
+        status: 'ok',
+        data: 'data:image/png;base64,Y2xpZW50',
+      }),
       getCreationPerformerQr: vi.fn().mockResolvedValue({
         status: 'ok',
         data: 'data:image/png;base64,dGVzdA==',
@@ -1081,6 +1104,7 @@ vi.mock('@/lib/tauri-bindings', async () => {
         .fn()
         .mockResolvedValue({ status: 'error', error: 'No native page' }),
       configureControllerOsc: vi.fn(),
+      configureControllerMappingRange: vi.fn(),
       setControllerLearning: vi.fn(),
       selectControllerTarget: vi.fn(),
       removeControllerMapping: vi.fn(),
@@ -1129,7 +1153,9 @@ vi.mock('@/lib/tauri-bindings', async () => {
           sampleRate: 48000,
         },
       }),
+      listInputDevices: vi.fn().mockResolvedValue({ status: 'ok', data: [] }),
       setMasterVolume: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
+      setExternalMasterVolume: vi.fn(),
       // Issue #21: Settings Audio section — default: the fixed fallback list
       // (the backend only errors at the transport level; its own enumeration
       // failure already degrades to this list).
@@ -1227,6 +1253,9 @@ vi.mock('@/lib/tauri-bindings', async () => {
       installBundle: vi
         .fn()
         .mockResolvedValue({ status: 'ok', data: '/bundles/demo-1.0.0' }),
+      listInstalledBundleIdentities: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', data: [] }),
       reclaimProjectBundle: vi
         .fn()
         .mockResolvedValue({ status: 'ok', data: false }),

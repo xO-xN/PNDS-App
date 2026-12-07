@@ -7,8 +7,9 @@ keeps physical acceptance pending, so the four issues remain open for that gate.
 
 ## Sources and published packages
 
-Use the maintenance worktrees in `../PNDS-1.6.2-projects/`; older same-named
-siblings were not used. Inputs were MSG `8b594646`, Local `31b477ae`, Telematic
+The maintenance worktrees were under `../PNDS-1.6.2-projects/` for this
+acceptance. They now live under `../PNDS Projects/Tools/`. Inputs were
+MSG `8b594646`, Local `31b477ae`, Telematic
 `e3a1b135` (the public v0.8.0 feature tree) and Mobile `fe43c5f5`. Telematic's
 newer internet-only diagnostics/geography were preserved rather than reverting
 to the specification's v0.7.1 input. Mobile retains its Worker fixes, pinned

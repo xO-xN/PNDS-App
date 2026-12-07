@@ -56,8 +56,18 @@ fn write_classic(root: &File, options: &NewProjectOptions) -> Result<(), Creatio
             "manifest.json" | "package.json" => {
                 let mut value = json(bytes);
                 metadata(&mut value, options, &id);
+                if *path == "manifest.json" {
+                    let server = value["scoreServer"]
+                        .as_object_mut()
+                        .expect("verified Classic score server");
+                    server.remove("browserParticipation");
+                    server.insert("directParticipation".into(), 1.into());
+                    server.insert("clientProjection".into(), 1.into());
+                }
                 json_bytes(&value)
             }
+            "server.js" => direct_server(text(bytes)).into_bytes(),
+            "lib/protocol.js" => direct_protocol(text(bytes)).into_bytes(),
             "package-lock.json" => {
                 let mut value = json(bytes);
                 value["name"] = id.clone().into();
@@ -96,14 +106,93 @@ fn write_classic(root: &File, options: &NewProjectOptions) -> Result<(), Creatio
         };
         blank::write(root, path, &output)?;
     }
+    for (path, bytes) in blank::DIRECT_PARTICIPATION_ASSETS {
+        blank::write(root, path, bytes)?;
+    }
     let mut provenance: Value =
         serde_json::from_str(PROVENANCE).expect("verified Classic provenance");
-    provenance["creationFixes"] = serde_json::json!([{
-        "id": "none-health-contract",
-        "path": "lib/health.js",
-        "reason": "None mode reports disabled audio with a null target; retained by the maintained browser-participation source"
-    }]);
+    provenance["creationFixes"] = serde_json::json!([
+        {
+            "id": "none-health-contract",
+            "path": "lib/health.js",
+            "reason": "None mode reports disabled audio with a null target"
+        },
+        {
+            "id": "direct-participation",
+            "path": "server.js",
+            "reason": "Verify the performance on the project service and publish a read-only venue view"
+        },
+        {
+            "id": "host-conductor",
+            "path": "lib/protocol.js",
+            "reason": "Managed Classic authorizes conductor operations from the local monitor"
+        }
+    ]);
     blank::write(root, "docs/template-source.json", &json_bytes(&provenance))
+}
+
+fn direct_server(source: &str) -> String {
+    source
+        .replace(
+            "const monitorApp = express();",
+            r#"const monitorApp = express();
+const { createDirectParticipation } = require("./lib/pnds-direct.cjs");
+const direct = createDirectParticipation({
+  projectId: manifest.id,
+  ready: () => health.status === "ready",
+});
+direct.install(app);
+monitorApp.use(direct.hostOnly);"#,
+        )
+        .replace(
+            "attachProtocol(io, {",
+            r#"const venue = direct.attach(io, () => {
+  const voices = projectAudio.snapshot();
+  return {
+    points: voices.map((voice, index) => ({
+      x: (index + 1) / (voices.length + 1),
+      y: 0.95 - 0.9 * Math.max(0, Math.min(voice.amp, 1)),
+    })),
+  };
+});
+const canConduct = direct.hostMonitor;
+attachProtocol(io, {
+  publishVenue: venue.publish,
+  canConduct,"#,
+        )
+        .replace(
+            "attachMonitorState(io.of(shared.monitorNamespace), {",
+            r#"const monitorNamespace = io.of(shared.monitorNamespace);
+monitorNamespace.use((socket, next) => {
+  if (canConduct(socket)) return next();
+  next(new Error("Host monitor required"));
+});
+attachMonitorState(monitorNamespace, {"#,
+        )
+}
+
+fn direct_protocol(source: &str) -> String {
+    source
+        .replace(
+            "{ events, registry, projectAudio, seats }",
+            "{ events, registry, projectAudio, seats, canConduct, publishVenue }",
+        )
+        .replace(
+            "clients: projectAudio.snapshot(),\n    });",
+            "clients: projectAudio.snapshot(),\n    });\n    publishVenue();",
+        )
+        .replace(
+            "socket.on(events.setOut, async (payload) => {",
+            "socket.on(events.setOut, async (payload) => {\n      if (payload?.id !== undefined && !canConduct(socket)) return;",
+        )
+        .replace(
+            "socket.on(events.setSeat, async (payload) => {",
+            "socket.on(events.setSeat, async (payload) => {\n      if (!canConduct(socket)) return;",
+        )
+        .replace(
+            "socket.on(events.resetIds, async () => {",
+            "socket.on(events.resetIds, async () => {\n      if (!canConduct(socket)) return;",
+        )
 }
 
 fn readme(source: &str, options: &NewProjectOptions, chinese: bool, initialized: &str) -> String {

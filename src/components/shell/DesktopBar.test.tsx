@@ -30,7 +30,11 @@ import { useSettingsStore } from '@/store/settings-store'
 import { useCommandKeyboard } from '@/hooks/use-command-keyboard'
 import { useCreationConsoleWindowStore } from '@/lib/creation-console-window'
 import { DesktopBar } from './DesktopBar'
+import { ParticipationSidebar } from './ClientParticipation'
 import { SettingsPanel } from '@/components/settings/SettingsPanel'
+import { emitTo, listen } from '@tauri-apps/api/event'
+import { attachProjectionParticipation } from '@/lib/projection-participation'
+import { useProjectionStore } from '@/store/projection-store'
 // Existing workflows run after an explicit Host choice and node naming.
 beforeHostTest(() => {
   usePerformanceRoleStore.getState().selectRole('host')
@@ -98,6 +102,10 @@ it('keeps the shared mapping button beside Network and preserves learning when C
   expect(network.nextElementSibling).toBe(mapping)
   expect(within(mapping).getByText('MIDI / OSC Control')).toBeVisible()
   expect(mapping).toBeDisabled()
+  const recording = screen.getByRole('button', {
+    name: 'Performance recordings',
+  })
+  expect(recording).toBeDisabled()
 
   const live: ControllerMappingSnapshot = {
     revision: 1,
@@ -128,6 +136,7 @@ it('keeps the shared mapping button beside Network and preserves learning when C
     useControllerMappingStore.setState({ snapshot: live })
   })
   expect(mapping).toBeEnabled()
+  expect(recording).toBeEnabled()
   await user.click(mapping)
   expect(commands.setControllerLearning).toHaveBeenCalledWith(23, true)
   expect(mapping).toHaveAttribute('aria-pressed', 'true')
@@ -196,13 +205,24 @@ it.each([
   }
 )
 
-it('keeps the quick audio popover to device and rate selectors without extra copy or settings footer', async () => {
+it('shows input, output and rate selectors in the quick audio popover during an Internal performance', async () => {
+  const base = await commands.getSessionState()
+  if (base.status !== 'ok') throw new Error('Expected snapshot')
+  useSessionStore.getState().applySnapshot({
+    ...base.data,
+    status: 'ready',
+    projectPath: '/b',
+    audioMode: 'internal',
+    outputDevice: 'Mac mini Speakers',
+    appliedSampleRate: 48000,
+  })
   render(<DesktopBar />)
   await userEvent.click(screen.getByRole('button', { name: 'Audio' }))
   const popover = screen.getByRole('dialog')
   expect(popover).toHaveClass('desktop-audio-popover')
-  expect(within(popover).getAllByRole('combobox')).toHaveLength(2)
+  expect(within(popover).getAllByRole('combobox')).toHaveLength(3)
   expect(within(popover).getByLabelText('Output device')).toBeVisible()
+  expect(within(popover).getByLabelText('Input device')).toBeVisible()
   expect(within(popover).getByLabelText('Sample rate')).toBeVisible()
   expect(within(popover).queryByRole('heading')).not.toBeInTheDocument()
   expect(within(popover).queryByRole('button')).not.toBeInTheDocument()
@@ -220,12 +240,30 @@ it.each(['host', 'client'] as const)(
   'applies the text preference live to the %s bottom bar without replacing its controls',
   async role => {
     usePerformanceRoleStore.setState({ role })
+    const url = 'http://192.168.8.20:44222/'
     useHostEntryStore.setState({
       snapshot: {
-        status: 'waiting',
-        url: 'http://192.168.8.20:44222/',
+        status: 'ready',
+        generation: '11',
+        url,
         error: null,
         portChanged: false,
+      },
+    })
+    useClientParticipationStore.setState({
+      selectionError: null,
+      selectedAddress: 'http://192.168.8.20:8024/',
+      selectedHost: {
+        protocolVersion: 2,
+        hostId: 'stage',
+        nodeName: 'Stage',
+        performance: {
+          projectId: 'score',
+          performanceId: 'run',
+          projectName: 'Score',
+          performerUrl: url,
+          supportsPerformerUrl: true,
+        },
       },
     })
     render(<DesktopBar />)
@@ -251,7 +289,7 @@ it.each(['host', 'client'] as const)(
     }
     await userEvent.click(network)
     const popover = screen.getByRole('dialog')
-    expect(within(popover).getByText('192.168.8.20:44222')).toBeVisible()
+    expect(within(popover).getByText(url)).toBeVisible()
 
     act(() => useSettingsStore.getState().setHideBottomBarText(false))
     expect(footer).not.toHaveAttribute('data-hide-detail-text')
@@ -314,7 +352,7 @@ it.each([
     }
     useSessionStore.getState().applySnapshot(applied)
     render(<DesktopBar />)
-    const initial = mode === 'creation' ? 'Restart test' : 'Close'
+    const initial = mode === 'creation' ? 'Restart test' : 'Stop performance'
     expect(screen.getByRole('button', { name: initial })).toHaveAttribute(
       'data-desktop-tone',
       mode === 'creation' ? 'neutral' : 'danger'
@@ -327,6 +365,15 @@ it.each([
     )
     await userEvent.click(screen.getByRole('combobox', { name: field }))
     await userEvent.click(await screen.findByRole('option', { name: option }))
+    if (field === 'Local network') {
+      const lan = screen.getByRole('combobox', { name: field })
+      expect(within(lan).getByText('Pending')).toBeVisible()
+      expect(within(lan).getByText('192.168.1.20')).toBeVisible()
+      expect(lan).toHaveAccessibleDescription(/Restart to apply/)
+      expect(
+        screen.queryByText(`Currently using ${appliedLanIp}`)
+      ).not.toBeInTheDocument()
+    }
     await userEvent.keyboard('{Escape}')
 
     const restart = screen.getByRole('button', {
@@ -631,7 +678,7 @@ it('lets keyboard focus enter and leave the master volume flyout', async () => {
   expect(commands.setMasterVolume).not.toHaveBeenCalled()
 })
 
-it('controls running A through its applied Internal audio while selected B has a None start configuration', async () => {
+it('controls running multichannel A while selected B has a None start configuration', async () => {
   const base = await commands.getSessionState()
   if (base.status !== 'ok') throw new Error('Expected snapshot')
   const applied = {
@@ -644,10 +691,10 @@ it('controls running A through its applied Internal audio while selected B has a
     appliedSampleRate: 48000,
     volume: 80,
     channelPlan: {
-      projectChannels: 2,
-      deviceChannels: 2,
-      bridgedChannels: 2,
-      privateBusStart: 2,
+      projectChannels: 16,
+      deviceChannels: 4,
+      bridgedChannels: 4,
+      privateBusStart: 4,
     },
   }
   useSessionStore.setState({
@@ -696,7 +743,7 @@ it('controls running A through its applied Internal audio while selected B has a
   expect(commands.stopProject).not.toHaveBeenCalled()
 })
 
-it('never enables master gain from the selected Internal mode when the actual run is External', async () => {
+it('never enables master gain from the selected Internal mode without applied External volume state', async () => {
   const base = await commands.getSessionState()
   if (base.status !== 'ok') throw new Error('Expected snapshot')
   useSessionStore.setState({
@@ -708,6 +755,46 @@ it('never enables master gain from the selected Internal mode when the actual ru
   expect(screen.getByRole('slider', { hidden: true })).toBeDisabled()
   fireEvent.click(screen.getByRole('button', { name: 'Mute' }))
   expect(commands.setMasterVolume).not.toHaveBeenCalled()
+})
+
+it('shows the External fader as awaiting adjustment until an OSC send completes', async () => {
+  const base = await commands.getSessionState()
+  if (base.status !== 'ok') throw new Error('Expected snapshot')
+  const externalVolume = {
+    lastSentPercent: null,
+    restorePercent: null,
+    sendFailed: false,
+  }
+  const live = {
+    ...base.data,
+    runtimeGeneration: '19',
+    status: 'ready' as const,
+    audioMode: 'external' as const,
+    oscTarget: 'localhost:57120',
+    externalVolume,
+  }
+  useSessionStore.getState().applySnapshot(live)
+  vi.mocked(commands.setExternalMasterVolume).mockResolvedValueOnce({
+    status: 'ok',
+    data: {
+      ...live,
+      externalVolume: { ...externalVolume, lastSentPercent: 0 },
+    },
+  })
+  render(<DesktopBar />)
+  const mute = screen.getByRole('button', { name: 'Mute' })
+  fireEvent.pointerEnter(mute)
+  const slider = screen.getByRole('slider', { name: 'Master Volume' })
+  expect(slider).toBeEnabled()
+  expect(slider).toHaveAttribute('aria-valuetext', 'Awaiting adjustment')
+  expect(commands.setExternalMasterVolume).not.toHaveBeenCalled()
+  fireEvent.click(mute)
+  expect(await screen.findByText('OSC sent')).toBeVisible()
+  expect(commands.setExternalMasterVolume).toHaveBeenCalledOnce()
+  expect(commands.setExternalMasterVolume).toHaveBeenCalledWith('19', 0)
+  fireEvent.click(screen.getByRole('button', { name: 'Set a level to unmute' }))
+  expect(commands.setExternalMasterVolume).toHaveBeenCalledOnce()
+  expect(slider).toBeVisible()
 })
 
 it('keeps creation transport available and disables the console in expanded preview', () => {
@@ -753,7 +840,7 @@ it('keeps creation transport available and disables the console in expanded prev
   expect(commands.toggleCreationConsole).not.toHaveBeenCalled()
 })
 
-it('invites phones to the current creation test instead of the waiting public entry', async () => {
+it('invites phones to the current creation test', async () => {
   const base = await commands.getSessionState()
   if (base.status !== 'ok') throw new Error('Expected snapshot')
   useCreationStore.setState({
@@ -794,9 +881,9 @@ it('invites phones to the current creation test instead of the waiting public en
   expect(network).toHaveTextContent('http://192.168.8.20:52341/')
   await userEvent.click(network)
   const popover = screen.getByRole('dialog')
-  expect(within(popover).getByText('192.168.8.20:52341')).toBeVisible()
+  expect(within(popover).getByText('http://192.168.8.20:52341/')).toBeVisible()
   expect(
-    within(popover).queryByText('192.168.8.20:7341')
+    within(popover).queryByText('http://192.168.8.20:7341/')
   ).not.toBeInTheDocument()
   expect(await within(popover).findByRole('img')).toBeVisible()
   expect(commands.getCreationPerformerQr).toHaveBeenCalledWith(
@@ -981,38 +1068,471 @@ it('toggles the native console only in creation and preserves the mode control a
   expect(commands.toggleCreationConsole).toHaveBeenCalledTimes(2)
 })
 
-it.each(['host', 'client'] as const)(
-  'shows just the IP in the %s network control and copies the complete public entry',
-  async role => {
-    const url = 'http://192.168.8.20:44222/'
-    usePerformanceRoleStore.setState({ role })
+it('shares the current Host performer address when ready and removes it on Stop', async () => {
+  const url = 'https://stage.example.org/live?piece=2'
+  const user = userEvent.setup()
+  useHostEntryStore.setState({
+    snapshot: {
+      status: 'waiting',
+      url: 'http://192.168.8.20:44222/',
+      error: null,
+      portChanged: false,
+    },
+  })
+  render(<DesktopBar />)
+
+  const network = screen.getByRole('button', { name: 'Local network' })
+  await user.click(network)
+  const popover = screen.getByRole('dialog')
+  expect(
+    within(popover).queryByRole('button', { name: 'Copy address' })
+  ).toBeNull()
+  expect(commands.getHostEntryQr).not.toHaveBeenCalled()
+
+  act(() =>
     useHostEntryStore.setState({
-      snapshot: { status: 'waiting', url, error: null, portChanged: false },
+      snapshot: {
+        status: 'ready',
+        generation: '42',
+        url,
+        error: null,
+        portChanged: false,
+      },
     })
-    const user = userEvent.setup()
-    render(<DesktopBar />)
-    expect(screen.queryByText('PNDS Client')).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: /^Host:/ })
-    ).not.toBeInTheDocument()
-    const network = screen.getByRole('button', { name: 'Local network' })
-    expect(network).toHaveTextContent(/^192\.168\.8\.20$/)
-    expect(network).toHaveAttribute('title', '192.168.8.20')
-    expect(network).toHaveAccessibleDescription('No public performance')
-    await user.click(network)
-    const popover = screen.getByRole('dialog')
-    expect(within(popover).getByText('192.168.8.20:44222')).toBeVisible()
-    await user.click(
-      within(popover).getByRole('button', { name: 'Copy address' })
-    )
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url))
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(network).toHaveFocus())
-    expect(commands.startProject).not.toHaveBeenCalled()
-    expect(commands.syncHostEntry).not.toHaveBeenCalled()
-    expect(commands.togglePerformerQr).not.toHaveBeenCalled()
+  )
+  expect(within(popover).getByText(url)).toBeVisible()
+  await user.click(
+    within(popover).getByRole('button', { name: 'Copy address' })
+  )
+  expect(writeText).toHaveBeenCalledWith(url)
+  expect(commands.getHostEntryQr).toHaveBeenCalledWith(url, '42')
+
+  act(() =>
+    useHostEntryStore.setState({
+      snapshot: {
+        status: 'waiting',
+        url: null,
+        error: null,
+        portChanged: false,
+      },
+    })
+  )
+  expect(
+    within(popover).queryByRole('button', { name: 'Copy address' })
+  ).toBeNull()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(network).toHaveFocus())
+  expect(commands.startProject).not.toHaveBeenCalled()
+})
+
+it('shares the explicitly selected Host while an opened score follows its own performance', async () => {
+  const user = userEvent.setup()
+  const address = 'http://192.168.8.20:53390/'
+  const url = 'https://stage.example.org/scores/today?room=4'
+  const host = {
+    protocolVersion: 2,
+    hostId: 'next-host',
+    nodeName: 'Next Host',
+    role: 'host' as const,
+    performance: null,
   }
-)
+  const runningHost = {
+    ...host,
+    performance: {
+      projectId: 'next-score',
+      performanceId: 'next-run',
+      projectName: 'Next Score',
+      performerUrl: url,
+      supportsPerformerUrl: false,
+    },
+  }
+  const client = useClientParticipationStore.getState()
+  usePerformanceRoleStore.setState({ role: 'client' })
+  useClientParticipationStore.setState({
+    selectedHost: null,
+    selectedHostId: null,
+    selectedAddress: null,
+    selectionError: null,
+    inspectPending: false,
+    sessionPeers: new Map(),
+    peers: [],
+    offlinePeers: [],
+    snapshot: {
+      ...client.snapshot,
+      phase: 'open',
+      pageUrl: 'http://127.0.0.1:50000/',
+      activeHost: { ...host, hostId: 'current-host', nodeName: 'Current Host' },
+    },
+  })
+  client.acceptDirectory([
+    {
+      nodeId: host.hostId,
+      nodeName: host.nodeName,
+      role: 'host',
+      loading: false,
+      projectName: null,
+      address,
+    },
+  ])
+  vi.mocked(commands.inspectClientNode)
+    .mockResolvedValueOnce({
+      status: 'ok',
+      data: { address, host, readme: null },
+    })
+    .mockResolvedValueOnce({
+      status: 'ok',
+      data: { address, host: runningHost, readme: null },
+    })
+  render(
+    <>
+      <ParticipationSidebar />
+      <DesktopBar />
+    </>
+  )
+
+  const network = screen.getByRole('button', { name: 'Local network' })
+  await user.click(network)
+  expect(
+    within(screen.getByRole('dialog')).getByText('No Host selected')
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+
+  const peer = screen.getByRole('button', { name: /Next Host/ })
+  await user.click(peer)
+  await waitFor(() => expect(peer).toBeEnabled())
+  await user.click(network)
+  const popover = screen.getByRole('dialog')
+  expect(within(popover).getByText('Next Host')).toBeVisible()
+  expect(within(popover).getByText('Project has not started')).toBeVisible()
+
+  await act(async () => client.refreshSelection())
+  expect(within(popover).getByText(url)).toBeVisible()
+  await user.click(
+    within(popover).getByRole('button', { name: 'Copy address' })
+  )
+  expect(writeText).toHaveBeenCalledWith(url)
+  expect(commands.getClientEntryQr).toHaveBeenCalledWith(
+    address,
+    'next-host',
+    'next-run',
+    url
+  )
+  const nextUrl = 'http://192.168.8.20:52341/'
+  const nextRun = {
+    ...runningHost,
+    performance: {
+      ...runningHost.performance,
+      performerUrl: nextUrl,
+      performanceId: 'next-run-2',
+    },
+  }
+  const old = {
+    status: 'ok' as const,
+    data: { address, host: runningHost, readme: null },
+  }
+  let finishOld!: (result: typeof old) => void
+  vi.mocked(commands.inspectClientNode)
+    .mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishOld = resolve
+        })
+    )
+    .mockResolvedValueOnce({
+      status: 'ok',
+      data: { address, host: nextRun, readme: null },
+    })
+  const earlier = client.refreshSelection()
+  await act(async () => client.refreshSelection())
+  expect(within(popover).getByText(nextUrl)).toBeVisible()
+  await act(async () => {
+    finishOld(old)
+    await earlier
+  })
+  expect(within(popover).getByText(nextUrl)).toBeVisible()
+  expect(within(popover).queryByText(url)).toBeNull()
+
+  expect(commands.joinClientNode).not.toHaveBeenCalled()
+
+  await user.keyboard('{Escape}')
+  await user.click(peer)
+  await user.click(network)
+  expect(
+    within(screen.getByRole('dialog')).getByText('No Host selected')
+  ).toBeVisible()
+  expect(useClientParticipationStore.getState().snapshot.pageUrl).toBe(
+    'http://127.0.0.1:50000/'
+  )
+})
+
+it('retries a failed Host venue from the main window without withdrawing the show', async () => {
+  const base = await commands.getSessionState()
+  if (base.status !== 'ok') throw new Error('Expected snapshot')
+  useSessionStore.getState().applySnapshot({
+    ...base.data,
+    status: 'ready',
+    runtimeGeneration: 'host-generation',
+    projectionStarted: true,
+    projectionVenue: {
+      url: 'http://127.0.0.1:59738/__pnds/venue',
+      performanceId: 'host-show',
+    },
+  })
+  useProjectionStore.getState().setWindowExists(true)
+  const off = attachProjectionParticipation()
+  try {
+    render(<DesktopBar />)
+    const first = useProjectionStore.getState().venue
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.filter(([name]) => name === 'pnds:projection-venue')
+      .at(-1)?.[1]
+    if (!first || !receive) throw new Error('Expected a projecting Host')
+    expect(
+      screen.getByRole('button', { name: 'Withdraw Projection' })
+    ).toHaveAttribute('aria-busy', 'true')
+    const report = (venueRun: string, phase: 'ready' | 'failed') =>
+      act(() =>
+        receive({
+          event: 'pnds:projection-venue',
+          id: 1,
+          payload: { venueRun, phase },
+        })
+      )
+    report(first.run, 'failed')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry Projection' })
+    )
+    const retry = useProjectionStore.getState().venue
+    if (!retry) throw new Error('Expected a new projection')
+    expect(retry.run).not.toBe(first.run)
+    expect(commands.toggleProjectionStart).not.toHaveBeenCalled()
+    report(first.run, 'ready')
+    expect(
+      screen.getByRole('button', { name: 'Withdraw Projection' })
+    ).toHaveAttribute('aria-busy', 'true')
+    report(retry.run, 'ready')
+    expect(
+      screen.getByRole('button', { name: 'Withdraw Projection' })
+    ).toHaveAttribute('aria-pressed', 'true')
+  } finally {
+    off()
+    useProjectionStore.getState().setWindowExists(false)
+  }
+})
+
+it('keeps the projected code across a temporary check failure until the venue disconnects', async () => {
+  const user = userEvent.setup()
+  const previousClient = useClientParticipationStore.getState()
+  const address = 'http://192.168.8.20:53390/'
+  const url = 'https://stage.example.org:9443/'
+  const host = {
+    protocolVersion: 2,
+    hostId: 'projector-host',
+    nodeName: 'Projection Host',
+    role: 'host' as const,
+    performance: {
+      projectId: 'projected-score',
+      projectName: 'Projected Score',
+      performanceId: 'show-one',
+      performerUrl: url,
+      supportsPerformerUrl: true,
+      venueUrl: 'http://192.168.8.20:52341/__pnds/venue',
+    },
+  }
+  usePerformanceRoleStore.getState().selectRole('client')
+  useProjectionStore.getState().setWindowExists(false)
+  useClientParticipationStore.setState({
+    selectedHost: null,
+    selectedHostId: null,
+    selectedAddress: null,
+    selectionError: null,
+    inspectPending: false,
+  })
+  const store = useClientParticipationStore.getState()
+  vi.mocked(commands.inspectClientNode).mockResolvedValueOnce({
+    status: 'ok',
+    data: { address, host, readme: '# On stage' },
+  })
+  await store.inspect(undefined, address)
+  const off = attachProjectionParticipation()
+  try {
+    render(<DesktopBar />)
+    const network = screen.getByRole('button', { name: 'Local network' })
+    await user.click(network)
+    expect(
+      await screen.findByRole('button', { name: 'Project invitation QR' })
+    ).toBeDisabled()
+
+    act(() => useProjectionStore.getState().setWindowExists(true))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Start Projection' }))
+    await user.click(network)
+    await user.click(
+      await screen.findByRole('button', { name: 'Project invitation QR' })
+    )
+    expect(
+      screen.getByRole('button', { name: 'Hide projected QR' })
+    ).toBeEnabled()
+
+    const lastPresentation = () =>
+      vi
+        .mocked(emitTo)
+        .mock.calls.filter(
+          ([label, event]) =>
+            label === 'projection' && event === 'pnds:projection-state'
+        )
+        .at(-1)?.[2]
+    const show = lastPresentation()
+    expect(show).toMatchObject({
+      venueRun: expect.any(String),
+      invitation: { url },
+    })
+    const receiveVenue = vi
+      .mocked(listen)
+      .mock.calls.filter(([name]) => name === 'pnds:projection-venue')
+      .at(-1)?.[1]
+    if (
+      !receiveVenue ||
+      typeof show !== 'object' ||
+      !show ||
+      !('venueRun' in show)
+    )
+      throw new Error('Projection bridge is missing')
+    const connection = (connected: boolean) =>
+      receiveVenue({
+        event: 'pnds:projection-venue',
+        id: 1,
+        payload: { venueRun: show.venueRun, connected },
+      })
+    act(() => connection(true))
+    vi.mocked(commands.inspectClientNode).mockResolvedValueOnce({
+      status: 'error',
+      error: { code: 'participation.errors.unavailable', detail: null },
+    })
+    await act(async () => store.refreshSelection())
+    const popover = within(screen.getByRole('dialog'))
+    expect(popover.queryByText(url)).not.toBeInTheDocument()
+    expect(popover.queryByRole('img')).not.toBeInTheDocument()
+    expect(
+      popover.queryByRole('button', { name: 'Copy address' })
+    ).not.toBeInTheDocument()
+    expect(
+      popover.getByRole('button', { name: 'Hide projected QR' })
+    ).toBeEnabled()
+    expect(lastPresentation()).toMatchObject({ invitation: { url } })
+    act(() => connection(false))
+    expect(lastPresentation()).toMatchObject({
+      venueRun: show.venueRun,
+      invitation: null,
+    })
+
+    act(() => usePerformanceRoleStore.getState().selectRole('host'))
+    expect(lastPresentation()).toMatchObject({ role: 'host', venueRun: null })
+    expect(useProjectionStore.getState().windowExists).toBe(true)
+  } finally {
+    off()
+    act(() => {
+      useProjectionStore.getState().setWindowExists(false)
+      useClientParticipationStore.setState(previousClient, true)
+    })
+  }
+})
+
+it('keeps the projection window in standby when switching back to Client', async () => {
+  const user = userEvent.setup()
+  const previousClient = useClientParticipationStore.getState()
+  const address = 'http://192.168.2.4:54400/'
+  usePerformanceRoleStore.getState().selectRole('client')
+  useProjectionStore.getState().setWindowExists(true)
+  useClientParticipationStore.setState({
+    snapshot: {
+      revision: 9,
+      phase: 'idle',
+      address: null,
+      pageUrl: null,
+      host: null,
+      activeHost: null,
+      expectedHostId: null,
+      error: null,
+    },
+    selectedHost: null,
+    selectedHostId: null,
+    selectedAddress: null,
+    selectionError: null,
+    inspectPending: false,
+  })
+  const host = {
+    protocolVersion: 2,
+    role: 'host' as const,
+    hostId: 'role-switch-host',
+    nodeName: 'Reserved stage',
+    performance: {
+      projectId: 'role-switch-project',
+      projectName: 'Before changing roles',
+      performanceId: 'role-switch-run',
+      performerUrl: 'http://192.168.2.4:53300/',
+      supportsPerformerUrl: true,
+      venueUrl: 'http://192.168.2.4:53300/__pnds/venue',
+    },
+  }
+  vi.mocked(commands.inspectClientNode).mockResolvedValueOnce({
+    status: 'ok',
+    data: { address, host, readme: null },
+  })
+  await useClientParticipationStore.getState().inspect(undefined, address)
+  const idle = useClientParticipationStore.getState().snapshot
+  vi.mocked(commands.leaveClientPerformance).mockResolvedValueOnce({
+    status: 'ok',
+    data: idle,
+  })
+  const release = attachProjectionParticipation()
+  const recentPresentation = () =>
+    vi
+      .mocked(emitTo)
+      .mock.calls.filter(([, event]) => event === 'pnds:projection-state')
+      .at(-1)?.[2]
+  try {
+    render(
+      <>
+        <ParticipationSidebar />
+        <DesktopBar />
+      </>
+    )
+    expect(recentPresentation()).toMatchObject({
+      role: 'client',
+      source: { performanceId: host.performance.performanceId },
+    })
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Switch performance role: PNDS Client',
+      })
+    )
+    await user.click(screen.getByRole('menuitemradio', { name: 'PNDS Host' }))
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Switch performance role: PNDS Host',
+      })
+    )
+    await user.click(screen.getByRole('menuitemradio', { name: 'PNDS Client' }))
+    await waitFor(() =>
+      expect(recentPresentation()).toMatchObject({
+        role: 'client',
+        source: null,
+        invitation: null,
+        venueRun: null,
+      })
+    )
+    expect(useProjectionStore.getState().windowExists).toBe(true)
+    expect(screen.getByRole('button', { name: /Reserved stage/ })).toBeVisible()
+  } finally {
+    release()
+    act(() => {
+      useProjectionStore.getState().setWindowExists(false)
+      useClientParticipationStore.setState(previousClient, true)
+    })
+  }
+})
 
 it('keeps an unbound performance network control accessible without a visible status label', () => {
   useHostEntryStore.setState({

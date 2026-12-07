@@ -1,4 +1,4 @@
-import { render, screen, within, waitFor } from '@/test/test-utils'
+import { folderTab, render, screen, within, waitFor } from '@/test/test-utils'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { commands } from '@/lib/tauri-bindings'
 import { useProjectStore, UTILITIES_FOLDER_ID } from '@/store/project-store'
@@ -103,6 +103,25 @@ describe('Sidebar setlist import landing (issue #63)', () => {
         ? { status: 'ok', data: '/bundles/proj-b-2.0.0' }
         : { status: 'ok', data: '/bundles/proj-a-1.0.0' }
     )
+    vi.mocked(commands.listInstalledBundleIdentities).mockImplementation(
+      async paths => ({
+        status: 'ok',
+        data: [
+          {
+            path: '/bundles/proj-b-2.0.0',
+            id: 'proj-b',
+            name: 'Night',
+            version: '2.0.0',
+          },
+          {
+            path: '/bundles/proj-a-1.0.0',
+            id: 'proj-a',
+            name: 'Opening',
+            version: '1.0.0',
+          },
+        ].filter(identity => paths.includes(identity.path)),
+      })
+    )
     vi.mocked(commands.loadPreferences).mockResolvedValue({
       status: 'ok',
       data: { theme: 'system', oscTargets: {} } as never,
@@ -130,10 +149,7 @@ describe('Sidebar setlist import landing (issue #63)', () => {
     expect(within(opening).getByText('Opening')).toBeInTheDocument()
 
     // The imported folder is the active tab, between Home and Utilities.
-    expect(screen.getByRole('tab', { name: 'Gig Friday' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    expect(folderTab('Gig Friday')).toHaveAttribute('aria-selected', 'true')
   })
 
   it('the receiving machine’s own projects leave the index with the set', async () => {

@@ -1,4 +1,4 @@
-//! App-lifetime public listener preparation and read-only facts.
+//! LAN control listener preparation and read-only performer invitations.
 use crate::lan_discovery::{ClientLanNode, LanDiscovery, LanNodeRole};
 use crate::project::session::{PublicEntrySnapshot, SessionManager};
 use std::net::{IpAddr, Ipv4Addr};
@@ -79,18 +79,16 @@ pub async fn get_host_entry(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_host_entry_qr(app: AppHandle, expected_url: String) -> Result<String, String> {
+pub async fn get_host_entry_qr(
+    app: AppHandle,
+    expected_url: String,
+    generation: String,
+) -> Result<String, String> {
     app.state::<SessionManager>()
-        .public_entry_qr_url(&expected_url)?;
-    let encoder_app = app.clone();
-    let url = expected_url.clone();
-    let image = tauri::async_runtime::spawn_blocking(move || {
-        crate::project::qr::render_for_app(&encoder_app, &url)
-    })
-    .await
-    .map_err(|error| format!("The App QR encoder task failed: {error}"))??;
+        .public_entry_qr_url(&expected_url, &generation)?;
+    let image = encode_invitation(app.clone(), expected_url.clone()).await?;
     app.state::<SessionManager>()
-        .public_entry_qr_url(&expected_url)?;
+        .public_entry_qr_url(&expected_url, &generation)?;
     Ok(image)
 }
 
@@ -104,14 +102,30 @@ pub async fn get_creation_performer_qr(
 ) -> Result<String, String> {
     app.state::<SessionManager>()
         .creation_performer_qr_url(&expected_url, &generation)?;
-    let encoder_app = app.clone();
-    let url = expected_url.clone();
-    let image = tauri::async_runtime::spawn_blocking(move || {
-        crate::project::qr::render_for_app(&encoder_app, &url)
-    })
-    .await
-    .map_err(|error| format!("The App QR encoder task failed: {error}"))??;
+    let image = encode_invitation(app.clone(), expected_url.clone()).await?;
     app.state::<SessionManager>()
         .creation_performer_qr_url(&expected_url, &generation)?;
     Ok(image)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_client_entry_qr(
+    app: AppHandle,
+    address: String,
+    host_id: String,
+    performance_id: String,
+    expected_url: String,
+) -> Result<String, String> {
+    use crate::participation_client::confirm_client_invitation;
+    confirm_client_invitation(&address, &host_id, &performance_id, &expected_url).await?;
+    let image = encode_invitation(app, expected_url.clone()).await?;
+    confirm_client_invitation(&address, &host_id, &performance_id, &expected_url).await?;
+    Ok(image)
+}
+
+async fn encode_invitation(app: AppHandle, url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::project::qr::render_for_app(&app, &url))
+        .await
+        .map_err(|error| format!("The App QR encoder task failed: {error}"))?
 }

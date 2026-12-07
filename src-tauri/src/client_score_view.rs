@@ -19,6 +19,8 @@ pub struct ClientScoreBounds {
     pub sidebar: Option<ClientScoreSidebar>,
     #[serde(default)]
     pub toast: Option<ClientScoreToastBounds>,
+    #[serde(default)]
+    pub block_input: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Type)]
@@ -99,12 +101,104 @@ struct ViewOwner {
     url: String,
     visible: bool,
     presented: bool,
-    sidebar_focus_requested: bool,
+    shell_focus_requested: bool,
     closing: bool,
 }
 
 fn error(detail: impl std::fmt::Display) -> ClientError {
     format!("participation.errors.scoreView: {detail}").into()
+}
+
+fn valid_request(request: f64) -> bool {
+    request.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&request)
+}
+
+fn theme_script(page_url: &str, message: &serde_json::Value) -> Result<String, ClientError> {
+    let encoded = message.to_string();
+    if message["type"] != "pnds:theme"
+        || message["version"].as_u64() != Some(1)
+        || !message["theme"]
+            .as_str()
+            .is_some_and(|theme| !theme.is_empty())
+        || !message["palette"].as_object().is_some_and(|palette| {
+            !palette.is_empty() && palette.values().all(serde_json::Value::is_string)
+        })
+        || encoded.len() > 65536
+    {
+        return Err(error("Invalid Client score theme"));
+    }
+    let origin = tauri::Url::parse(page_url)
+        .map_err(error)?
+        .origin()
+        .ascii_serialization();
+    let origin = serde_json::to_string(&origin).map_err(error)?;
+    Ok(format!("window.postMessage({encoded}, {origin})"))
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::theme_script;
+    use serde_json::json;
+
+    #[test]
+    fn theme_message_uses_the_score_origin_and_requires_the_theme_protocol() {
+        let url = "http://pnds-score.localhost:5030/?pndsClientPass=21";
+        let mut message = json!({
+            "type": "pnds:theme",
+            "version": 1,
+            "theme": "stage",
+            "palette": { "accent": "#a9c4b8" }
+        });
+        assert_eq!(
+            theme_script(url, &message).unwrap(),
+            format!(r#"window.postMessage({message}, "http://pnds-score.localhost:5030")"#)
+        );
+        message["version"] = json!(2);
+        assert!(theme_script(url, &message).is_err());
+        message["version"] = json!(1);
+        message["type"] = json!("pnds:locale");
+        assert!(theme_script(url, &message).is_err());
+    }
+}
+
+pub(crate) async fn post_theme<R: Runtime>(
+    app: AppHandle<R>,
+    expected_page_url: String,
+    request: f64,
+    message: serde_json::Value,
+) -> Result<(), ClientError> {
+    let Some(target) = app
+        .state::<ClientCoordinator>()
+        .view_target()
+        .filter(|target| target.page_url == expected_page_url)
+    else {
+        return Ok(());
+    };
+    if !valid_request(request) {
+        return Err(error("Invalid Client score theme request"));
+    }
+    let script = theme_script(&target.page_url, &message)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = script;
+        Err(error("Native Client score requires macOS"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let main = app.clone();
+        app.run_on_main_thread(move || {
+            if matches_target(&main, &target) && client_input_owner(&main) {
+                native::post_theme(&target, request, script);
+            }
+            let _ = tx.send(());
+        })
+        .map_err(error)?;
+        tokio::time::timeout(std::time::Duration::from_secs(8), rx)
+            .await
+            .map_err(error)?
+            .map_err(error)
+    }
 }
 
 fn matches_target<R: Runtime>(app: &AppHandle<R>, target: &ClientPageTarget) -> bool {
@@ -169,6 +263,17 @@ pub(crate) fn client_input_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
             .is_some_and(|owner| owner.visible)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn client_input_score_at<R: Runtime>(
+    app: &AppHandle<R>,
+    position: objc2_foundation::NSPoint,
+) -> Option<String> {
+    if !client_input_visible(app) {
+        return None;
+    }
+    native::score_at(position)
+}
+
 pub(crate) fn client_input_scale<R: Runtime>(_app: &AppHandle<R>) -> f64 {
     #[cfg(target_os = "macos")]
     {
@@ -195,10 +300,7 @@ pub async fn sync<R: Runtime>(
     else {
         return Ok(());
     };
-    if !request.is_finite()
-        || request.fract() != 0.0
-        || !(0.0..=9_007_199_254_740_991.0).contains(&request)
-    {
+    if !valid_request(request) {
         return Err(error("Invalid Client score request"));
     }
     if let Some(bounds) = bounds {
@@ -285,7 +387,7 @@ fn sync_on_main<R: Runtime>(
                 native::hide(app)?;
                 if let Some(owner) = state.view.lock().unwrap().as_mut() {
                     owner.visible = false;
-                    owner.sidebar_focus_requested = false;
+                    owner.shell_focus_requested = false;
                 }
             }
             return Ok(());
@@ -302,7 +404,7 @@ fn sync_on_main<R: Runtime>(
                 url: target.page_url.clone(),
                 visible: false,
                 presented: false,
-                sidebar_focus_requested: false,
+                shell_focus_requested: false,
                 closing: false,
             });
             if let Err(cause) = crate::client_score_input::install(app) {
@@ -311,20 +413,22 @@ fn sync_on_main<R: Runtime>(
             }
         }
         let visible = native::show(bounds)?;
-        let focus_requested = bounds.sidebar.is_some_and(|sidebar| sidebar.focus_app);
-        let (first_presentation, yield_to_sidebar) = {
+        let focus_requested =
+            bounds.block_input || bounds.sidebar.is_some_and(|sidebar| sidebar.focus_app);
+        let (first_presentation, yield_to_shell) = {
             let mut owner = state.view.lock().unwrap();
             let owner = owner.as_mut().ok_or("Client score view disappeared")?;
-            let first_presentation = visible && !owner.presented && bounds.sidebar.is_none();
-            let yield_to_sidebar = focus_requested && !owner.sidebar_focus_requested;
+            let first_presentation =
+                visible && !owner.presented && !bounds.block_input && bounds.sidebar.is_none();
+            let yield_to_shell = focus_requested && !owner.shell_focus_requested;
             owner.visible = visible;
             owner.presented |= visible;
-            owner.sidebar_focus_requested = focus_requested;
-            (first_presentation, yield_to_sidebar)
+            owner.shell_focus_requested = focus_requested;
+            (first_presentation, yield_to_shell)
         };
         if !visible {
             native::hide(app)?;
-        } else if yield_to_sidebar {
+        } else if yield_to_shell {
             native::yield_focus(app)?;
         } else if first_presentation {
             native::focus()?;
@@ -557,7 +661,7 @@ fn transition_native<R: Runtime>(
         url: target.page_url.clone(),
         visible: false,
         presented: false,
-        sidebar_focus_requested: false,
+        shell_focus_requested: false,
         closing: false,
     });
     crate::client_score_input::install(app)?;
@@ -630,7 +734,12 @@ mod native {
         shell_z_position: Option<f64>,
         clip: Retained<NSClipView>,
         viewport_width: f64,
+        theme: Option<ScoreTheme>,
         controller: Option<controller::PageBridge>,
+    }
+    struct ScoreTheme {
+        request: f64,
+        script: String,
     }
     struct OpenPanelOwner {
         view: Retained<AnyObject>,
@@ -642,6 +751,7 @@ mod native {
     struct ScoreOcclusions {
         sidebar: Option<(NSRect, NSSize)>,
         toast: Option<NSRect>,
+        block_input: bool,
     }
 
     thread_local! {
@@ -662,7 +772,8 @@ mod native {
         let excluded = SCORE_OCCLUSIONS.with(|occlusions| {
             occlusions.borrow().is_some_and(|(owner, regions)| {
                 owner == view as *const AnyObject as usize
-                    && (regions.toast.is_some_and(|toast| contains(toast, point))
+                    && (regions.block_input
+                        || regions.toast.is_some_and(|toast| contains(toast, point))
                         || regions.sidebar.is_some_and(|(sidebar, radius)| {
                             rounded_contains(sidebar, radius, point)
                         }))
@@ -716,6 +827,19 @@ mod native {
             })
         })
     }
+
+    pub(super) fn score_at(window_position: NSPoint) -> Option<String> {
+        VIEW.with(|view| {
+            let view = view.borrow();
+            let owner = view.as_ref()?;
+            let point = owner.parent.convertPoint_fromView(window_position, None);
+            owner
+                .clip
+                .hitTest(point)
+                .map(|_| owner.target.page_url.clone())
+        })
+    }
+
     pub(super) fn has_resource() -> bool {
         exists() || PENDING_STORE.with(|store| store.borrow().is_some())
     }
@@ -769,6 +893,17 @@ mod native {
         navigation: *mut AnyObject,
     ) {
         with_controller(view, |bridge| bridge.finish(view, navigation));
+        let script = VIEW.with(|current| {
+            let current = current.borrow();
+            let owner = current
+                .as_ref()
+                .filter(|owner| std::ptr::eq(&*owner.view, view))?;
+            let theme = owner.theme.as_ref()?;
+            (owner.gate)(&owner.target.page_url).then(|| theme.script.clone())
+        });
+        if let Some(script) = script {
+            send_theme(view, &script);
+        }
     }
 
     unsafe extern "C" fn navigation_failed(
@@ -928,6 +1063,38 @@ mod native {
             })
         });
         panel.beginSheetModalForWindow_completionHandler(&window, &callback);
+    }
+
+    fn send_theme(view: &AnyObject, script: &str) {
+        let completion = RcBlock::new(|_value: *mut AnyObject, _error: *mut AnyObject| {});
+        unsafe {
+            let _: () = msg_send![view, evaluateJavaScript: &*NSString::from_str(script), completionHandler: &*completion];
+        }
+    }
+
+    pub(super) fn post_theme(target: &ClientPageTarget, request: f64, script: String) {
+        let delivery = VIEW.with(|current| {
+            let mut current = current.borrow_mut();
+            let owner = current.as_mut().filter(|owner| {
+                owner.target.epoch == target.epoch && owner.target.page_url == target.page_url
+            })?;
+            if owner
+                .theme
+                .as_ref()
+                .is_some_and(|theme| theme.request >= request)
+            {
+                return None;
+            }
+            let delivery = (owner.view.clone(), script.clone());
+            owner.theme = Some(ScoreTheme { request, script });
+            Some(delivery)
+        });
+        if let Some((view, script)) = delivery {
+            let loading: Bool = unsafe { msg_send![&*view, isLoading] };
+            if !loading.as_bool() {
+                send_theme(&view, &script);
+            }
+        }
     }
 
     fn delegate_class() -> Result<&'static AnyClass, String> {
@@ -1130,6 +1297,7 @@ mod native {
                 viewport_height: height,
                 sidebar: None,
                 toast: None,
+                block_input: false,
             },
             true,
         )
@@ -1199,7 +1367,9 @@ mod native {
                 controller::install(&content, &delegate)?;
             }
             let allocated: objc2::rc::Allocated<AnyObject> = msg_send![class, alloc];
-            let view: Retained<AnyObject> = msg_send![allocated, initWithFrame: NSRect::new(NSPoint::ZERO, frame.size), configuration: &*configuration];
+            let initial = compositor::paint_frame(NSRect::new(NSPoint::ZERO, frame.size), true);
+            let view: Retained<AnyObject> =
+                msg_send![allocated, initWithFrame: initial, configuration: &*configuration];
             let _: () = msg_send![&*view, setPageZoom: scale.width];
             let _: () = msg_send![&*view, setNavigationDelegate: &*delegate];
             let _: () = msg_send![&*view, setUIDelegate: &*delegate];
@@ -1226,6 +1396,7 @@ mod native {
                 shell_z_position: None,
                 clip,
                 viewport_width: bounds.viewport_width,
+                theme: None,
                 controller,
             };
             if staged {
@@ -1264,12 +1435,15 @@ mod native {
         let document = view
             .downcast_ref::<NSView>()
             .ok_or("Client document is not an AppKit view")?;
-        let child = NSRect::new(NSPoint::ZERO, frame.size);
-        if document.frame() != child {
-            document.setFrame(child);
-        }
         if clip.frame() != frame {
             clip.setFrame(frame);
+        }
+        // Keep the click boundary at the exact CSS edge. Only the document
+        // inside the clip needs extra paint for its fractional last pixel.
+        let child =
+            compositor::paint_frame(NSRect::new(NSPoint::ZERO, frame.size), clip.isFlipped());
+        if document.frame() != child {
+            document.setFrame(child);
         }
         if needs_underlay {
             let previous = compositor::place_below_shell(&clip, &shell)?;
@@ -1297,12 +1471,16 @@ mod native {
         let toast = bounds
             .toast
             .map(|toast| viewport_rect(host, flipped, scale, toast));
-        // The HTML sidebar and toast paint above the score. Only their
-        // own shapes yield AppKit input, so the document stays full-size.
+        // The shell paints over the full-size score. Settings takes all
+        // pointer input; the sidebar and toast only take their own regions.
         SCORE_OCCLUSIONS.with(|occlusions| {
             *occlusions.borrow_mut() = Some((
                 Retained::as_ptr(&clip) as usize,
-                ScoreOcclusions { sidebar, toast },
+                ScoreOcclusions {
+                    sidebar,
+                    toast,
+                    block_input: bounds.block_input,
+                },
             ));
         });
         unsafe {

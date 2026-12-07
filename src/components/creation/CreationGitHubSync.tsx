@@ -42,11 +42,7 @@ import {
   updateGitVersion,
 } from '@/lib/creation-git-workflow'
 import { captureCreationDrafts } from '@/lib/creation-lifecycle'
-import {
-  blockCreationTerminalOpen,
-  confirmCreationTerminalLeave,
-  endCreationTerminalForLeave,
-} from '@/lib/creation-terminal-leave'
+import { withCreationTerminalLeave } from '@/lib/creation-terminal-leave'
 import './creation-github.css'
 
 type UpdateTarget = Parameters<typeof commands.githubUpdate>[1]
@@ -572,39 +568,37 @@ export function CreationGitHubSync({
   }
   const update = (target: UpdateTarget) => {
     if (inFlight.current || !canApply(target) || !beginUpdate()) return
-    const releaseTerminal = blockCreationTerminalOpen()
-    const draftsUnchanged = captureCreationDrafts()
-    const project = useCreationStore.getState().workspace?.project
-    const runtime = currentGitRuntime()
-    const current = () =>
-      owns() &&
-      useCreationStore.getState().workspace?.project === project &&
-      draftsUnchanged() &&
-      sameGitRuntime(currentGitRuntime(), runtime)
-    void run('update', async () => {
-      if (!(await confirmCreationTerminalLeave(identity)) || !current()) return
-      await endCreationTerminalForLeave(identity)
-      if (!current()) return
-      const result = await updateGitVersion(identity, target)
-      if (!owns()) return
-      accept(result.receipt.status)
-      closeModal()
-      const synchronized = await onUpdated(result, toastId).catch(() => false)
-      if (!owns()) return
-      pendingToast.current = false
-      if (synchronized)
-        notifications.flow.succeed(toastId, t('creation.github.updated'))
-      else
-        notifications.flow.warn(
-          toastId,
-          t('creation.github.updateRefreshFailed')
-        )
-    }).finally(() => {
-      try {
-        endUpdate()
-      } finally {
-        releaseTerminal()
-      }
+    void withCreationTerminalLeave(async applyLeave => {
+      await run('update', async () => {
+        const draftsUnchanged = captureCreationDrafts()
+        const project = useCreationStore.getState().workspace?.project
+        const runtime = currentGitRuntime()
+        await applyLeave({
+          isCurrent: () =>
+            owns() &&
+            useCreationStore.getState().workspace?.project === project &&
+            draftsUnchanged() &&
+            sameGitRuntime(currentGitRuntime(), runtime),
+          apply: async () => {
+            const result = await updateGitVersion(identity, target)
+            if (!owns()) return
+            accept(result.receipt.status)
+            closeModal()
+            const synchronized = await onUpdated(result, toastId).catch(
+              () => false
+            )
+            if (!owns()) return
+            pendingToast.current = false
+            if (synchronized)
+              notifications.flow.succeed(toastId, t('creation.github.updated'))
+            else
+              notifications.flow.warn(
+                toastId,
+                t('creation.github.updateRefreshFailed')
+              )
+          },
+        })
+      }).finally(endUpdate)
     })
   }
 
@@ -833,6 +827,7 @@ export function CreationGitHubSync({
                 )}
                 <CreationGitHubTemplateBackup
                   identity={identity}
+                  audioMode={status?.templateAudioMode ?? 'internal'}
                   branch={branch}
                   head={head}
                   disabled={disabled}

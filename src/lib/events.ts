@@ -33,6 +33,10 @@ import type {
 } from '@/lib/tauri-bindings'
 import type { ColorTheme } from '@/lib/color-theme'
 import type {
+  ProjectionVenueUpdate,
+  ProjectionWindowState,
+} from '@/lib/projection-state'
+import type {
   PerformerConfig,
   PerformerPageResult,
   PerformerOptionsChange,
@@ -273,6 +277,43 @@ export function emitHelpTheme(theme: ColorTheme): Promise<void> {
 const PROJECTION_LOCALE = 'pnds:projection-locale'
 const PROJECTION_THEME = 'pnds:projection-theme'
 const PROJECTION_ACTION = 'pnds:projection-action'
+const PROJECTION_STATE = 'pnds:projection-state'
+const PROJECTION_REQUEST = 'pnds:projection-request'
+const PROJECTION_VENUE = 'pnds:projection-venue'
+
+export function onProjectionState(
+  cb: (state: ProjectionWindowState) => void
+): Promise<Unsubscribe> {
+  return listen<ProjectionWindowState>(PROJECTION_STATE, e => cb(e.payload))
+}
+
+export function requestProjectionState(): Promise<void> {
+  return emitTo(MAIN_WINDOW_LABEL, PROJECTION_REQUEST)
+}
+
+export function onProjectionStateRequest(cb: () => void): Unsubscribe {
+  return toUnsubscribe(listen(PROJECTION_REQUEST, cb))
+}
+
+export function emitProjectionState(
+  state: ProjectionWindowState
+): Promise<void> {
+  return emitTo(PROJECTION_WINDOW_LABEL, PROJECTION_STATE, state)
+}
+
+export function emitProjectionVenueUpdate(
+  update: ProjectionVenueUpdate
+): Promise<void> {
+  return emitTo(MAIN_WINDOW_LABEL, PROJECTION_VENUE, update)
+}
+
+export function onProjectionVenueUpdate(
+  cb: (update: ProjectionVenueUpdate) => void
+): Unsubscribe {
+  return toUnsubscribe(
+    listen<ProjectionVenueUpdate>(PROJECTION_VENUE, e => cb(e.payload))
+  )
+}
 
 /** Projection side: follow the main window's UI language. */
 export function onProjectionLocale(cb: (locale: string) => void): Unsubscribe {

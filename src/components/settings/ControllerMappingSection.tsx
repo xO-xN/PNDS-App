@@ -97,7 +97,10 @@ export function ControllerMappingSection() {
         />
       )}
 
-      <SettingsGroup title={t('controllerMapping.mappings')}>
+      <SettingsGroup
+        title={t('controllerMapping.mappings')}
+        className="controller-settings-fields"
+      >
         {scope && (
           <SettingsField
             label={t('controllerMapping.projectAndRole')}
@@ -107,10 +110,7 @@ export function ControllerMappingSection() {
               value={scope.key}
               onValueChange={key => setSelection({ page, key })}
             >
-              <SelectTrigger
-                id="controller-mapping-project"
-                className="max-w-[18rem]"
-              >
+              <SelectTrigger id="controller-mapping-project">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-w-[min(28rem,90vw)]">
@@ -138,11 +138,11 @@ export function ControllerMappingSection() {
           </SettingsField>
         )}
         {mappingRows.length ? (
-          <ul className="controller-mapping-list">
+          <ul className="controller-mapping-list" role="list">
             {mappingRows.map(mapping => (
               <li key={mapping.target.id} className="controller-mapping-row">
-                <div>
-                  <div>
+                <div className="controller-mapping-identity">
+                  <div className="controller-mapping-name">
                     {mapping.target.name ||
                       t('controllerMapping.unnamedControl')}
                   </div>
@@ -165,19 +165,13 @@ export function ControllerMappingSection() {
                         )}
                       </small>
                     )}
-                  {scope && mapping.range && (
-                    <ControllerMappingRangeFields
-                      key={scope.key}
-                      scope={scope.key}
-                      mapping={mapping}
-                      range={mapping.range}
-                    />
-                  )}
                 </div>
                 {scope && (
                   <Button
                     type="button"
                     variant="outline"
+                    size="sm"
+                    className="controller-mapping-action"
                     aria-label={t('controllerMapping.removeTarget', {
                       name:
                         mapping.target.name || addressLabel(mapping.address),
@@ -194,16 +188,34 @@ export function ControllerMappingSection() {
                     {t('controllerMapping.remove')}
                   </Button>
                 )}
+                {scope && mapping.range && (
+                  <ControllerMappingRangeFields
+                    key={scope.key}
+                    scope={scope.key}
+                    mapping={mapping}
+                    range={mapping.range}
+                  />
+                )}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="settings-helper-text">{t('controllerMapping.empty')}</p>
+          <p className="controller-settings-message">
+            {t('controllerMapping.empty')}
+          </p>
         )}
         {saveFailed && (
-          <div role="alert">
-            <p>{t('controllerMapping.saveFailed')}</p>
-            <Button variant="outline" onClick={retryControllerMappingSave}>
+          <div
+            role="alert"
+            className="controller-settings-message controller-mapping-save-error"
+          >
+            <span>{t('controllerMapping.saveFailed')}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="controller-mapping-action"
+              onClick={retryControllerMappingSave}
+            >
               {t('error.retry')}
             </Button>
           </div>

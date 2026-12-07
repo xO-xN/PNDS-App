@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import i18n from '@/i18n/config'
-import type { Manifest, ProjectFolder } from '@/lib/tauri-bindings'
+import type {
+  InstalledBundleIdentity,
+  Manifest,
+  ProjectFolder,
+} from '@/lib/tauri-bindings'
+import { projectCards, type BundleIdentities } from '@/lib/project-cards'
 import { masterWithUngroupedOrder, sameMemberSet } from '@/lib/drag-reorder'
 import { upsertDisplayName } from '@/lib/display-names'
 import { updatePreferences } from '@/lib/preferences'
@@ -84,6 +89,10 @@ interface ProjectState {
   projectFolders: ProjectFolder[]
   /** Path whose preflight is in flight (drives the entry highlight). */
   pendingPreflightPath: string | null
+  bundleIdentities: BundleIdentities
+  bundleVersionChoices: Record<string, string | undefined>
+  rememberBundleIdentities: (bundles: InstalledBundleIdentity[]) => void
+  chooseBundleVersion: (cardKey: string, path: string | null) => string | null
   /** Owns selection and settings seeding until the whole flow settles. */
   activePreflight: PreflightRequest | null
   /**
@@ -140,7 +149,7 @@ interface ProjectState {
    * known path is never refused. Refusals leave the state and the
    * persisted index untouched; the caller surfaces the reason.
    */
-  addRecentProject: (path: string) => boolean
+  addRecentProject: (path: string, fileInActiveFolder?: boolean) => boolean
   /** Completed creations are registered first in Home, even if its manual-addition cap is full. */
   registerCreatedProject: (path: string, name: string) => void
   removeRecentProject: (path: string) => void
@@ -232,7 +241,7 @@ interface ProjectState {
    */
   moveProjectToFolder: (folderId: string, path: string) => boolean
   /** Returns a path to the ungrouped section. */
-  removeProjectFromFolder: (folderId: string, path: string) => void
+  removeProjectFromFolder: (folderId: string, path: string) => boolean
   /**
    * v1.1.2 T4: applies a drag-reorder of the visible list (computed by the
    * drag-reorder pure helpers). Inside a folder it replaces that folder's
@@ -269,14 +278,18 @@ function cancelledPreflightState(state: ProjectState) {
   }
 }
 
-/** Drops `path` from every folder's membership list. Empty folders stay. */
-function withoutFolderMember(
+/** Drops only the affected members. Empty folders stay. */
+function withoutFolderMembers(
   folders: ProjectFolder[],
-  path: string
+  paths: readonly string[]
 ): ProjectFolder[] {
+  const removed = new Set(paths)
   return folders.map(folder =>
-    folder.projectPaths.includes(path)
-      ? { ...folder, projectPaths: folder.projectPaths.filter(p => p !== path) }
+    folder.projectPaths.some(path => removed.has(path))
+      ? {
+          ...folder,
+          projectPaths: folder.projectPaths.filter(path => !removed.has(path)),
+        }
       : folder
   )
 }
@@ -310,8 +323,8 @@ export function ungroupedProjectPaths(
  * v1.1.2 T3: projects visible in the current view (spec issue #4: 可见列
  * 表与序号派生). Home shows the ungrouped projects in master order (a
  * folder's members are its own view); a folder view shows that folder's
- * members in their set order. Badges and Cmd+1..9 both consume this
- * single derivation, so they can never disagree.
+ * members in their set order. Both card ordinals and Cmd+1..9 follow
+ * the resulting visible card order.
  */
 export function visibleProjectPaths(
   recentProjectPaths: string[],
@@ -323,6 +336,105 @@ export function visibleProjectPaths(
     return folder ? folder.projectPaths : []
   }
   return ungroupedProjectPaths(recentProjectPaths, folders)
+}
+
+export function visibleProjectCards(
+  state: Pick<
+    ProjectState,
+    | 'recentProjectPaths'
+    | 'projectFolders'
+    | 'bundleIdentities'
+    | 'bundleVersionChoices'
+  >,
+  folderId: string | null
+) {
+  return projectCards(
+    visibleProjectPaths(
+      state.recentProjectPaths,
+      state.projectFolders,
+      folderId
+    ),
+    state.bundleIdentities,
+    state.bundleVersionChoices,
+    folderId
+  )
+}
+
+/** The same move plan supplies both the drag preview and the persisted order. */
+export function planProjectCardMove(
+  state: Pick<
+    ProjectState,
+    | 'recentProjectPaths'
+    | 'projectFolders'
+    | 'bundleIdentities'
+    | 'bundleVersionChoices'
+    | 'utilityPaths'
+  >,
+  path: string,
+  targetId: string | null,
+  sourceId = state.projectFolders.find(folder =>
+    folder.projectPaths.includes(path)
+  )?.id ?? null
+) {
+  if (state.utilityPaths.includes(path) !== (targetId === UTILITIES_FOLDER_ID))
+    return null
+  const target = state.projectFolders.find(folder => folder.id === targetId)
+  if (targetId !== null && !target) return null
+  const card = visibleProjectCards(state, sourceId).find(candidate =>
+    candidate.members.includes(path)
+  )
+  if (!card) return null
+
+  const targetCards = visibleProjectCards(state, targetId)
+  if (sourceId === targetId) {
+    return {
+      recentProjectPaths: state.recentProjectPaths,
+      projectFolders: state.projectFolders,
+      ordinal:
+        targetCards.findIndex(candidate => candidate.key === card.key) + 1,
+    }
+  }
+  const merged =
+    card.bundleId === null
+      ? undefined
+      : targetCards.find(candidate => candidate.bundleId === card.bundleId)
+  if (!merged && targetCards.length >= PROJECT_LIMIT_PER_DIRECTORY) return null
+
+  const insert = (paths: string[]) => {
+    const anchor = merged?.members.at(-1)
+    const destination = anchor ? paths.indexOf(anchor) + 1 : paths.length
+    return [
+      ...paths.slice(0, destination),
+      ...card.members,
+      ...paths.slice(destination),
+    ]
+  }
+  const projectFolders = withoutFolderMembers(
+    state.projectFolders,
+    card.members
+  ).map(folder =>
+    folder.id === targetId
+      ? { ...folder, projectPaths: insert(folder.projectPaths) }
+      : folder
+  )
+  let recentProjectPaths = state.recentProjectPaths
+  if (targetId === null && merged) {
+    // The destination's card keeps its place even when an incoming version
+    // originally preceded it in the history master list.
+    recentProjectPaths = masterWithUngroupedOrder(
+      state.recentProjectPaths,
+      projectFolders,
+      insert(
+        ungroupedProjectPaths(state.recentProjectPaths, state.projectFolders)
+      )
+    )
+  }
+  const moved = { ...state, recentProjectPaths, projectFolders }
+  const ordinal =
+    visibleProjectCards(moved, targetId).findIndex(candidate =>
+      candidate.members.includes(path)
+    ) + 1
+  return { recentProjectPaths, projectFolders, ordinal }
 }
 
 /**
@@ -462,38 +574,67 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
   lastUserFolderId: null,
   projectDisplayNames: {},
   manifestProjectNames: {},
+  bundleIdentities: {},
+  bundleVersionChoices: {},
+  rememberBundleIdentities: bundles =>
+    set(state =>
+      bundles.length
+        ? {
+            bundleIdentities: {
+              ...state.bundleIdentities,
+              ...Object.fromEntries(
+                bundles.map(bundle => [bundle.path, bundle])
+              ),
+            },
+          }
+        : {}
+    ),
+  chooseBundleVersion: (cardKey, path) => {
+    const state = get()
+    const card = visibleProjectCards(state, state.activeFolderId).find(
+      candidate => candidate.key === cardKey
+    )
+    if (!card || (path !== null && !card.members.includes(path))) return null
+    set({
+      bundleVersionChoices: {
+        ...state.bundleVersionChoices,
+        [cardKey]: path ?? undefined,
+      },
+    })
+    return path ?? card.defaultPath
+  },
   renameTarget: null,
   utilityPaths: [],
   setUtilityPaths: paths => set({ utilityPaths: paths }),
   preflightStatus: 'idle',
   preflightError: null,
 
-  addRecentProject: path => {
+  addRecentProject: (path, fileInActiveFolder = false) => {
     const before = get()
-    if (!before.recentProjectPaths.includes(path)) {
-      // v1.2.1 (issue #26): the cap counts the landing directory — the
-      // drilled-in folder an import joins, the ungrouped top level
-      // otherwise. The check runs before any state change, so a refusal
-      // neither mutates nor persists.
-      const landing =
-        before.activeFolderId === null
-          ? null
-          : (before.projectFolders.find(
-              folder => folder.id === before.activeFolderId
-            ) ?? null)
-      const count = landing
-        ? landing.projectPaths.length
-        : ungroupedProjectPaths(
-            before.recentProjectPaths,
-            before.projectFolders
-          ).length
-      if (count >= PROJECT_LIMIT_PER_DIRECTORY) return false
+    if (before.recentProjectPaths.includes(path)) return true
+    const landing = before.projectFolders.find(
+      folder => folder.id === before.activeFolderId
+    )
+    const cards = visibleProjectCards(before, landing?.id ?? null)
+    const identity = before.bundleIdentities[path]
+    if (
+      cards.length >= PROJECT_LIMIT_PER_DIRECTORY &&
+      !cards.some(card => card.bundleId === identity?.id)
+    ) {
+      return false
     }
-    set(state => ({
-      recentProjectPaths: state.recentProjectPaths.includes(path)
-        ? state.recentProjectPaths
-        : [...state.recentProjectPaths, path],
-    }))
+    set({
+      recentProjectPaths: [...before.recentProjectPaths, path],
+      ...(fileInActiveFolder && landing
+        ? {
+            projectFolders: before.projectFolders.map(folder =>
+              folder === landing
+                ? { ...folder, projectPaths: [...folder.projectPaths, path] }
+                : folder
+            ),
+          }
+        : {}),
+    })
     persistIndexIfChanged(before, get())
     return true
   },
@@ -506,7 +647,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         path,
         ...before.recentProjectPaths.filter(other => other !== path),
       ],
-      projectFolders: withoutFolderMember(before.projectFolders, path),
+      projectFolders: withoutFolderMembers(before.projectFolders, [path]),
       manifestProjectNames: { ...before.manifestProjectNames, [path]: name },
     }
     set({
@@ -544,9 +685,19 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         ? cancelledPreflightState(state)
         : {}),
       recentProjectPaths: state.recentProjectPaths.filter(p => p !== path),
+      bundleIdentities: Object.fromEntries(
+        Object.entries(state.bundleIdentities).filter(
+          ([installedPath]) => installedPath !== path
+        )
+      ),
+      bundleVersionChoices: Object.fromEntries(
+        Object.entries(state.bundleVersionChoices).filter(
+          ([, selectedPath]) => selectedPath !== path
+        )
+      ),
       // Removing the app-side index also drops folder membership — the
       // on-disk project is untouched (spec issue #4: 删除语义).
-      projectFolders: withoutFolderMember(state.projectFolders, path),
+      projectFolders: withoutFolderMembers(state.projectFolders, [path]),
       currentProject:
         state.currentProject?.path === path ? null : state.currentProject,
       ...(state.currentProject?.path === path
@@ -587,6 +738,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
       recentProjectPaths: state.recentProjectPaths.filter(path =>
         state.utilityPaths.includes(path)
       ),
+      bundleVersionChoices: {},
       projectFolders: state.projectFolders.map(folder => ({
         ...folder,
         projectPaths: folder.projectPaths.filter(path =>
@@ -778,32 +930,11 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
 
   moveProjectToFolder: (folderId, path) => {
     const before = get()
-    const target = before.projectFolders.find(folder => folder.id === folderId)
-    // v1.3.2 (user report after #75): the bundled utility tools live in
-    // Utilities and nowhere else, and nothing else files into Utilities —
-    // both directions of the membership border are refused. (The launch
-    // seeding itself moves tool paths INTO Utilities and stays allowed.)
-    const isUtility = before.utilityPaths.includes(path)
-    if (isUtility && !isProtectedFolder(folderId)) return false
-    if (!isUtility && isProtectedFolder(folderId)) return false
-    // v1.2.1 (issue #26): a join that would push the target past the
-    // per-directory cap is refused before any state change. A path already
-    // inside the target is a no-op re-file, never a refusal.
-    if (
-      target &&
-      !target.projectPaths.includes(path) &&
-      target.projectPaths.length >= PROJECT_LIMIT_PER_DIRECTORY
-    ) {
-      return false
-    }
-    set(state => {
-      const folders = withoutFolderMember(state.projectFolders, path).map(
-        folder =>
-          folder.id === folderId && !folder.projectPaths.includes(path)
-            ? { ...folder, projectPaths: [...folder.projectPaths, path] }
-            : folder
-      )
-      return { projectFolders: folders }
+    const move = planProjectCardMove(before, path, folderId)
+    if (!move) return false
+    set({
+      recentProjectPaths: move.recentProjectPaths,
+      projectFolders: move.projectFolders,
     })
     persistIndexIfChanged(before, get())
     return true
@@ -811,52 +942,47 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
 
   removeProjectFromFolder: (folderId, path) => {
     const before = get()
-    // v1.3.2 (user report after #75): a bundled tool never leaves its
-    // folder through the unfiled drop (or any other removal).
-    if (before.utilityPaths.includes(path)) return
-    set(state => ({
-      projectFolders: withoutFolderMember(state.projectFolders, path).map(
-        folder =>
-          folder.id === folderId
-            ? {
-                ...folder,
-                projectPaths: folder.projectPaths.filter(p => p !== path),
-              }
-            : folder
-      ),
-    }))
+    const move = planProjectCardMove(before, path, null, folderId)
+    if (!move) return false
+    set({
+      recentProjectPaths: move.recentProjectPaths,
+      projectFolders: move.projectFolders,
+    })
     persistIndexIfChanged(before, get())
+    return true
   },
 
   applyVisibleReorder: newVisiblePaths => {
     const before = get()
-    // v1.3.2 (user report after #75): the Utilities view lists app content
-    // in registry order — its members never reorder.
+    const { activeFolderId, projectFolders, recentProjectPaths } = before
+    if (activeFolderId === UTILITIES_FOLDER_ID) return
+    const cards = visibleProjectCards(before, activeFolderId)
     if (
-      before.activeFolderId !== null &&
-      isProtectedFolder(before.activeFolderId)
-    ) {
+      !sameMemberSet(
+        cards.map(card => card.path),
+        newVisiblePaths
+      )
+    )
       return
-    }
-    set(state => {
-      if (state.activeFolderId !== null) {
-        return {
-          projectFolders: state.projectFolders.map(folder =>
-            folder.id === state.activeFolderId &&
-            sameMemberSet(folder.projectPaths, newVisiblePaths)
-              ? { ...folder, projectPaths: newVisiblePaths }
-              : folder
-          ),
-        }
-      }
-      return {
+    const byPath = new Map(cards.map(card => [card.path, card.members]))
+    const reordered = newVisiblePaths.flatMap(path => byPath.get(path) ?? [])
+    if (activeFolderId === null) {
+      set({
         recentProjectPaths: masterWithUngroupedOrder(
-          state.recentProjectPaths,
-          state.projectFolders,
-          newVisiblePaths
+          recentProjectPaths,
+          projectFolders,
+          reordered
         ),
-      }
-    })
+      })
+    } else {
+      set({
+        projectFolders: projectFolders.map(folder =>
+          folder.id === activeFolderId
+            ? { ...folder, projectPaths: reordered }
+            : folder
+        ),
+      })
+    }
     persistIndexIfChanged(before, get())
   },
 

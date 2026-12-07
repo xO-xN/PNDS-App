@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { onProjectionZoom } from '@/lib/events'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { attachProjectionPresence } from '@/lib/projection-presence'
+import { attachProjectionParticipation } from '@/lib/projection-participation'
 import {
   buildAppMenu,
   setupMenuLanguageListener,
@@ -92,6 +93,7 @@ function App() {
     // gap in the announcement scheme: a main-window reload (dev or
     // crash) would otherwise leave a LIVE venue screen unaccounted for.
     const disposeProjectionPresence = attachProjectionPresence()
+    const disposeProjectionParticipation = attachProjectionParticipation()
 
     // v1.5.0 (zoom memory): the projection window reports its live zoom;
     // THIS window is the sole preferences writer, so the value persists
@@ -145,6 +147,12 @@ function App() {
           useSettingsStore
             .getState()
             .setSampleRateSetting(result.data.sampleRate ?? DEFAULT_SAMPLE_RATE)
+          useSettingsStore
+            .getState()
+            .setInputDeviceUid(result.data.inputDeviceUid ?? null)
+          useSettingsStore
+            .getState()
+            .setOutputDeviceUid(result.data.outputDeviceUid ?? null)
           // #58: seed the Node section's config from the same read — the
           // 「设置节点」gate reads completeness from these, so the gate is
           // armed as soon as the app comes up. The generated binding type
@@ -247,6 +255,7 @@ function App() {
     return () => {
       disposed = true
       disposeProjectionPresence()
+      disposeProjectionParticipation()
       cancelBootUpdateCheck()
       disposePerformers()
       disposeConsole()

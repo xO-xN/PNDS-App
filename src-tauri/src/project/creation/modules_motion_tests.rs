@@ -50,6 +50,7 @@ async fn confirmed_motion_task_drives_actual_project_and_recorded_replay_then_un
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -188,7 +189,7 @@ async fn confirmed_motion_task_drives_actual_project_and_recorded_replay_then_un
     let mut server = Command::new(crate::project::session::node_binary_path().unwrap());
     server
         .current_dir(&root)
-        .args(["server.js", "--audio-mode", "none"])
+        .args(["server.js", "--preview-score"])
         .env_clear()
         .env(
             "PNDS_SHARED_LIBRARIES",

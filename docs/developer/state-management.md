@@ -481,3 +481,7 @@ public performance. Creation copy rechecks workspace/run ownership and never
 falls back to the public waiting-room address. See
 [network invitations](./network-invitations.md). The retained session QR commands
 and snapshot fields no longer drive Monitor or projection overlays.
+
+## 工程包版本选择
+
+工程索引继续保存安装路径与文件夹顺序。打开 App 时从原生端读取受管安装目录里的清单身份，按当前列表和工程 ID 衍生卡片。可编辑文件夹及内置工具沿用路径身份。版本手选只保存在本次启动的 Zustand 状态，键为列表和工程 ID。加载、README、快捷键和歌单导出使用同一张卡片的待加载路径。运行中版本使用会话快照的实际路径。移动和排序将卡片展开为全部成员后一次更新索引。

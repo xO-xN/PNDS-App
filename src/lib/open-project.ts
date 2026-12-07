@@ -8,6 +8,7 @@ import {
   UTILITIES_FOLDER_ID,
   previousUserFolderId,
   useProjectStore,
+  visibleProjectCards,
 } from '@/store/project-store'
 import {
   useSessionStore,
@@ -71,7 +72,10 @@ export async function promptOpenProject(): Promise<void> {
 /** Opens a path: new entries join the history, then preflight runs.
  * Starting is always an explicit user action via the Load button
  * (SessionActionButton). */
-export async function openProject(path: string): Promise<void> {
+export async function openProject(
+  path: string,
+  { preferBundleSelection = false }: { preferBundleSelection?: boolean } = {}
+): Promise<void> {
   if (useCreationStore.getState().active) {
     await useCreationStore.getState().open(path)
     return
@@ -98,7 +102,7 @@ export async function openProject(path: string): Promise<void> {
     // v1.2.1 (issue #26): a full landing directory refuses the whole open
     // — nothing is added and preflight never runs, so the sidebar cannot
     // strand a selected project it cannot list.
-    const added = store.addRecentProject(path)
+    const added = store.addRecentProject(path, true)
     if (!added) {
       notifications.warning(
         i18n.t('sidebar.projectLimitReached', {
@@ -107,18 +111,19 @@ export async function openProject(path: string): Promise<void> {
       )
       return
     }
-    if (store.activeFolderId) {
-      // Cannot refuse: the landing folder had room when addRecentProject
-      // checked it, and nothing ran in between.
-      store.moveProjectToFolder(store.activeFolderId, path)
-    }
   }
-  await runPreflight(path)
+  const index = useProjectStore.getState()
+  const selected = preferBundleSelection
+    ? visibleProjectCards(index, index.activeFolderId).find(card =>
+        card.members.includes(path)
+      )?.path
+    : undefined
+  await runPreflight(selected ?? path)
 }
 
 /** Owns the whole selection flow, including asynchronous settings reads.
- * Callers do not manage pending highlights or compare paths after awaits. */
-export async function runPreflight(path: string): Promise<void> {
+ * Returns true only when this request commits its prepared project and settings. */
+export async function runPreflight(path: string): Promise<boolean> {
   const request = useProjectStore.getState().startPreflight(path)
   const ownsRequest = () => {
     const project = useProjectStore.getState()
@@ -144,23 +149,23 @@ export async function runPreflight(path: string): Promise<void> {
     try {
       result = await commands.preflightProject(path)
     } catch (error) {
-      if (!ownsRequest()) return
+      if (!ownsRequest()) return false
       const message = error instanceof Error ? error.message : String(error)
       useProjectStore.getState().preflightFailed(request, message)
       logger.warn('Preflight failed', { path, error: message })
-      return
+      return false
     }
-    if (!ownsRequest()) return
+    if (!ownsRequest()) return false
     if (result.status === 'error') {
       useProjectStore.getState().preflightFailed(request, result.error)
       logger.warn('Preflight failed', { path, error: result.error })
-      return
+      return false
     }
 
     // Read before committing: readiness and settings belong to the same
     // request, so Load cannot use a new manifest with an old OSC target.
     const prefs = await loadPreferences()
-    if (!ownsRequest()) return
+    if (!ownsRequest()) return false
     if (reselectedRunningCard) {
       // Fetch last so preference I/O cannot delay an already-read snapshot.
       const checkpoint = mainSessionFacts.capture()
@@ -172,9 +177,9 @@ export async function runPreflight(path: string): Promise<void> {
           })
         return null
       })
-      if (!ownsRequest()) return
+      if (!ownsRequest()) return false
       if (!useProjectStore.getState().preflightSucceeded(request, result.data))
-        return
+        return false
       if (state?.status === 'ok') {
         mainSessionFacts.accept({
           kind: 'reply',
@@ -189,9 +194,9 @@ export async function runPreflight(path: string): Promise<void> {
           logger.warn('Failed to list LAN addresses', { path, error })
         return null
       })
-      if (!ownsRequest()) return
+      if (!ownsRequest()) return false
       if (!useProjectStore.getState().preflightSucceeded(request, result.data))
-        return
+        return false
       useSessionStore.getState().setAudioMode(result.data.audio.defaultMode)
       if (addrs?.status === 'ok')
         useSessionStore.getState().setLanAddresses(addrs.data)
@@ -202,6 +207,7 @@ export async function runPreflight(path: string): Promise<void> {
         prefs?.oscTargets?.[result.data.id] ?? DEFAULT_OSC_TARGET
       )
     logger.info('Preflight passed', { project: result.data.name })
+    return true
   } finally {
     // Identity, not path: an A → B → A sequence has three owners.
     useProjectStore.getState().finishPreflight(request)

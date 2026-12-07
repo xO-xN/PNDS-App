@@ -76,7 +76,7 @@ describe('installAndOpenBundle', () => {
   it('installs the bundle and opens the extracted directory like any project', async () => {
     await installAndOpenBundle(BUNDLE_PATH)
 
-    expect(commands.installBundle).toHaveBeenCalledWith(BUNDLE_PATH)
+    expect(commands.installBundle).toHaveBeenCalledWith(BUNDLE_PATH, null)
     // openProject ran: the install dir entered the history and preflight
     // targeted it — the bundle path itself is never opened directly.
     expect(useProjectStore.getState().recentProjectPaths).toContain(
@@ -175,7 +175,11 @@ describe('installAndOpenBundle', () => {
     finish({ status: 'ok', data: INSTALLED_PATH })
     await Promise.all([first, repeated, second])
     expect(commands.installBundle).toHaveBeenCalledTimes(2)
-    expect(commands.installBundle).toHaveBeenNthCalledWith(2, '/second.pnds')
+    expect(commands.installBundle).toHaveBeenNthCalledWith(
+      2,
+      '/second.pnds',
+      null
+    )
     expect(notifications.flow.succeed).toHaveBeenCalledTimes(2)
     expect(useProjectStore.getState().currentProject?.path).toBe(
       '/bundles/second-1.0.0'
@@ -213,7 +217,7 @@ describe('drainPendingBundleOpens', () => {
     await Promise.all([first, second])
 
     expect(installsWhileFirstPending).toBe(1)
-    expect(commands.installBundle).toHaveBeenNthCalledWith(2, '/b.pnds')
+    expect(commands.installBundle).toHaveBeenNthCalledWith(2, '/b.pnds', null)
     expect(useProjectStore.getState().currentProject?.path).toBe(
       '/bundles/b-1.0.0'
     )
@@ -245,7 +249,11 @@ describe('drainPendingBundleOpens', () => {
         'Could not open the bundle',
         'IPC unavailable'
       )
-      expect(commands.installBundle).toHaveBeenNthCalledWith(2, BUNDLE_PATH)
+      expect(commands.installBundle).toHaveBeenNthCalledWith(
+        2,
+        BUNDLE_PATH,
+        null
+      )
       expect(useProjectStore.getState().currentProject?.path).toBe(
         INSTALLED_PATH
       )
@@ -288,8 +296,8 @@ describe('drainPendingBundleOpens', () => {
     await drainPendingBundleOpens()
 
     expect(commands.installBundle).toHaveBeenCalledTimes(2)
-    expect(commands.installBundle).toHaveBeenNthCalledWith(1, '/a.pnds')
-    expect(commands.installBundle).toHaveBeenNthCalledWith(2, '/b.pnds')
+    expect(commands.installBundle).toHaveBeenNthCalledWith(1, '/a.pnds', null)
+    expect(commands.installBundle).toHaveBeenNthCalledWith(2, '/b.pnds', null)
     // The drain consumed the queue exactly once — the mount-time drain and
     // the live event never double-process the same file.
     expect(commands.takePendingBundleOpens).toHaveBeenCalledTimes(1)

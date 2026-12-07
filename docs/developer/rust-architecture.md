@@ -35,7 +35,9 @@ matching saved process identity. Unconfirmed teardown retains that journal and
 port-release protection after the final manager drops. [Terminal ownership](./project-terminal.md)
 
 Use `spawn_deferred` and `register()` for a scsynth child whose ownership record
-must wait for boot to succeed. Use `terminate_pid_escalate_checked` for a
+must wait for boot to succeed. A child using a PNDS aggregate holds its
+`CaptureRoute` and records ownership before the boot probe. The child
+releases that route after a confirmed exit. Use `terminate_pid_escalate_checked` for a
 managed PID without a held child handle. A finite sclang compile uses
 `Command` with output capture. [Runtime contract](../en/reference/runtime-contract.md)
 
@@ -49,6 +51,8 @@ through `app_with_snapshot_recorder`.
 
 - Startup's health deadline applies through every `starting` response. Once ready, loss of the score server or App-owned scsynth uses the same generation-checked cleanup. [Runtime health](./runtime-health.md)
 - Keep child handles until confirmed teardown. Unresolved ownership blocks new run admission even when known handles are clean or alternative ports are available. Preflight exempts live-session PIDs.
+- Reserve an Internal audio boot before acquiring the route. Keep that reservation through retries, handoff or retirement, even if Stop has already retired its generation. The boot probe observes cancellation between OSC polls. Accept a booted scsynth only while the reserved generation is still starting.
+- Transfer the scsynth handle, original OSC port and master state together. Stop takes the retiring run's resources in its state transition. Node shuts down before the adopted engine receives its first OSC quit. Failed boots, cancelled boots and retries of unconfirmed exits use the exact held child. Pending scsynth cleanup is retried by a later Stop or Start.
 - Internal start enumerates current CoreAudio devices before resolving device and channel plan. Device capability caching serves preflight and inspection. Failed enumeration invalidates cached facts.
 - Bundle installation stages and validates before final publication through `with_inactive_project`. Hold the session lock through the rename. Active aliases, unresolved active roots and incomplete cleanup block publication. Extract and remove old trees outside the lock.
 

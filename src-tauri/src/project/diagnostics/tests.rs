@@ -307,6 +307,78 @@ fn exact_shared_declarations_and_resource_integrity_are_checked_without_local_de
 }
 
 #[test]
+fn overlapping_shared_dependencies_preserve_each_packages_integrity_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let resources = tempfile::tempdir().unwrap();
+    shared_fixture(resources.path());
+    let catalog_path = resources.path().join("catalog.json");
+    let mut catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+    let mut socket = catalog["libraries"][1].clone();
+    socket["id"] = "socket.io".into();
+    socket["version"] = "4.8.4".into();
+    catalog["libraries"].as_array_mut().unwrap().push(socket);
+    fs::write(&catalog_path, catalog.to_string()).unwrap();
+    let mut manifest = project(dir.path());
+    manifest["schemaVersion"] = 2.into();
+    manifest["sharedLibraries"] = serde_json::json!([
+        {"id":"express","version":"5.3.0"},
+        {"id":"socket.io","version":"4.8.4"},
+        {"id":"p5","version":"2.3.4"}
+    ]);
+    fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    assert!(diagnose_project(dir.path(), Some(resources.path())).static_passed);
+
+    let dependency = resources.path().join("node/express.js");
+    fs::write(&dependency, "tampered").unwrap();
+    let report = diagnose_project(dir.path(), Some(resources.path()));
+    let checks = report
+        .checks
+        .iter()
+        .filter(|check| check.code == "sharedLibraries")
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 3, "{report:?}");
+    for (index, label) in ["express 5.3.0", "socket.io 4.8.4"].into_iter().enumerate() {
+        assert_eq!(checks[index].status, DiagnosticStatus::Failed, "{report:?}");
+        assert!(checks[index].reason.contains(label), "{report:?}");
+        assert!(
+            checks[index].reason.contains("SHA-256 mismatch"),
+            "{report:?}"
+        );
+    }
+    assert_eq!(checks[2].status, DiagnosticStatus::Passed, "{report:?}");
+    assert!(checks[2].reason.contains("p5 2.3.4"), "{report:?}");
+    assert_eq!(
+        report
+            .inputs
+            .iter()
+            .filter(|input| input.path == "app:shared-libraries/node/express.js")
+            .count(),
+        1
+    );
+
+    fs::write(&dependency, "original").unwrap();
+    catalog["libraries"][2]["files"][0]["sha256"] = "0".repeat(64).into();
+    fs::write(&catalog_path, catalog.to_string()).unwrap();
+    let report = diagnose_project(dir.path(), Some(resources.path()));
+    let outcomes = report
+        .checks
+        .iter()
+        .filter(|check| check.code == "sharedLibraries")
+        .map(|check| check.status)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outcomes,
+        [
+            DiagnosticStatus::Passed,
+            DiagnosticStatus::Failed,
+            DiagnosticStatus::Passed
+        ],
+        "{report:?}"
+    );
+}
+
+#[test]
 fn active_ports_and_internal_artifact_files_never_claim_runtime_or_sound_validation() {
     let dir = tempfile::tempdir().unwrap();
     let performer = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

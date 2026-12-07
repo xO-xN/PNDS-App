@@ -256,6 +256,9 @@ it('filters only listed files, exposes read limits, and locates a trusted file l
     false
   )
   expect(openCreationFileAtLine('editor-project', 'server.ts', 0)).toBe(false)
+  expect(
+    openCreationFileAtLine('editor-project', 'public/score.js', 2, 0)
+  ).toBe(false)
   act(() => {
     expect(openCreationFileAtLine('editor-project', 'public/score.js', 2)).toBe(
       true

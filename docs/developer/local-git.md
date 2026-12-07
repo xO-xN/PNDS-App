@@ -5,8 +5,8 @@ See [merge candidates](./merge-candidates.md) for native ownership, recovery,
 assistant rounds and saved-copy testing; ordinary version navigation below
 continues to use its existing controls.
 
-For editable folder projects, **Version history** next to **PNDS creation
-assistant** opens the comparison file list, version tree and code differences.
+For editable folder projects, **Version history** in the middle workspace
+opens the comparison file list, version tree and code differences.
 **Save current version** opens a separate naming dialog, saves drafts through
 their normal version checks, then records eligible disk changes. The saved
 commit becomes the selected version; the pencil beside its name edits that
@@ -16,8 +16,8 @@ continuing from an older version keeps its history and forks on the next save.
 The advanced **Git status and differences** inspection dialog remains
 available for protected and read-only projects.
 Assistant recovery records are independent and never create a commit.
-Blank and Classic are the only automatic-commit
-exception: generation makes an independent repository and `Initial project`
+Blank, Classic and **Create project from bundle** generate an independent
+repository and `Initial project` automatically
 inside private staging before publication. Any failure leaves the old workspace
 and target untouched. Existing folders never initialize merely by opening them.
 
@@ -609,6 +609,8 @@ I/O failure can leave partially restored working files and reports that fact;
 recorded history and HEAD remain available for recovery.
 
 The UI also requires no drafts, an idle assistant and no runtime operation.
+When disk changes invalidate a review, **Preview again** requests a fresh list
+and token in the same card. A new confirmation is required for that list.
 The native confirmation acquires the shared App/CLI runtime lease through the
 entire restore, closing the start-versus-restore race. Successful restoration
 polls disk through the existing watcher/adoption flow and shows a receipt.

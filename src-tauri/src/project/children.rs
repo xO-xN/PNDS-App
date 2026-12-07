@@ -38,6 +38,8 @@ pub(crate) const ORPHAN_GRACE_WINDOW: Duration = Duration::from_secs(2);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 const SESSION_CHILDREN_FILE: &str = "session-children.json";
+// Registration, teardown and preflight each replace the registry as a whole.
+static CHILD_REGISTRY_UPDATE: Mutex<()> = Mutex::new(());
 
 /// Actual supervised handles, including boot and shutdown while the handle
 /// is temporarily outside SessionInner. Port release holds this lock across
@@ -248,22 +250,24 @@ impl ChildRegistry {
         self.dir.join(SESSION_CHILDREN_FILE)
     }
 
-    pub fn record(&self, pid: u32, marker: String) {
-        let mut children = match self.read() {
-            Ok(children) => children,
-            Err(error) => {
-                log::warn!("Preserving unreadable child ownership record: {error}");
-                return;
-            }
-        };
+    pub(crate) fn has_record(&self, marker: &str) -> Result<bool, String> {
+        Ok(self.read()?.iter().any(|child| child.marker == marker))
+    }
+
+    pub fn record(&self, pid: u32, marker: String) -> Result<(), String> {
+        let _update = CHILD_REGISTRY_UPDATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut children = self.read()?;
         children.retain(|c| c.pid != pid);
         children.push(SessionChild { pid, marker });
-        if let Err(e) = self.write(&children) {
-            log::warn!("Failed to record session child {pid}: {e}");
-        }
+        self.write(&children)
     }
 
     pub fn clear(&self, pid: u32) {
+        let _update = CHILD_REGISTRY_UPDATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut children = match self.read() {
             Ok(children) => children,
             Err(error) => {
@@ -271,7 +275,11 @@ impl ChildRegistry {
                 return;
             }
         };
+        let count = children.len();
         children.retain(|c| c.pid != pid);
+        if children.len() == count {
+            return;
+        }
         if let Err(e) = self.write(&children) {
             log::warn!("Failed to clear session child {pid}: {e}");
         }
@@ -355,6 +363,9 @@ impl ChildRegistry {
     }
 
     fn cleanup_orphans_confirmed(&self, live_session_pids: &HashSet<u32>) -> Result<u32, String> {
+        let _update = CHILD_REGISTRY_UPDATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let path = self.file();
         let children = self.read()?;
 
@@ -364,7 +375,13 @@ impl ChildRegistry {
         let mut survivors: Vec<SessionChild> = Vec::new();
         let mut unresolved = Vec::new();
         for child in &children {
-            if live_session_pids.contains(&child.pid) {
+            let owned_capture = super::audio::capture::is_managed_marker(&child.marker)
+                && MANAGED_CHILD_PIDS
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .iter()
+                    .any(|identity| identity.pid == child.pid);
+            if live_session_pids.contains(&child.pid) || owned_capture {
                 log::debug!("Skipping pid {}: owned by the live session", child.pid);
                 survivors.push(child.clone());
                 continue;
@@ -476,9 +493,28 @@ pub struct SupervisedChild {
     marker: String,
     registered: bool,
     owned_group: bool,
+    audio_capture: Option<std::sync::Arc<super::audio::capture::CaptureRoute>>,
 }
 
 impl SupervisedChild {
+    pub(crate) fn hold_audio_capture(
+        &mut self,
+        capture: std::sync::Arc<super::audio::capture::CaptureRoute>,
+    ) -> Result<(), String> {
+        let needs_early_record = capture.aggregate_marker().is_some();
+        self.audio_capture = Some(capture);
+        if needs_early_record {
+            // Record early so crash recovery can reap a child opening a public
+            // aggregate. Concurrent preflight exempts our in-memory identity.
+            self.try_register()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn audio_capture(&self) -> Option<&super::audio::capture::CaptureRoute> {
+        self.audio_capture.as_deref()
+    }
+
     /// Spawns `cmd` and records ownership immediately (§12): if the App
     /// dies, the next launch's targeted cleanup finds the pid + marker.
     pub fn spawn(
@@ -519,6 +555,7 @@ impl SupervisedChild {
             marker: marker.into(),
             registered: false,
             owned_group: false,
+            audio_capture: None,
         })
     }
 
@@ -538,10 +575,19 @@ impl SupervisedChild {
 
     /// Writes the ownership record now (idempotent).
     pub fn register(&mut self) {
+        if let Err(error) = self.try_register() {
+            let pid = self.identity.pid;
+            log::warn!("Failed to record session child {pid}: {error}");
+        }
+    }
+
+    fn try_register(&mut self) -> Result<(), String> {
         if !self.registered {
-            self.registry.record(self.identity.pid, self.marker.clone());
+            self.registry
+                .record(self.identity.pid, self.marker.clone())?;
             self.registered = true;
         }
+        Ok(())
     }
 
     /// §12 bounded shutdown: SIGTERM → grace window → SIGKILL → confirm.
@@ -562,6 +608,9 @@ impl SupervisedChild {
             ShutdownOutcome::Unconfirmed
         };
         self.settle_registry(outcome);
+        if confirmed {
+            self.audio_capture = None;
+        }
         outcome
     }
 
@@ -572,7 +621,9 @@ impl SupervisedChild {
     fn settle_registry(&mut self, outcome: ShutdownOutcome) {
         match outcome {
             ShutdownOutcome::Confirmed => {
-                if self.registered {
+                // A failed flush after publication can still leave a record
+                // for a capture attempt that was never marked registered.
+                if self.registered || self.audio_capture.is_some() {
                     self.registry.clear(self.identity.pid);
                 }
             }
@@ -699,7 +750,8 @@ mod tests {
         let reg = ChildRegistry::new(dir.path().to_path_buf());
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         let pid = child.id();
-        reg.record(pid, "definitely-not-this-command".into());
+        reg.record(pid, "definitely-not-this-command".into())
+            .unwrap();
 
         assert_eq!(reg.cleanup_orphans(&no_live_session()).unwrap(), 0);
         assert!(child.try_wait().unwrap().is_none(), "must not be killed");
@@ -722,7 +774,7 @@ mod tests {
             .output()
             .unwrap();
         let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        reg.record(pid, "sleep 41".into());
+        reg.record(pid, "sleep 41".into()).unwrap();
 
         assert_eq!(reg.cleanup_orphans(&no_live_session()).unwrap(), 1);
         assert!(!process_alive(pid));
@@ -742,7 +794,7 @@ mod tests {
             .output()
             .unwrap();
         let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        reg.record(pid, "sleep 41".into());
+        reg.record(pid, "sleep 41".into()).unwrap();
 
         let live = HashSet::from([pid]);
         assert_eq!(reg.cleanup_orphans(&live).unwrap(), 0);
@@ -770,7 +822,7 @@ mod tests {
     fn cleanup_ignores_dead_pids_and_removes_record() {
         let dir = tempfile::tempdir().unwrap();
         let reg = ChildRegistry::new(dir.path().to_path_buf());
-        reg.record(4_000_000, "node".into());
+        reg.record(4_000_000, "node".into()).unwrap();
         assert_eq!(reg.cleanup_orphans(&no_live_session()).unwrap(), 0);
         assert!(!reg.file().exists());
     }
@@ -779,14 +831,55 @@ mod tests {
     fn record_and_clear_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let reg = ChildRegistry::new(dir.path().to_path_buf());
-        reg.record(1234, "node server.js".into());
-        reg.record(5678, "scsynth -u 57110".into());
+        reg.record(1234, "node server.js".into()).unwrap();
+        reg.record(5678, "scsynth -u 57110".into()).unwrap();
         assert_eq!(reg.read().unwrap().len(), 2);
 
         reg.clear(1234);
         let remaining = reg.read().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].pid, 5678);
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = ChildRegistry::new(dir.path().to_path_buf());
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for pid in 1..=8 {
+                let (reg, barrier) = (&reg, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    reg.record(pid, format!("fixture-{pid}")).unwrap();
+                });
+            }
+        });
+        assert_eq!(reg.read().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn failed_registration_preserves_the_record_and_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = ChildRegistry::new(dir.path().to_path_buf());
+        let invalid = b"invalid ownership record";
+        std::fs::write(reg.file(), invalid).unwrap();
+        let mut command = Command::new("/usr/bin/true");
+        let mut child = SupervisedChild::spawn_deferred(&reg, "fixture", &mut command).unwrap();
+        child.child().wait().unwrap();
+        assert!(child.try_register().is_err());
+        assert!(!child.registered);
+        assert_eq!(std::fs::read(reg.file()).unwrap(), invalid);
+
+        std::fs::write(reg.file(), b"[]").unwrap();
+        child.try_register().unwrap();
+        assert!(child.registered);
+        assert!(reg.has_record("fixture").unwrap());
+        assert_eq!(
+            child.shutdown(Duration::from_secs(2)),
+            ShutdownOutcome::Confirmed
+        );
+        assert!(!reg.has_record("fixture").unwrap());
     }
 
     // --- SupervisedChild -----------------------------------------------------

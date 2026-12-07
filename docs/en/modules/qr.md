@@ -1,12 +1,15 @@
 # QR Code
 
-The App provides QR, not an addable project module. Open the bottom network popover to view the invitation, copy its URL or scan:
-
-- **Performance mode**: the Host's public performance entry; it waits when idle and participants explicitly enter the current performance.
-- **Creation mode**: the current ready test's actual performer URL, joining that test directly; expanded monitor uses the same entry.
+The App supplies invitation QR codes. Open the network popover in the bottom bar to view, copy or scan the full performer URL.
 
 ## Invitations and valid state
 
-The public performance entry is managed separately from the internal performer port. Creation QR must match the current project and ready test. After stop, restart, switching or entry failure, obtain the address from actual state. Complete URLs retain scheme, host, port, path and query; HTTPS failure is explicit without an HTTP fallback.
+- **Host** shares the ready local performance.
+- **Client** shares the explicitly selected Host. The popover waits while that Host is idle and shows the invitation once the performance is verified.
+- **Creation** shares the ready local test.
 
-Invitation actions do not refresh the project, change sound or alter projection introduction/start state. A QR grants no access to a later performance; entry and confirmation follow the [runtime contract](../reference/browser-participation.md#browser-participation-protocol-1).
+The full URL includes its scheme, host, port, path and query. Use the effective HTTPS invitation when trusted HTTPS is active. Scanning follows the project's own admission rules. [Direct project entry](../reference/browser-participation.md#direct-project-entry)
+
+## Project an invitation
+
+Open the projection window in Host or Client mode. Click **Project invitation QR** beside the popover QR to show the code and the same full URL to the audience. **Hide projected QR** restores the introduction or audience surface. Changing role or selection, ending the performance, or closing the window clears the old code.

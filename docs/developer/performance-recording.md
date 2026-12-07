@@ -90,14 +90,21 @@ including when its physical path or native revision is unchanged. Native activit
 remains globally visible and newer native revisions supersede older reads. A
 stopped or natively unsupported runtime remains disabled.
 
-Pure replay admits no live musical source. An overdub pass admits every
-project-accepted live source, including arrivals after begin. Each has an
-independent recorded ID for this pass and retains the project's reconnect
-identity within it. Reusing a physical device in another pass creates another
-recorded source. Selection remains in the work's page; no device picker or
-readiness gate is added, and the App never chooses score numbers. The old helper
-request `livePerformerId` remains a compatibility path for older controllers;
-the App's new pass controls always use `livePassId`.
+During playback, adapted works can admit live performers, including late joins
+and reconnects. Playback uses the existing App command and time driver. The
+shared helper enables this admission after restore when the work supplies
+`releasePlayback`. `capture` then accepts registered online live sources for
+immediate application with an empty capture result. Healthy playback end calls
+`releasePlayback` to release the recorded sources and hand back the work clock.
+Failed restore and fault cleanup use the full `release` callback. Older helpers
+and works using only the full release callback keep their playback admission policy.
+
+An overdub pass admits every project-accepted live source, including arrivals
+after begin. Each has an independent recorded ID for this pass and retains the
+project's reconnect identity within it. Reusing a physical device in another
+pass creates another recorded source. Selection remains in the work's page. The
+helper accepts `livePerformerId` for older controllers. The App's pass controls
+always use `livePassId`.
 
 III keeps its exclusive musical slots: live sources must not reclaim a slot
 owned by retained replay. Its performer page provides a manual number-change
@@ -130,11 +137,12 @@ native `replayPerformers` before rebuilding contacts through real `start` input.
 Deleting or rerecording a pass can therefore leave the opaque initial snapshot
 intact without restoring that removed pass's held input. An ordinary healthy
 Record stop uses `release:false`, preserving actual live fingers and effects.
-When the next overdub/rerecord begins, the wrapper separately captures true
-current live sources before clearing old replay state, restores retained replay
-and those live contacts, then seeds only the live contacts into the new pass.
-An already held finger can keep moving without a missing start; retained replay
-is never mistaken for another live source.
+For playback that supports live input and for overdub/rerecord, the wrapper
+restores held live contacts separately from the recorded state under their
+original gesture IDs. Existing fingers keep moving after restore. Overdub and
+rerecord seed only the live contacts into the new pass. Normal playback end
+releases the recorded contacts and scoped authored effects while live contacts
+keep their existing IDs.
 
 The shared factory's optional `seed(sourceId)` returns an array of
 `{kind,payload}` events. For pass-based overdub it runs after restore, beside the
@@ -156,8 +164,9 @@ cleanup targets even if richer authored snapshot code fails.
 | Work interface                                                        | Required behavior                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `applyWork(event)`                                                    | Apply real input, action or conducting effects. The event separates `sourceId`, recorded `performerId`, `kind`, `payload` and time: live events use `atMs:null`, replay supplies recorded milliseconds. `join`/`selection` metadata updates membership/selection without triggering the musical action twice. |
-| `restoreWork(initialState, replayPerformers, {liveIds,currentState})` | Restore actual composition/control state, filtering replay membership. Retain only the explicitly supplied true live state needed for overdub; reconstruct held effects through the input path rather than restoring removed pass voices.                                                                     |
+| `restoreWork(initialState, replayPerformers, {liveIds,currentState})` | Restore actual composition and controls for the supplied replay members and current live IDs. Reconstruct held contact effects through the input path.                                                                                                                                                        |
 | `releaseWork()`                                                       | Release actual voices, timers and other work-owned effects. A failure is an error requiring cleanup retry, not evidence that resources were released.                                                                                                                                                         |
+| `releasePlaybackWork(replaySourceIds)`                                | Opt an authored work into live input during playback. At healthy playback end, release work effects for those namespaced sources and return shared transport to the work clock while live sources stay active.                                                                                                |
 | `advanceWork(elapsedMs)`                                              | When the work progresses with time, implement actual progression from recorded play/pause/seek anchors. Recording elapsed includes waiting and pauses and must not be assigned directly to score position. Time-independent contacts need no pretend musical clock callback.                                  |
 | `prepareAction(payload)` / `prepareConductor(payload)`                | Validate and normalize an action before capture; return no event for rejected data. Performer actions retain source admission, while shared conducting uses the effective monitor gate.                                                                                                                       |
 | `selectionFor(sourceId)`                                              | Return the work's actual independent selection or `null`; do not derive it from a socket, device, test-window number or recorded source ID.                                                                                                                                                                   |
@@ -171,10 +180,10 @@ not an alternate simplified work used only by tests.
 
 The monitor's actual `pnds:conduct` handler calls `recording.conduct`, which
 validates through `prepareConductor`, enforces `conductorAllowed`, captures the
-common event with no performer and applies the real work. Pure playback and
+common event with no performer and applies the real work. Playback and
 overdub/rerecord reject manual common conducting there. Identity-owned performer
-actions use their own admission/capture/application path and remain available to
-admitted overdub sources. A hidden or disabled UI button is not the gate.
+actions use their own admission and application path during follow-along playback
+and overdub.
 
 ### Work data versions and existing recordings
 
@@ -221,12 +230,12 @@ operation. These error-then-cleanup acknowledgments depend on the existing singl
 native `RecordingManager` serializing its operation, not independent competing
 management clients.
 
-Mode/cleanup notifications are emitted only when mode or cleanup epoch changes,
-not on every native poll/drive. Pure playback suppresses new local starts;
-current server admission remains authoritative. Connection/identity loss still
-cancels owned input, but a mode notice never globally clears current gestures.
-Playback restore and completed/failed releases identify the actual released live
-performer and gesture IDs; the page cancels only matching contacts. Pending IDs
+Mode/cleanup notifications are emitted when mode or cleanup epoch changes. The
+player page uses `pnds:recording.liveInputAllowed` to gate new starts, and the
+server enforces actual admission. Sensor adapters can use `liveInputAllowed` for
+their page-level send gate. Connection or identity loss still cancels owned input.
+When an operation clears live contacts, it identifies the released performer and
+gesture IDs so the page cancels only matching contacts. Pending IDs
 survive a failed restore's subsequent cleanup. Even FIFO-delayed old playback,
 end and new-record notices therefore cannot cancel a successor gesture or add
 that cancel to the new pass. Ordinary Record stop leaves its held input available
@@ -246,7 +255,9 @@ native/device acceptance remain separate results.
 ## List and pass management
 
 The user-approved A popover is the App recording interface. It opens to the
-project recording list, with a maximum height of 420 px. The header and toolbar
+running project's recording list or the open Creation workspace's list, with a
+maximum height of 420 px. When neither is open, the entry is disabled after any
+active recording operation finishes. The header and toolbar
 remain fixed while the record list scrolls internally. Each 44 px row shows only
 its recording time. Its full row is the open target and owns one hover/focus
 background; the overlaid delete cross appears on hover or focus within the row.
@@ -267,14 +278,43 @@ alive; native snapshot `projectPath` and `recordId` associate it with its projec
 and detail view. Arrival order of events and initial status replies must not
 infer ownership from whichever project the UI currently shows.
 
-Record and pass deletion use the same row for confirmation. The first click
-arms that exact record/pass under its project owner and reveals a red background
-from left to right over 180 ms, retaining the row DOM. The confirmation text is
-aligned to the trailing edge, just before the delete icon. A second click in that row
-commits deletion. Esc, an outside press, window blur, panel closure, owner change
-or a new active/busy operation cancels the armed state. There is no additional
-confirmation block below the list. Active records and their passes cannot be
-deleted, enforced under the native operation lock as well as in the UI.
+Successful New recording, Play from beginning, Overdub and Rerecord actions
+dismiss the popover opening that started the operation with a 180 ms opacity-only
+fade. Brutal and reduced motion close immediately. Radix retains the content
+until the exit animation ends. The fading panel ignores pointer input.
+Apply the begin result's detail selection on the next open to keep the outgoing
+content stable during the fade. If the user closes and reopens the popover while
+startup is pending, show the active detail within that open popover. The detail
+selection must still match the current project and Creation workspace identity.
+Capture the panel's current height before closing and retain it only during
+the exit, including when native activity replaces the empty-list message with
+the current-record row. Each close measures again, so a quickly reopened detail
+does not reuse the former list's height.
+Refresh the catalog for project/workspace changes, explicit mutations and the
+transition from an active operation to idle. Starting a pass does not change the
+published catalog and must not trigger a reread. Keep the initial in-flight
+catalog read valid when an active operation is restored. The native catalog
+lookup performs filesystem work synchronously; calling it during begin can
+block AppKit painting long enough to skip every intermediate fade frame.
+Dismiss only after the current owner's native begin result succeeds without an
+error. Pending and failed starts retain their controls and error feedback.
+While a native operation is active, the bottom-bar status and elapsed time
+stay visible even if the idle entry is hidden in Settings. Clicking this temporary
+entry opens the active detail. At completion the idle visibility preference
+applies again. With the idle entry enabled, the opened popover remains available
+after native completion.
+Stop/save, discard, import/export, reveal in Finder, deletion and list/detail
+navigation retain the panel for continued record management. Radix's normal
+close behavior returns keyboard focus to the recording entry.
+
+The first click on the record or pass delete button arms that exact target under
+its project owner and reveals the row's red background from left to right over
+180 ms. The time or pass name stays in place. The same delete button shows the
+confirmation text before its icon and is the only control that commits deletion.
+Activating the record time opens its detail and cancels the armed state. Esc, an
+outside press, focus leaving the row, window blur, panel closure, owner change or
+a new active/busy operation also cancels it. The UI and native operation lock
+protect active records and their passes.
 
 Import uses the native multi-file picker or native file-drop events for
 `.pndsrecord` and legacy `.json` files. Both paths send each file through the

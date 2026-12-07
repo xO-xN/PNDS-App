@@ -103,12 +103,28 @@ async fn exercise_ranges(app: &AppHandle, socket: &UdpSocket, destination: (Ipv4
     .await;
     await_shell(
         app,
-        "JSON.stringify(!!document.querySelector('.controller-mapping-range'))",
+        r#"JSON.stringify((() => {
+          const editor = document.querySelector('.controller-mapping-range');
+          if (!editor) return false;
+          const action = editor.closest('li').querySelector(':scope > button').getBoundingClientRect();
+          const editorRect = editor.getBoundingClientRect();
+          const fields = [...editor.querySelectorAll('input[type=number]')].map(input => input.getBoundingClientRect());
+          return Math.abs(action.right - editorRect.right) < 1
+            && action.bottom <= editorRect.top
+            && fields.every((field, index) => field.height > 0
+              && field.height === fields[0].height && field.top === fields[index - index % 2].top);
+        })())"#,
     )
     .await;
-    shell(app, "(() => {const form = document.querySelector('.controller-mapping-range'); for (const [name,value] of Object.entries({inputMax:100,targetMin:20,targetMax:80})) form.elements[name].value=String(value); form.querySelector('[role=switch]').click()})();JSON.stringify(true)").await;
-    await_shell(app, "JSON.stringify(document.querySelector('.controller-mapping-range [role=switch]').getAttribute('aria-checked')==='true')").await;
-    shell(app, "document.querySelector('.controller-mapping-range button[type=submit]').click();JSON.stringify(true)").await;
+    edit_range_fields(
+        app,
+        ".controller-mapping-range",
+        json!({"inputMax":100,"targetMin":20,"targetMax":80}),
+    )
+    .await;
+    shell(app, "document.querySelector('.controller-mapping-range [name=targetMax]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));JSON.stringify(true)").await;
+    await_shell(app, "JSON.stringify(globalThis.fixtureControllerSnapshot()?.mappings.some(({range})=>range?.inputMax===100&&range?.targetMin===20&&range?.targetMax===80&&!range?.reversed))").await;
+    shell(app, "document.querySelector('.controller-mapping-range [role=switch]').click();JSON.stringify(true)").await;
     await_shell(app, "JSON.stringify(globalThis.fixtureControllerSnapshot()?.mappings.some(({range})=>range?.inputMax===100&&range?.targetMin===20&&range?.targetMax===80&&range?.reversed))").await;
     shell(
         app,
@@ -131,8 +147,12 @@ async fn exercise_lan(app: &AppHandle, loopback: &UdpSocket, port: u16) {
     let sender = UdpSocket::bind((lan_ip, 0)).unwrap();
     let wrong_sender = "192.0.2.99";
 
-    edit_lan_source(app, wrong_sender).await;
-    apply_osc_settings(app).await;
+    shell(
+        app,
+        "globalThis.fixtureOpenControllerSettings();JSON.stringify(true)",
+    )
+    .await;
+    enable_lan(app).await;
     await_shell(
         app,
         "JSON.stringify(!!document.querySelector('#controller-osc-settings [role=alert]') && !globalThis.fixtureControllerSnapshot()?.preferences.osc.lanEnabled)",
@@ -142,7 +162,8 @@ async fn exercise_lan(app: &AppHandle, loopback: &UdpSocket, port: u16) {
     send_number(loopback, (Ipv4Addr::LOCALHOST, port), "/fader", 50.0);
     await_score(app, "JSON.stringify(globalThis.controllerFaderInput===50)").await;
     drop(blocker);
-    apply_osc_settings(app).await;
+    enable_lan(app).await;
+    edit_lan_source(app, wrong_sender).await;
     await_lan_source(app, wrong_sender).await;
 
     arm_switch(app).await;
@@ -155,7 +176,6 @@ async fn exercise_lan(app: &AppHandle, loopback: &UdpSocket, port: u16) {
     .await;
     toggle_learning(app, false).await;
     edit_lan_source(app, &lan_ip.to_string()).await;
-    apply_osc_settings(app).await;
     await_lan_source(app, &lan_ip.to_string()).await;
 
     arm_switch(app).await;
@@ -184,6 +204,19 @@ async fn exercise_lan(app: &AppHandle, loopback: &UdpSocket, port: u16) {
     await_score(app, "JSON.stringify(!document.getElementById('fixture-osc-switch').checked && globalThis.controllerSwitchChanges===2 && globalThis.controllerFaderInput===80)").await;
 }
 
+async fn enable_lan(app: &AppHandle) {
+    await_shell(
+        app,
+        r#"JSON.stringify((() => {
+          const lan = document.querySelector('#controller-osc-lan[aria-checked="false"]:enabled');
+          if (!lan) return false;
+          lan.click();
+          return true;
+        })())"#,
+    )
+    .await;
+}
+
 async fn edit_lan_source(app: &AppHandle, sender: &str) {
     shell(
         app,
@@ -192,25 +225,11 @@ async fn edit_lan_source(app: &AppHandle, sender: &str) {
     .await;
     await_shell(
         app,
-        "JSON.stringify(!!document.querySelector('#controller-osc-lan'))",
+        "JSON.stringify(!!document.querySelector('#controller-osc-senders:enabled'))",
     )
     .await;
-    shell(app, "(() => {const lan=document.querySelector('#controller-osc-lan'); if(lan.getAttribute('aria-checked')==='false')lan.click()})();JSON.stringify(true)").await;
-    await_shell(
-        app,
-        "JSON.stringify(!!document.querySelector('#controller-osc-senders'))",
-    )
-    .await;
-    shell(app, &format!("(() => {{const input=document.querySelector('#controller-osc-senders');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,{sender:?});input.dispatchEvent(new Event('input',{{bubbles:true}}))}})();JSON.stringify(true)")).await;
-}
-
-async fn apply_osc_settings(app: &AppHandle) {
-    await_shell(
-        app,
-        "JSON.stringify(!!document.querySelector('#controller-osc-settings button[type=submit]:not(:disabled)'))",
-    )
-    .await;
-    shell(app, "document.querySelector('#controller-osc-settings button[type=submit]').click();JSON.stringify(true)").await;
+    shell(app, &format!("(() => {{const input=document.querySelector('#controller-osc-senders');input.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,{sender:?});input.dispatchEvent(new Event('input',{{bubbles:true}}))}})();JSON.stringify(true)")).await;
+    shell(app, "document.querySelector('#controller-osc-senders').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));JSON.stringify(true)").await;
 }
 
 async fn await_lan_source(app: &AppHandle, sender: &str) {
@@ -238,9 +257,16 @@ async fn arm_switch(app: &AppHandle) {
 }
 
 pub(in super::super) async fn toggle_learning(app: &AppHandle, learning: bool) {
-    shell(
+    // The snapshot can update before the button's command finishes.
+    let previous = !learning;
+    await_shell(
         app,
-        "document.querySelector('.desktop-controller-mapping').click();JSON.stringify(true)",
+        &format!(r#"JSON.stringify((() => {{
+          const button = document.querySelector('.desktop-controller-mapping[aria-pressed="{previous}"]:enabled');
+          if (!button) return false;
+          button.click();
+          return true;
+        }})())"#),
     )
     .await;
     await_shell(

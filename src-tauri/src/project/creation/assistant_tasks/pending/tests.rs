@@ -448,11 +448,25 @@ fn pending_image_reuses_identical_target_and_restores_the_inbox_after_reopening(
     };
     fixture.completion.targets[0].version = Some(version);
     fixture.complete(true).unwrap();
-    assert!(fixture
+    assert_eq!(
+        fixture
+            .access
+            .list_pending_media(&fixture.identity, &protection)
+            .unwrap(),
+        vec![image.clone()]
+    );
+    let batch = fixture
         .access
-        .list_pending_media(&fixture.identity, &protection)
-        .unwrap()
-        .is_empty());
+        .list_integrated_pending_media(&fixture.identity, &fixture.data, &protection)
+        .unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(
+        fixture
+            .access
+            .clear_integrated_pending_media(&fixture.identity, &batch, &fixture.data, &protection,)
+            .unwrap(),
+        1
+    );
     let private = fixture.root.join(".pnds-creation");
     let image_body = private.join("pending-media").join(&image.id);
     assert_eq!(
@@ -1008,11 +1022,31 @@ fn pending_mixed_audio_adoption_restores_originals_and_protects_later_changes() 
     ));
     assert_eq!(unverified.sources.len(), 1);
     assert_eq!(unverified.media_sources.as_ref().unwrap().len(), 2);
-    assert!(fixture
+    assert_eq!(
+        fixture
+            .access
+            .list_pending_media(&fixture.identity, &protection)
+            .unwrap()
+            .len(),
+        2
+    );
+    let integrated = fixture
         .access
-        .list_pending_media(&fixture.identity, &protection)
-        .unwrap()
-        .is_empty());
+        .list_integrated_pending_media(&fixture.identity, &fixture.data, &protection)
+        .unwrap();
+    assert_eq!(integrated.len(), 2);
+    assert_eq!(
+        fixture
+            .access
+            .clear_integrated_pending_media(
+                &fixture.identity,
+                &integrated,
+                &fixture.data,
+                &protection,
+            )
+            .unwrap(),
+        2
+    );
     let mut reopened = CreationAccess::default();
     let identity = reopened
         .open(&fixture.root, &protection)

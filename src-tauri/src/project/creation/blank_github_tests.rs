@@ -41,8 +41,8 @@ fn commit(root: &Path, message: &str) {
     git(root, &["commit", "--no-gpg-sign", "-m", message]);
 }
 
-fn export_candidate(root: &Path) -> String {
-    let tag = blank::github_template::export(root).unwrap();
+fn export_candidate(root: &Path, mode: crate::types::AudioMode) -> String {
+    let tag = blank::github_template::export(root, mode).unwrap();
     assert!(!root.join(".git").exists());
     git(root, &["init", "-b", "main"]);
     commit(root, "Candidate Blank snapshot");
@@ -72,11 +72,11 @@ fn initialize(root: &Path, name: &str) {
 fn github_blank_template_exports_a_reproducible_tagged_tree() {
     let temp = tempfile::tempdir().unwrap();
     let candidate = temp.path().join("candidate");
-    let tag = export_candidate(&candidate);
-    assert_eq!(tag, "pnds-blank-v1.7.0");
+    let tag = export_candidate(&candidate, crate::types::AudioMode::Internal);
+    assert_eq!(tag, "pnds-blank-v1.7.2");
     assert_eq!(
         json(&candidate, "docs/template-source.json")["version"],
-        "1.7.0"
+        "1.7.2"
     );
     assert_eq!(
         json(&candidate, "manifest.json")["id"],
@@ -96,14 +96,16 @@ fn github_blank_template_exports_a_reproducible_tagged_tree() {
         assert!(guide.contains("`pnds-project`"));
     }
     assert_eq!(
-        blank::github_template::export(&candidate).unwrap_err().code,
+        blank::github_template::export(&candidate, crate::types::AudioMode::Internal)
+            .unwrap_err()
+            .code,
         CreationErrorCode::TargetExists
     );
     let tagged_tree = git(&candidate, &["rev-parse", &format!("{tag}^{{tree}}")]);
 
     let exported_again = temp.path().join("fresh-export");
     assert_eq!(
-        blank::github_template::export(&exported_again).unwrap(),
+        blank::github_template::export(&exported_again, crate::types::AudioMode::Internal).unwrap(),
         tag
     );
     git(&exported_again, &["init", "-b", "main"]);
@@ -125,9 +127,28 @@ fn github_blank_template_exports_a_reproducible_tagged_tree() {
 
 #[test]
 fn github_blank_template_initializes_previews_and_opens_the_same_project() {
+    use crate::types::AudioMode;
+    for mode in [AudioMode::Internal, AudioMode::External, AudioMode::None] {
+        exercise_github_blank(mode);
+    }
+}
+
+fn exercise_github_blank(mode: crate::types::AudioMode) {
     let temp = tempfile::tempdir().unwrap();
     let candidate = temp.path().join("candidate");
-    let tag = export_candidate(&candidate);
+    let tag = export_candidate(&candidate, mode);
+    let source = json(&candidate, "docs/template-source.json");
+    assert_eq!(source["version"], "1.7.2");
+    assert_eq!(source["audioMode"], mode.as_str());
+    assert_eq!(tag, "pnds-blank-v1.7.2");
+    assert_eq!(
+        json(&candidate, "manifest.json")["audio"]["supportedModes"],
+        serde_json::json!([mode])
+    );
+    assert_eq!(
+        candidate.join("supercollider").exists(),
+        mode == crate::types::AudioMode::Internal
+    );
     let tagged_tree = git(&candidate, &["rev-parse", &format!("{tag}^{{tree}}")]);
     let archive = temp.path().join("snapshot.tar");
     run(Command::new("git")
@@ -158,7 +179,7 @@ fn github_blank_template_initializes_previews_and_opens_the_same_project() {
     assert_ne!(manifest["id"], json(&second, "manifest.json")["id"]);
     assert_eq!(manifest["name"], SCORE_NAME);
     assert_eq!(manifest["description"], "An evening score.");
-    assert_eq!(manifest["audio"]["defaultMode"], "internal");
+    assert_eq!(manifest["audio"]["defaultMode"], mode.as_str());
     let package = json(&first, "package.json");
     assert_eq!(package["name"], id);
     assert_eq!(package["author"], "Ada Chen");
@@ -254,7 +275,7 @@ fn preview_without_host(root: &Path, libraries: &Path, id: &str) {
     let mut command = Command::new("npm");
     command
         .current_dir(root)
-        .args(["start", "--", "--audio-mode", "none"])
+        .args(["run", "preview:score"])
         .env_remove("PNDS_SHARED_LIBRARIES")
         .env_remove("PNDS_RUNTIME_PORTS")
         .stdout(Stdio::null())
@@ -295,7 +316,7 @@ fn preview_without_host(root: &Path, libraries: &Path, id: &str) {
             std::thread::sleep(Duration::from_millis(25));
         };
         assert_eq!(health["projectId"], id);
-        assert_eq!(health["audioMode"], "none");
+        assert_eq!(health["audioMode"], manifest["audio"]["defaultMode"]);
         assert_eq!(health["audio"]["status"], "disabled");
         let page = client
             .get(format!("http://127.0.0.1:{port}/"))

@@ -102,8 +102,8 @@ export function selectionIsRunningCard(
 export const sessionConnectionAddress = (state: SessionState): string | null =>
   state.sessionHostAddress ?? state.sessionLanIp ?? state.lanIp
 
-/** §6.4: every new session's master starts at 80%. */
-export const DEFAULT_SESSION_VOLUME = 80
+/** §7.5: every new session uses unity master gain. */
+export const DEFAULT_SESSION_VOLUME = 100
 
 /** #140: the trusted-HTTPS entry's resting state — no entry, no URL.
  * The backend snapshot always carries the field; this is the pre-boot
@@ -192,15 +192,11 @@ interface SessionState {
   dnsMapping: DnsMappingState
   /** OSC target reported by the backend (internal: dynamic; external: §6.6). */
   oscTarget: string | null
-  /** Master volume percent (§6.4; every new session starts at 80). */
+  /** Master volume percent (§7.5). */
   volume: number
-  /** v1.2.2 (#30): click-to-mute state. Session-only — never written to
-   * preferences, so a performance machine always reopens at the known
-   * 80% default. Dragging the slider to 0 counts as muted; above 0
-   * releases the mute. */
+  /** Click-to-mute state for the current session. A volume of 0 is muted. */
   muted: boolean
-  /** Volume to restore on unmute — the last non-zero volume (0 = none
-   * recorded; unmute then falls back to the 80% default). */
+  /** Last non-zero volume to restore on unmute. A value of 0 uses the session default. */
   prevVolume: number
   /** Incremented to force the monitor iframe to reload (sidebar refresh,
    * ⌘⇧R). Also rides the iframe URL as the `_r` cache-buster: WKWebView's
@@ -249,6 +245,8 @@ interface SessionState {
   setLanIp: (ip: string) => void
   setLanAddresses: (ips: string[]) => void
   setVolume: (percent: number) => void
+  /** Latest External fader gesture while its UDP send is queued or in flight. */
+  externalVolumeInput: number | null
   /** v1.2.2 (#30): click-mute round-trip. Returns the volume the master
    * synth should receive (0 when muting, the restored value when
    * unmuting) — the caller forwards it to setMasterVolume. */
@@ -256,12 +254,10 @@ interface SessionState {
   setOutputDevice: (device: string) => void
   setChannelPlan: (plan: SessionState['channelPlan'], device: string) => void
   setOscTargetInput: (target: string) => void
-  /** §10.3 five-stage loading animation dot (1–5, 0 = idle). */
+  /** Native startup milestone: 0 idle, 1 preparing, 2 internal audio booted, 3 server spawned, 4 ready. */
   startupStage: number
   /** §9.3/§10.3: incremented every time a NEW loading session begins.
-   * Keying the loading screen by it guarantees a Retry restarts the logo
-   * animation from its first stage with fresh random colours instead of
-   * resuming the failed run's animation. */
+   * Keying the loading screen by it gives each retry a fresh entrance and reveal timer. */
   runId: number
   /** True when the user has changed a config setting since the session
    * last committed; the Change button turns yellow. */
@@ -348,6 +344,7 @@ export const useSessionStore = create<SessionState>()(set => ({
   outputDevice: 'System default',
   channelPlan: null,
   oscTargetInput: '127.0.0.1:3333',
+  externalVolumeInput: null,
   startupStage: 0,
   runId: 0,
   pendingChanges: false,
@@ -431,6 +428,11 @@ export const useSessionStore = create<SessionState>()(set => ({
         dnsMapping: snapshot.dnsMapping ?? DNS_MAPPING_OFF,
         oscTarget: snapshot.oscTarget,
         volume: snapshot.volume,
+        externalVolumeInput:
+          snapshot.status === 'ready' &&
+          snapshot.runtimeGeneration === state.latestSnapshot?.runtimeGeneration
+            ? state.externalVolumeInput
+            : null,
         // v1.2.2 (#30): mute is session-only — every new run returns to
         // the backend's known default, never to the previous run's mute.
         muted: newRun ? false : state.muted,
@@ -532,6 +534,7 @@ export const useSessionStore = create<SessionState>()(set => ({
       volume: DEFAULT_SESSION_VOLUME,
       muted: false,
       prevVolume: 0,
+      externalVolumeInput: null,
       startupStage: 0,
       monitorLoaded: false,
       monitorLoadTimedOut: false,

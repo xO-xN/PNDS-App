@@ -152,7 +152,10 @@ describe('creation reading workspace', () => {
   })
 
   it('opens a real directory selection, reads and finds text, and opens Finder through the trusted identity', async () => {
-    vi.mocked(open).mockResolvedValueOnce('/draft')
+    vi.mocked(commands.pickProjectOrBundle).mockResolvedValueOnce({
+      status: 'ok',
+      data: '/draft',
+    })
     vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
       status: 'ok',
       data: first,
@@ -171,7 +174,9 @@ describe('creation reading workspace', () => {
     expect(home).toHaveAttribute('data-creation-home')
     expect(home.parentElement?.querySelector('aside')).not.toBeInTheDocument()
     fireEvent.click(
-      within(home).getByRole('button', { name: 'Open folder project' })
+      within(home).getByRole('button', {
+        name: 'Open project folder or bundle',
+      })
     )
     fireEvent.click(
       await screen.findByRole('treeitem', { name: 'public/score.js' })
@@ -211,6 +216,138 @@ describe('creation reading workspace', () => {
     expect(commands.beginAssistantRequest).not.toHaveBeenCalled()
   })
 
+  it('opens a selected .pnds in the reading workspace without importing or running it', async () => {
+    const archive = '/Downloads/Score 1.3.pnds'
+    vi.mocked(commands.pickProjectOrBundle).mockResolvedValueOnce({
+      status: 'ok',
+      data: archive,
+    })
+    vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        ...first,
+        project: {
+          ...first.project,
+          identity: 'bundle-view',
+          source: 'bundle',
+        },
+      },
+    })
+    vi.mocked(commands.readCreationFile).mockResolvedValue({
+      status: 'ok',
+      data: { kind: 'text', text: '// shipped performer', version: 'v1' },
+    })
+    render(
+      <>
+        <CreationView />
+        <DesktopBar />
+      </>
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Open project folder or bundle' })
+    )
+    fireEvent.click(
+      await screen.findByRole('treeitem', { name: 'public/score.js' })
+    )
+    await findEditorWithText('// shipped performer')
+    expect(commands.prepareCreationProject).toHaveBeenCalledWith(archive)
+    expect(commands.readCreationFile).toHaveBeenCalledWith(
+      'bundle-view',
+      'public/score.js'
+    )
+    expect(commands.installBundle).not.toHaveBeenCalled()
+    expect(commands.startCreationProject).not.toHaveBeenCalled()
+  })
+
+  it('keeps the current draft available after a corrupt bundle is selected', async () => {
+    const archive = '/Downloads/corrupt.pnds'
+    useCreationStore.setState({ workspace: first })
+    vi.mocked(commands.readCreationFile).mockResolvedValueOnce({
+      status: 'ok',
+      data: { kind: 'text', text: '// saved', version: 'v1' },
+    })
+    vi.mocked(commands.pickProjectOrBundle).mockResolvedValueOnce({
+      status: 'ok',
+      data: archive,
+    })
+    vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+      status: 'error',
+      error: { code: 'invalidProject', detail: 'Corrupt bundle' },
+    })
+    render(<CreationView />)
+    fireEvent.click(creationFileButton('public/score.js'))
+    editText(await findEditorWithText('// saved'), '// unsaved draft')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Switch to another project' })
+    )
+    await userEvent.click(
+      await screen.findByRole('menuitem', {
+        name: 'Open project folder or bundle',
+      })
+    )
+    await waitFor(() =>
+      expect(commands.prepareCreationProject).toHaveBeenCalledExactlyOnceWith(
+        archive
+      )
+    )
+    await waitFor(() => expect(useCreationStore.getState().opening).toBe(false))
+    expect(editorWithText('// unsaved draft')).toBeVisible()
+    expect(commands.closeCreationProject).not.toHaveBeenCalled()
+    expect(commands.stopProject).not.toHaveBeenCalled()
+  })
+
+  it('creates an editable project in the chosen parent from the displayed bundle', async () => {
+    const archived = {
+      ...first,
+      project: {
+        ...first.project,
+        identity: 'bundle-view',
+        source: 'bundle' as const,
+      },
+    }
+    useCreationStore.setState({ workspace: archived })
+    vi.mocked(open)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('/new-scores')
+    vi.mocked(commands.createProjectFromBundle).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        ...first,
+        project: {
+          ...first.project,
+          identity: 'fork',
+          root: '/new-scores/draft-pnds',
+        },
+        initialGitHead: 'initial',
+      },
+    })
+    render(
+      <>
+        <CreationView />
+        <DesktopBar />
+      </>
+    )
+
+    const create = screen.getByRole('button', {
+      name: 'Create project from bundle',
+    })
+    expect(screen.getByText('Read-only · .pnds bundle')).toBeVisible()
+    await userEvent.click(create)
+    expect(commands.createProjectFromBundle).not.toHaveBeenCalled()
+    expect(screen.getByText('Read-only · .pnds bundle')).toBeVisible()
+
+    await userEvent.click(create)
+    await screen.findByRole('button', { name: 'Version history' })
+    expect(commands.createProjectFromBundle).toHaveBeenCalledExactlyOnceWith(
+      'bundle-view',
+      '/new-scores',
+      'draft-pnds'
+    )
+    expect(screen.queryByText('Read-only · .pnds bundle')).toBeNull()
+    expect(commands.startCreationProject).not.toHaveBeenCalled()
+  })
+
   it('keeps the launch actions together on the empty creation home', async () => {
     useCreationStore.setState({ recentPaths: [] })
     render(<CreationView />)
@@ -223,7 +360,7 @@ describe('creation reading workspace', () => {
     ).toBeVisible()
     expect(home.getByText('No recent creations yet.')).toBeVisible()
     expect(
-      home.getByRole('button', { name: 'Open folder project' })
+      home.getByRole('button', { name: 'Open project folder or bundle' })
     ).toBeEnabled()
     expect(
       home.getByRole('button', { name: 'Clone from GitHub…' })
@@ -481,7 +618,9 @@ describe('creation reading workspace', () => {
       </>
     )
     await creationProjectAction('Switch to another project')
-    await screen.findByText('Read-only · installed .pnds bundle')
+    await within(
+      screen.getByRole('menu', { name: 'Switch to another project' })
+    ).findByText('Read-only · .pnds bundle')
     fireEvent.keyDown(
       screen.getByRole('menu', { name: 'Switch to another project' }),
       { key: 'Escape' }
@@ -503,7 +642,9 @@ describe('creation reading workspace', () => {
     })
     await userEvent.click(projectMenu)
     expect(
-      await screen.findByRole('menuitem', { name: 'Open folder project' })
+      await screen.findByRole('menuitem', {
+        name: 'Open project folder or bundle',
+      })
     ).toBeVisible()
     expect(
       screen.getByRole('menuitem', { name: 'Generate .pnds' })

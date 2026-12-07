@@ -118,7 +118,7 @@ async fn native_document_survives_public_client_discovery_and_network_revocation
     same_document(
         &first,
         &probe(directory.path(), &mut child, step).await,
-        410,
+        200,
     );
     release.send(()).unwrap();
     assert_eq!(client.poll().await.phase, ClientPhase::Open);
@@ -131,7 +131,7 @@ async fn native_document_survives_public_client_discovery_and_network_revocation
     for (status, body, expected) in [
         (503, "unavailable", ClientPhase::Disconnected),
         (200, "invalid json", ClientPhase::Error),
-        (200, r#"{"protocolVersion":2}"#, ClientPhase::Error),
+        (200, r#"{"protocolVersion":1}"#, ClientPhase::Error),
     ] {
         *host.metadata_response.lock().unwrap() = Some((status, body.into()));
         let failed = client.poll().await;
@@ -139,7 +139,7 @@ async fn native_document_survives_public_client_discovery_and_network_revocation
         assert_eq!(failed.page_url, opened.page_url);
         step += 1;
         let preserved = probe(directory.path(), &mut child, step).await;
-        same_document(&first, &preserved, 410);
+        same_document(&first, &preserved, 200);
         *host.metadata_response.lock().unwrap() = None;
         assert_eq!(client.poll().await.phase, ClientPhase::Open);
         step += 1;

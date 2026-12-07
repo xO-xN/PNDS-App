@@ -1,12 +1,19 @@
 import { create } from 'zustand'
-import { commands, expectOk } from '@/lib/tauri-bindings'
+import i18n from '@/i18n/config'
+import {
+  commands,
+  expectOk,
+  type TerminalQuitOwner,
+} from '@/lib/tauri-bindings'
 import { useCreationStore } from '@/store/creation-store'
 import { useCreationMergeStore } from '@/store/creation-merge-store'
 import { useCreationReadingStore } from '@/store/creation-reading-store'
-import type {
-  ProjectTerminalSurface,
-  TerminalSurfaceState,
-} from '@/lib/project-terminal-surface'
+import { projectTerminalPaths } from '@/lib/project-terminal-paths'
+import { projectTerminalFileLinks } from '@/lib/project-terminal-links'
+import { openCreationFileAtLine } from '@/lib/creation-editor-navigation'
+import type { TerminalActivity } from '@/lib/project-terminal-activity'
+import type { TerminalSearchResult } from '@/lib/project-terminal-search'
+import type * as TerminalSurfaceModule from '@/lib/project-terminal-surface'
 
 type Phase =
   | 'idle'
@@ -18,6 +25,7 @@ type Phase =
   | 'closing'
   | 'ended'
 interface CreationTerminalState {
+  generation: number
   identity: string | null
   sessionId: string | null
   phase: Phase
@@ -25,26 +33,86 @@ interface CreationTerminalState {
   exitCode: number | null
   /** Includes an unconfirmed startup/cleanup owner, not just a live shell. */
   hasSession: boolean
+  activity: TerminalActivity
   leavePending: boolean
 }
 export const useCreationTerminalStore = create<CreationTerminalState>()(() => ({
+  generation: 0,
   identity: null,
   sessionId: null,
   phase: 'idle',
   error: null,
   exitCode: null,
   hasSession: false,
+  activity: 'unknown',
   leavePending: false,
 }))
-let surface: ProjectTerminalSurface | null = null
+
+export function reportedCreationTerminalActivity(
+  state: CreationTerminalState,
+  identity: string
+) {
+  return state.identity === identity &&
+    state.hasSession &&
+    state.phase === 'running' &&
+    (state.activity === 'working' || state.activity === 'blocked')
+    ? state.activity
+    : null
+}
+let surface: TerminalSurfaceModule.ProjectTerminalSurface | null = null
 let parent: HTMLElement | null = null
 let viewVisible = false
-let request = 0
 let opening: Promise<void> | null = null
 let closing: Promise<boolean> | null = null
 let failedEnd = false
 let openIntent: { identity: string; revision: number } | null = null
 const leaveRequests = new Set<object>()
+
+export function pendingCreationTerminalOpen(): Promise<void> | null {
+  return opening
+}
+
+/** The main document can reload while Rust still owns a terminal session. */
+export function adoptRetainedCreationTerminal(
+  owner: TerminalQuitOwner
+): boolean {
+  const terminal = useCreationTerminalStore.getState()
+  if (terminal.hasSession)
+    return (
+      terminal.identity === owner.identity &&
+      (terminal.sessionId === null || terminal.sessionId === owner.sessionId)
+    )
+  useCreationTerminalStore.setState({
+    generation: terminal.generation + 1,
+    identity: owner.identity,
+    sessionId: owner.sessionId,
+    hasSession: true,
+    phase: 'error',
+    error: i18n.t('creation.terminal.retainedOwner'),
+    exitCode: null,
+    activity: 'unknown',
+  })
+  return true
+}
+
+/** A delayed lookup must not restore a session that was already ended. */
+export async function syncRetainedCreationTerminal(
+  isCurrent: () => boolean
+): Promise<boolean> {
+  const before = useCreationTerminalStore.getState()
+  if (before.hasSession) return isCurrent()
+  const owner = expectOk(await commands.getProjectTerminalQuitOwner())
+  if (!isCurrent()) return false
+  const current = useCreationTerminalStore.getState()
+  if (before.generation !== current.generation)
+    return (
+      !!owner &&
+      current.hasSession &&
+      current.identity === owner.identity &&
+      current.sessionId === owner.sessionId
+    )
+  return !owner || adoptRetainedCreationTerminal(owner)
+}
 
 /** Hold admission through the whole context change, including later I/O. */
 export function blockCreationTerminalOpen(): () => void {
@@ -87,6 +155,67 @@ export function showCreationTerminal(identity: string): boolean {
   return true
 }
 
+export function canPasteCreationTerminalFiles(
+  identity: string,
+  host: HTMLElement
+): boolean {
+  const owned = useCreationTerminalStore.getState()
+  return (
+    canUseCreationTerminal(identity) &&
+    viewVisible &&
+    parent === host &&
+    host.isConnected &&
+    owned.identity === identity &&
+    owned.phase === 'running' &&
+    !!surface &&
+    owned.sessionId === surface.sessionId
+  )
+}
+
+/** Native file drops use the same bounded, bracketed paste as text input. */
+export function pasteCreationTerminalFiles(
+  identity: string,
+  host: HTMLElement,
+  paths: readonly string[]
+): boolean {
+  if (!canPasteCreationTerminalFiles(identity, host) || !surface) return false
+  const text = projectTerminalPaths(paths)
+  if (!text) return false
+  surface.paste(text)
+  surface.focus()
+  return true
+}
+
+export function watchCreationTerminalSearch(
+  identity: string,
+  host: HTMLElement,
+  query: string,
+  onResult: (result: TerminalSearchResult) => void
+): (() => void) | undefined {
+  if (
+    parent !== host ||
+    !viewVisible ||
+    !host.isConnected ||
+    useCreationTerminalStore.getState().identity !== identity ||
+    useCreationStore.getState().workspace?.project.identity !== identity
+  )
+    return
+  return surface?.search?.watch(query, onResult)
+}
+
+export function moveCreationTerminalSearch(
+  identity: string,
+  direction: 1 | -1
+): void {
+  if (viewVisible && useCreationTerminalStore.getState().identity === identity)
+    surface?.search?.move(direction)
+}
+
+export function focusCreationTerminal(identity: string): void {
+  if (viewVisible && useCreationTerminalStore.getState().identity === identity)
+    surface?.focus()
+}
+
 export async function openCreationTerminal(
   identity: string,
   host: HTMLElement
@@ -98,24 +227,28 @@ export async function openCreationTerminal(
   if (opening) return opening
   if (surface || previous.hasSession || closing) return
   failedEnd = false
-  const token = ++request
+  const generation = previous.generation + 1
   useCreationTerminalStore.setState({
+    generation,
     identity,
     sessionId: null,
     phase: 'opening',
     error: null,
     exitCode: null,
     hasSession: true,
+    activity: 'unknown',
   })
+  const sameRequest = () =>
+    useCreationTerminalStore.getState().generation === generation
   const current = () =>
-    token === request &&
+    sameRequest() &&
     parent === host &&
     host.isConnected &&
     useCreationStore.getState().active &&
     useCreationStore.getState().workspace?.project.identity === identity
-  const state = (value: TerminalSurfaceState) => {
+  const state = (value: TerminalSurfaceModule.TerminalSurfaceState) => {
     if (
-      token !== request ||
+      !sameRequest() ||
       useCreationTerminalStore.getState().identity !== identity
     )
       return
@@ -129,25 +262,36 @@ export async function openCreationTerminal(
       sessionId: value.sessionId,
       exitCode: 'exitCode' in value ? value.exitCode : null,
       error: value.status === 'error' ? value.error : null,
+      activity: 'unknown',
     })
   }
   opening = (async () => {
+    let surfaceModule: typeof TerminalSurfaceModule | undefined
     try {
-      const { createProjectTerminalSurface } =
-        await import('@/lib/project-terminal-surface')
+      surfaceModule = await import('@/lib/project-terminal-surface')
       if (!current()) return
-      const created = await createProjectTerminalSurface(
+      const created = await surfaceModule.createProjectTerminalSurface(
         host,
         identity,
         undefined,
-        state
+        state,
+        (sessionId, activity) => {
+          const owned = useCreationTerminalStore.getState()
+          if (
+            current() &&
+            owned.identity === identity &&
+            owned.sessionId === sessionId &&
+            owned.phase === 'running'
+          )
+            useCreationTerminalStore.setState({ activity })
+        }
       )
       if (!current()) {
         created.dispose()
         expectOk(
           await commands.closeProjectTerminal(identity, created.sessionId)
         )
-        if (token === request)
+        if (sameRequest())
           useCreationTerminalStore.setState({
             phase: 'ended',
             sessionId: null,
@@ -156,10 +300,64 @@ export async function openCreationTerminal(
         return
       }
       surface = created
+      let catalog: { root: string; paths: string[] } | null = null
+      let inventory: unknown
+      created.terminal.registerLinkProvider(
+        projectTerminalFileLinks(
+          created.terminal,
+          () => {
+            const workspace = useCreationStore.getState().workspace
+            if (workspace?.project.identity !== identity || !sameRequest())
+              return null
+            if (
+              inventory !== workspace.files ||
+              catalog?.root !== workspace.project.root
+            ) {
+              inventory = workspace.files
+              catalog = {
+                root: workspace.project.root,
+                paths: workspace.files
+                  .filter(file => file.kind === 'text')
+                  .map(file => file.path),
+              }
+            }
+            return catalog
+          },
+          (path, line, column) => {
+            if (
+              sameRequest() &&
+              surface === created &&
+              viewVisible &&
+              canUseCreationTerminal(identity) &&
+              useCreationReadingStore.getState().view === 'terminal'
+            )
+              openCreationFileAtLine(identity, path, line, column)
+          }
+        )
+      )
       created.setVisible(viewVisible)
       if (viewVisible) created.focus()
     } catch (error) {
-      if (token !== request) return
+      if (!sameRequest()) return
+      if (
+        surfaceModule &&
+        error instanceof surfaceModule.ProjectTerminalOpenError &&
+        error.reason.code === 'conflict'
+      ) {
+        // A frontend reload can leave the native PTY under its previous issued
+        // identity. Keep the authoritative conflict target for explicit End;
+        // querying it with the current project's identity loses that target.
+        const owner = error.reason
+        useCreationTerminalStore.setState({
+          identity: owner.identity,
+          sessionId: owner.id,
+          phase: 'error',
+          error: owner.detail,
+          exitCode: owner.exitCode,
+          hasSession: true,
+        })
+        return
+      }
       let sessionId = useCreationTerminalStore.getState().sessionId
       let hasSession = true
       try {
@@ -169,6 +367,7 @@ export async function openCreationTerminal(
       } catch {
         // An unavailable query is not evidence that native ownership ended.
       }
+      if (!sameRequest()) return
       useCreationTerminalStore.setState({
         phase: 'error',
         error: String(error),
@@ -178,7 +377,7 @@ export async function openCreationTerminal(
     } finally {
       opening = null
       if (
-        token === request &&
+        sameRequest() &&
         useCreationTerminalStore.getState().phase === 'opening'
       )
         useCreationTerminalStore.setState({ phase: 'ended', hasSession: false })
@@ -216,6 +415,7 @@ export function releaseCreationTerminalView(
     surface?.dispose()
     surface = null
     parent = null
+    useCreationTerminalStore.setState({ activity: 'unknown' })
   })
 }
 
@@ -245,18 +445,22 @@ export async function endCreationTerminal(identity: string): Promise<boolean> {
   if (!owned.hasSession) return true
   if (owned.identity !== identity) return false
   failedEnd = false
-  useCreationTerminalStore.setState({ phase: 'closing', error: null })
+  useCreationTerminalStore.setState({
+    phase: 'closing',
+    error: null,
+    activity: 'unknown',
+  })
   const retire = () => {
     surface?.dispose()
     surface = null
-    ++request
     failedEnd = false
-    useCreationTerminalStore.setState({
+    useCreationTerminalStore.setState(state => ({
+      generation: state.generation + 1,
       phase: 'ended',
       sessionId: null,
       error: null,
       hasSession: false,
-    })
+    }))
   }
   closing = (async () => {
     try {

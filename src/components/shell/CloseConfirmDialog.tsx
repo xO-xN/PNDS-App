@@ -75,12 +75,13 @@ export function CloseConfirmDialog() {
           <AlertDialogAction
             autoFocus
             disabled={busy || pending || modePhase !== 'idle'}
+            aria-busy={busy || undefined}
             onClick={event => {
               event.preventDefault()
               void confirmClose()
             }}
           >
-            {t('close.stopAndHide')}
+            {t(busy ? 'close.stopping' : 'close.stopAndHide')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

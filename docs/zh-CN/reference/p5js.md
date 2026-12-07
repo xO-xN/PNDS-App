@@ -26,7 +26,7 @@ app.get('/shared/p5.js', (_request, response) => response.sendFile(shared.path))
 
 Express 的 `app` 由工程创建；本片段不创建或安装依赖。使用 Node 标准库也可读取该入口后返回
 JavaScript。手机不能读取 Mac 的绝对文件路径，
-也不应使用 `file://` 或 CDN。相对 URL 保留[浏览器确认前缀](./runtime-contract.md#浏览器演奏接入协议-1295)；动态资源使用 `PNDS_PARTICIPATION.resource(relative)`。可信 HTTPS 网关沿用工程路由。
+也不应使用 `file://` 或 CDN。相对 URL 从当前工程来源解析。可信 HTTPS 网关沿用工程路由。[工程直连](./runtime-contract.md#工程直连)
 
 p5 2.3.4 是当前确切共享版本。旧 sketch 的加载、图片、输入与时序需要作者验证并适配；
 加入引用不会修改 sketch。断公网冷打开后须确认实际绘制与输入，再检查刷新、重启、关停

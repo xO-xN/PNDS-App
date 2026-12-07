@@ -257,6 +257,7 @@ describe('preflight request ownership through the shared open flow', () => {
         sessionStatus: 'ready',
         sessionProjectPath: '/a',
         projectName: a.name,
+        volume: 80,
       })
       const lateSnapshot = deferred<SnapshotResult>()
       const latePrefs = deferred<PreferencesResult>()

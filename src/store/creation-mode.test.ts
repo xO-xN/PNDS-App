@@ -325,7 +325,106 @@ describe('confirmed mode handoff', () => {
     expect(commands.setMainPerformanceKeyOwner).not.toHaveBeenCalled()
   })
 
-  it.each(['bundle', 'utility', 'readOnlyFolder'] as const)(
+  it('opens the actual running bundle after the reviewed generation stops', async () => {
+    const runningBundle = {
+      ...workspace,
+      project: { ...workspace.project, source: 'bundle' as const },
+    }
+    useProjectStore.setState({ currentProject: selectedProject })
+    vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+      status: 'ok',
+      data: runningBundle,
+    })
+    vi.mocked(commands.stopProjectGeneration).mockImplementationOnce(
+      async () => {
+        vi.mocked(commands.getCreationRuntime).mockResolvedValue({
+          status: 'ok',
+          data: idleRuntime,
+        })
+        vi.mocked(commands.commitCreationProject).mockResolvedValue({
+          status: 'ok',
+          data: idleRuntime,
+        })
+        return { status: 'ok', data: true }
+      }
+    )
+    await useCreationStore.getState().prepareModeSwitch()
+    expect(commands.prepareCreationProject).toHaveBeenCalledExactlyOnceWith(
+      '/A'
+    )
+    expect(commands.stopProjectGeneration).not.toHaveBeenCalled()
+
+    expect(await useCreationStore.getState().commitModeSwitch()).toBe(true)
+    expect(commands.stopProjectGeneration).toHaveBeenCalledExactlyOnceWith('7')
+    expect(commands.commitCreationProject).toHaveBeenCalledExactlyOnceWith(
+      'A-read',
+      '8'
+    )
+    expect(useCreationStore.getState().workspace).toEqual(runningBundle)
+    expect(commands.startCreationProject).not.toHaveBeenCalled()
+  })
+
+  it('holds an explicitly selected bundle read-only after confirming the end of another performance', async () => {
+    const selectedBundle = {
+      ...selectedWorkspace,
+      project: { ...selectedWorkspace.project, source: 'bundle' as const },
+    }
+    vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+      status: 'ok',
+      data: selectedBundle,
+    })
+    vi.mocked(confirm).mockResolvedValueOnce(true)
+    vi.mocked(commands.stopProjectGeneration).mockImplementationOnce(
+      async () => {
+        vi.mocked(commands.getCreationRuntime).mockResolvedValue({
+          status: 'ok',
+          data: idleRuntime,
+        })
+        vi.mocked(commands.commitCreationProject).mockResolvedValue({
+          status: 'ok',
+          data: idleRuntime,
+        })
+        return { status: 'ok', data: true }
+      }
+    )
+    await useCreationStore.getState().prepareModeSwitch('/B')
+    expect(
+      await useCreationStore
+        .getState()
+        .commitModeSwitch(0, false, { confirmRuntimeStop: true })
+    ).toBe(true)
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(commands.stopProjectGeneration).toHaveBeenCalledExactlyOnceWith('7')
+    expect(useCreationStore.getState().workspace).toEqual(selectedBundle)
+  })
+
+  it('refuses a stale idle selection before entering the creation workspace', async () => {
+    useSessionStore.getState().resetSession()
+    useProjectStore.setState({ currentProject: selectedProject })
+    vi.mocked(commands.getCreationRuntime).mockResolvedValue({
+      status: 'ok',
+      data: idleRuntime,
+    })
+    vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        ...selectedWorkspace,
+        project: { ...selectedWorkspace.project, source: 'bundle' },
+      },
+    })
+    await useCreationStore.getState().prepareModeSwitch()
+    useProjectStore.setState({
+      currentProject: { ...selectedProject, path: '/C' },
+    })
+    expect(await useCreationStore.getState().commitModeSwitch()).toBe(false)
+    expect(commands.closeCreationProject).toHaveBeenCalledExactlyOnceWith(
+      'B-read'
+    )
+    expect(commands.commitCreationProject).not.toHaveBeenCalled()
+    expect(useCreationStore.getState().active).toBe(false)
+  })
+
+  it.each(['utility', 'readOnlyFolder'] as const)(
     'rejects an explicit %s target without ending the running project',
     async source => {
       useProjectStore.setState({ currentProject: selectedProject })
@@ -402,7 +501,7 @@ describe('confirmed mode handoff', () => {
     expect(commands.hidePerformerQr).not.toHaveBeenCalled()
   })
 
-  it.each(['bundle', 'utility', 'readOnlyFolder'] as const)(
+  it.each(['utility', 'readOnlyFolder'] as const)(
     'ends a %s runtime only after confirmation and enters the creation home',
     async source => {
       vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({

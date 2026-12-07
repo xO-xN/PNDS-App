@@ -181,6 +181,7 @@ fn blank_project_is_complete_localized_and_prepared_without_replacing_the_old_wo
         author: "Composer".into(),
         description: "A new piece.".into(),
         locale: "zh-CN".into(),
+        audio_mode: None,
         git_name: None,
         git_email: None,
     };
@@ -311,11 +312,7 @@ fn blank_project_is_complete_localized_and_prepared_without_replacing_the_old_wo
     );
     assert_eq!(
         manifest.audio.supported_modes,
-        [
-            crate::types::AudioMode::Internal,
-            crate::types::AudioMode::External,
-            crate::types::AudioMode::None
-        ]
+        [crate::types::AudioMode::Internal]
     );
     assert_eq!(manifest.audio.output_channels, 2);
     crate::project::bundle::validate_packable_with_libraries(&root, Some(&shared_libraries()))
@@ -344,7 +341,8 @@ fn blank_project_is_complete_localized_and_prepared_without_replacing_the_old_wo
     let provenance: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(root.join("docs/template-source.json")).unwrap())
             .unwrap();
-    assert_eq!(provenance["version"], "1.7.0");
+    assert_eq!(provenance["version"], "1.7.2");
+    assert_eq!(provenance["audioMode"], "internal");
     for role in ["monitor", "performer"] {
         let page = fs::read_to_string(root.join(format!("public/{role}.html"))).unwrap();
         assert!(page.contains("href=\"./style.css\""));
@@ -396,6 +394,7 @@ fn blank_readme_has_a_default_language_fallback_and_only_creator_content() {
                     author: String::new(),
                     description: String::new(),
                     locale: locale.into(),
+                    audio_mode: None,
                     git_name: None,
                     git_email: None,
                 },
@@ -482,6 +481,7 @@ fn blank_requires_verified_default_libraries_before_publishing_and_preserves_the
         author: String::new(),
         description: String::new(),
         locale: "en".into(),
+        audio_mode: None,
         git_name: None,
         git_email: None,
     };
@@ -519,6 +519,7 @@ fn blank_preview_recipe_binds_saved_literals_and_distinguishes_authored_files_fr
             author: String::new(),
             description: String::new(),
             locale: locale.into(),
+            audio_mode: None,
             git_name: None,
             git_email: None,
         };
@@ -534,7 +535,7 @@ fn blank_preview_recipe_binds_saved_literals_and_distinguishes_authored_files_fr
             .content_paths
             .is_empty());
         let guide = fs::read_to_string(root.join("docs/implementation.md")).unwrap();
-        assert!(guide.contains("1.7.0") && !guide.contains("{{templateVersion}}"));
+        assert!(guide.contains("1.7.2") && !guide.contains("{{templateVersion}}"));
         let example = |language: &str| {
             guide
                 .split(&format!("```{language}\n"))
@@ -610,6 +611,7 @@ fn blank_creation_refuses_existing_targets_protected_roots_escape_and_permission
         author: String::new(),
         description: String::new(),
         locale: "en".into(),
+        audio_mode: None,
         git_name: None,
         git_email: None,
     };
@@ -701,6 +703,7 @@ fn concurrent_blank_creations_publish_exactly_one_complete_project_without_repla
                     author: String::new(),
                     description: String::new(),
                     locale: "en".into(),
+                    audio_mode: None,
                     git_name: None,
                     git_email: None,
                 };
@@ -1952,6 +1955,7 @@ fn unicode_work_folders_keep_independent_ascii_manifest_and_package_ids() {
         author: "Composer".into(),
         description: "".into(),
         locale: "zh-CN".into(),
+        audio_mode: None,
         git_name: Some("Git Composer".into()),
         git_email: Some("composer@example.com".into()),
     };

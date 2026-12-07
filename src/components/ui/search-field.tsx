@@ -11,8 +11,9 @@ type SearchFieldProps = Omit<
   value: string
   onValueChange: (value: string) => void
   'aria-label': string
-  variant?: 'primary' | 'secondary'
+  variant?: 'primary' | 'secondary' | 'inset'
   size?: 'sm' | 'md'
+  clearable?: boolean
 }
 
 /** Search chrome only: callers retain filtering, shortcuts and result navigation. */
@@ -21,6 +22,7 @@ export function SearchField({
   onValueChange,
   variant = 'primary',
   size = 'md',
+  clearable = true,
   className,
   ref,
   disabled,
@@ -58,7 +60,7 @@ export function SearchField({
         type="button"
         className="pnds-search-field__clear"
         aria-label={t('search.clear')}
-        hidden={!value || readOnly}
+        hidden={!clearable || !value || readOnly}
         disabled={disabled}
         onClick={() => {
           onValueChange('')

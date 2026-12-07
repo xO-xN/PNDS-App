@@ -68,8 +68,49 @@ describe('Sidebar project list (v1.2.2, issue #29)', () => {
       preflightStatus: 'idle',
       preflightError: null,
       manifestProjectNames: {},
+      bundleIdentities: {},
+      bundleVersionChoices: {},
     })
     useSessionStore.getState().resetSession()
+  })
+
+  describe('project versions', () => {
+    it('reserves the version control for grouped bundles across hover, selection and Command', () => {
+      const older = {
+        path: '/installed/v1',
+        id: 'installed',
+        name: 'Installed',
+        version: '1.0.0',
+      }
+      const newer = { ...older, path: '/installed/v2', version: '2.0.0' }
+      const single = {
+        ...older,
+        id: 'solo',
+        path: '/installed/solo',
+        version: '3.1.0',
+      }
+      useProjectStore.setState({
+        currentProject: { path: FIRST_PATH, manifest },
+        recentProjectPaths: [FIRST_PATH, single.path, older.path, newer.path],
+        bundleIdentities: Object.fromEntries(
+          [older, newer, single].map(member => [member.path, member])
+        ),
+      })
+      render(<Sidebar variant="static" />)
+      const picker = screen.getByRole('button', {
+        name: 'Versions for Installed (2.0.0)',
+      })
+      fireEvent.mouseEnter(screen.getByTitle(single.path))
+      act(() => useKeyboardStore.getState().setCommandKeyPressed(true))
+      expect(screen.getByText('2.0.0')).toBeVisible()
+      expect(picker).toContainElement(screen.getByText('2.0.0'))
+      for (const path of [FIRST_PATH, single.path]) {
+        const card = screen.getByTitle(path).closest('[data-project-path]')
+        expect(card?.querySelector('.desktop-project-version')).toBeNull()
+        expect(card?.querySelectorAll('button')).toHaveLength(1)
+      }
+      expect(commands.preflightProject).not.toHaveBeenCalled()
+    })
   })
 
   describe('the import entry', () => {
@@ -159,11 +200,11 @@ describe('Sidebar project list (v1.2.2, issue #29)', () => {
       })
       render(<Sidebar variant="static" />)
 
-      // The column's real geometry: 26px top inset, 57px cards, 4px gap.
-      pinCardBox(screen.getByTestId('current-project-card'), 26, 57)
+      // The column's real geometry: 26px top inset, 56px cards, 4px gap.
+      pinCardBox(screen.getByTestId('current-project-card'), 26, 56)
       const secondCard = screen.getAllByTestId('project-entry')[0]
       if (!secondCard) throw new Error('Expected a second project card')
-      pinCardBox(secondCard, 87, 57)
+      pinCardBox(secondCard, 86, 56)
 
       // Actual arrow navigation follows the same animated geometry as clicks.
       const sidebar = screen.getByTestId('sidebar')
@@ -176,8 +217,8 @@ describe('Sidebar project list (v1.2.2, issue #29)', () => {
       })
 
       const pill = screen.getByTestId('card-selection-pill')
-      expect(pill.style.transform).toBe('translateY(87px)')
-      expect(pill.style.height).toBe('57px')
+      expect(pill.style.transform).toBe('translateY(86px)')
+      expect(pill.style.height).toBe('56px')
       expect(pill.style.opacity).toBe('1')
       // Both cards sit in this view — the move animates with the class
       // transition (no inline override).
@@ -216,7 +257,7 @@ describe('Sidebar project list (v1.2.2, issue #29)', () => {
       // path). The old anchor is not in this view: the pill must snap
       // into place, not slide up from the previous view's offsets.
       const folderCard = screen.getByTestId('project-entry')
-      pinCardBox(folderCard, 26, 57)
+      pinCardBox(folderCard, 26, 56)
       act(() => {
         useProjectStore.setState({
           currentProject: { path: SECOND_PATH, manifest },
@@ -412,15 +453,15 @@ describe('Sidebar project list (v1.2.2, issue #29)', () => {
         name: /pnds score 1/i,
       })
       const errorBadge = within(cardB).getByTestId('card-preflight-error')
-      // The error icon precedes the title in the DOM (left slot), so it
-      // can never crowd out the ✕ on the right.
+      // The error remains visible beside the title.
       expect(
         titleButton.compareDocumentPosition(errorBadge) &
           Node.DOCUMENT_POSITION_PRECEDING
       ).toBeTruthy()
 
+      fireEvent.contextMenu(cardB)
       await userEvent.click(
-        within(cardB).getByRole('button', { name: /remove from history/i })
+        screen.getByRole('menuitem', { name: 'Remove project card' })
       )
       const state = useProjectStore.getState()
       expect(state.recentProjectPaths).toEqual([FIRST_PATH])

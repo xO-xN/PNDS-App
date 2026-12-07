@@ -1,6 +1,7 @@
 //! UI-thread-owned native project documents. Project pages receive no Tauri IPC.
 use super::*;
 use crate::controller_mapping::page as controller;
+use crate::events::ClientPointerEdge;
 use block2::{DynBlock, RcBlock};
 use objc2::{
     msg_send,
@@ -39,7 +40,8 @@ struct Page {
     input_blocked: bool,
     closed: bool,
     focus_requested: bool,
-    last_edge: Cell<i8>,
+    last_edge: Cell<Option<ClientPointerEdge>>,
+    score_pressed: Cell<bool>,
     guest_interacting: Cell<bool>,
     panel: Option<Retained<NSOpenPanel>>,
     controller: Option<controller::PageBridge>,
@@ -484,6 +486,7 @@ pub(super) fn create<R: Runtime>(
             .as_ref()
             .map(|bounds| frame(&parent, &shell, bounds))
             .unwrap_or_else(|| compositor::shell_frame(&parent, &shell, None));
+        let initial = compositor::paint_frame(initial, parent.isFlipped());
         let view: Retained<AnyObject> =
             msg_send![allocated,initWithFrame:initial,configuration:&*configuration];
         let _: () = msg_send![&*view,setNavigationDelegate:&*delegate];
@@ -517,7 +520,8 @@ pub(super) fn create<R: Runtime>(
                     input_blocked: false,
                     closed: false,
                     focus_requested: false,
-                    last_edge: Cell::new(0),
+                    last_edge: Cell::new(None),
+                    score_pressed: Cell::new(false),
                     guest_interacting: Cell::new(false),
                     panel: None,
                     controller: controller_bridge,
@@ -565,8 +569,10 @@ pub(super) fn show<R: Runtime>(
                         && region.width >= bounds.width && region.height >= bounds.height
                 });
                 let frame = frame(&page.parent, &page.shell, &bounds);
+                let flipped = page.parent.isFlipped();
+                let paint = compositor::paint_frame(frame, flipped);
                 page.viewport=Some((bounds.viewport_width,bounds.viewport_height));
-                let _: () = msg_send![&*page.view,setFrame:frame];
+                let _: () = msg_send![&*page.view,setFrame:paint];
                 let _: () = msg_send![&*page.view,setPageZoom:frame.size.width/bounds.page_width];
                 let _: () = msg_send![&*page.view,setAlphaValue:bounds.opacity];
                 let _: () = msg_send![&*page.view,setWantsLayer:Bool::YES];
@@ -575,7 +581,7 @@ pub(super) fn show<R: Runtime>(
                     let _: () = msg_send![layer,setMasksToBounds:Bool::YES];
                     let _: () = msg_send![layer,setCornerRadius:bounds.corner_radius*frame.size.width/bounds.width];
                 }
-                occlusion::apply(&page.view, &bounds, frame)?;
+                occlusion::apply(&page.view, &bounds, frame, flipped)?;
                 let _: () = msg_send![&*page.view,setHidden:Bool::NO];
                 page.visible = true;
             } else {
@@ -841,10 +847,27 @@ pub(super) fn fixture_click(label: &str, x: f64, y: f64) -> Result<Value, String
         unsafe {
             let window:Retained<NSWindow>=msg_send![&*page.view,window];
             let host=compositor::shell_frame(&page.parent,&page.shell,page.viewport);
-            let point=NSPoint::new(host.origin.x+x,host.origin.y+if page.parent.isFlipped(){y}else{host.size.height-y});
-            let hit:*mut AnyObject=msg_send![&*page.parent,hitTest:point];
-            let native_hit=if hit.is_null(){false}else{let native:Bool=msg_send![hit,isDescendantOf:&*page.view];native.as_bool()};
-            let hit_class=if hit.is_null(){"nil".into()}else{(&*hit).class().name().to_string_lossy().into_owned()};
+            let content_point = NSPoint::new(
+                host.origin.x + x,
+                host.origin.y + if page.parent.isFlipped() { y } else { host.size.height - y },
+            );
+            let point = page.parent.convertPoint_toView(content_point, None);
+            // AppKit's native titlebar is a sibling of the content view.
+            // Hit-test from the window frame so native controls participate.
+            let content = window.contentView().ok_or("Window content view missing")?;
+            let frame = content.superview().unwrap_or(content);
+            let hit_point = frame.superview().map_or(point, |parent| {
+                parent.convertPoint_fromView(point, None)
+            });
+            let hit = frame.hitTest(hit_point);
+            let native_hit = hit.as_deref().is_some_and(|view| {
+                let native: Bool = msg_send![view, isDescendantOf: &*page.view];
+                native.as_bool()
+            });
+            let hit_class = hit.as_deref().map_or_else(
+                || "nil".into(),
+                |view| view.class().name().to_string_lossy().into_owned(),
+            );
             let app:Retained<AnyObject>=msg_send![AnyClass::get(c"NSApplication").ok_or("NSApplication missing")?,sharedApplication];
             let class=AnyClass::get(c"NSEvent").ok_or("NSEvent missing")?;
             // NSButton.mouseDown tracks synchronously until a queued mouseUp.

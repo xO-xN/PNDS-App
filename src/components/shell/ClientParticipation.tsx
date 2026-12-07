@@ -1,10 +1,10 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { notifications } from '@/lib/notifications'
-import { ArrowRight, LoaderCircle, Monitor, Server } from 'lucide-react'
+import { ArrowRight, Monitor, Server } from 'lucide-react'
 import type {
-  ClientError,
   ClientHostInfo,
   ClientLanNode,
   ClientSnapshot,
@@ -24,6 +24,10 @@ import { sameProjectReadme } from '@/components/readme/project-readme-preview'
 import { ReadingTransition } from '@/components/readme/ReadingTransition'
 import { WelcomeScreen } from '@/components/welcome'
 import { parseReadmeCoverPage } from '@/lib/readme-cover-page'
+import {
+  clientProjectionUrl,
+  selectedProjectionPerformance,
+} from '@/lib/projection-participation'
 import {
   isSessionLive,
   isSessionBusy,
@@ -55,67 +59,239 @@ function confirmedPerformanceEnded(snapshot: ClientSnapshot): boolean {
   )
 }
 
+type ClientNotice =
+  | 'hostChanged'
+  | 'changed'
+  | 'ended'
+  | 'projectIncompatible'
+  | 'incompatible'
+  | 'invalidMetadata'
+  | 'unreachable'
+  | 'cleanupFailed'
+  | 'failed'
+
+function selectClientFeedback(
+  state: ReturnType<typeof useClientParticipationStore.getState>
+) {
+  const { snapshot, selectedAddress, selectedHostId, selectedHost, error } =
+    state
+  const { phase, host, activeHost, expectedHostId, pageUrl } = snapshot
+  if (
+    state.inspectPending ||
+    phase === 'inspecting' ||
+    (phase === 'connecting' && !error) ||
+    (phase === 'leaving' && !error)
+  )
+    return null
+  const candidate = selectClientCandidate(state)
+  // An explicit successful address check supersedes earlier entry errors.
+  const failure = error ?? (pageUrl || !selectedHost ? snapshot.error : null)
+  const replacement =
+    (phase === 'confirm' || phase === 'changed') &&
+    host &&
+    expectedHostId &&
+    host.hostId !== expectedHostId
+      ? host.nodeName
+      : null
+  const addressReused =
+    error?.code === 'participation.errors.changed' &&
+    !!selectedAddress &&
+    !!selectedHostId &&
+    !selectedHost
+  let notice: ClientNotice
+  if (phase === 'cleanupFailed' || (phase === 'leaving' && error))
+    notice = 'cleanupFailed'
+  else if (
+    confirmedPerformanceEnded(snapshot) ||
+    (!pageUrl && !selectedHost && phase === 'ended')
+  )
+    notice = 'ended'
+  else if (replacement || addressReused) notice = 'hostChanged'
+  else if (
+    failure?.code === HOST_UNAVAILABLE ||
+    (!failure && phase === 'disconnected')
+  )
+    notice = 'unreachable'
+  else if (failure?.code === 'participation.errors.incompatible')
+    notice = 'incompatible'
+  else if (failure?.code === 'participation.errors.invalidMetadata')
+    notice = 'invalidMetadata'
+  else if (
+    failure?.code === 'participation.errors.adaptation' ||
+    candidate?.performance?.supportsPerformerUrl === false
+  )
+    notice = 'projectIncompatible'
+  else if (failure?.code === 'participation.errors.changed') notice = 'changed'
+  else if (failure || (phase === 'error' && !selectedHost)) notice = 'failed'
+  else return null
+
+  const useSelection =
+    !!selectedAddress && (notice !== 'unreachable' || !!error)
+  const address = useSelection ? selectedAddress : snapshot.address
+  const hostId = useSelection
+    ? addressReused
+      ? null
+      : selectedHostId
+    : (expectedHostId ??
+      host?.hostId ??
+      (pageUrl ? activeHost?.hostId : null) ??
+      null)
+  let retry: 'leave' | 'join' | 'inspect' | null = null
+  if (notice === 'cleanupFailed') retry = 'leave'
+  else if (notice === 'failed' && candidate?.performance?.supportsPerformerUrl)
+    retry = 'join'
+  else if (
+    address &&
+    (addressReused ||
+      (notice === 'ended' && !pageUrl) ||
+      (notice === 'changed' && !candidate?.performance?.supportsPerformerUrl) ||
+      !['hostChanged', 'changed', 'ended'].includes(notice))
+  )
+    retry = 'inspect'
+  const detail = notice === 'ended' ? null : (failure?.detail ?? null)
+  return {
+    notice,
+    replacement,
+    detail,
+    code: failure?.code ?? null,
+    retry,
+    address,
+    hostId,
+    owner: JSON.stringify([
+      notice,
+      pageUrl,
+      candidateKey(notice === 'ended' ? activeHost : candidate),
+      address,
+      hostId,
+      failure?.code,
+      detail,
+    ]),
+  }
+}
+
 export function ClientConnectionToast() {
   const { t } = useTranslation()
-  const unavailable = useClientParticipationStore(
-    state => (state.error ?? state.snapshot.error)?.code === HOST_UNAVAILABLE
-  )
+  const feedback = useClientParticipationStore(useShallow(selectClientFeedback))
   const activeKey = useClientParticipationStore(state =>
     state.snapshot.pageUrl && state.snapshot.activeHost?.performance
       ? candidateKey(state.snapshot.activeHost)
       : null
   )
-  const ended = useClientParticipationStore(state =>
-    confirmedPerformanceEnded(state.snapshot)
-  )
-  const reportedEnd = useRef<{ key: string; toast: string | number } | null>(
-    null
+  const ended = useRef<string | null>(null)
+  const showingEnd = useRef(false)
+  const toastId = useRef<string | number | null>(null)
+  const dismiss = useEffectEvent(() => {
+    const id = toastId.current
+    toastId.current = null
+    if (id !== null) toast.dismiss(id)
+  })
+  useEffect(
+    () => () => {
+      dismiss()
+    },
+    []
   )
   useEffect(() => {
-    if (!unavailable) return
-    const id = toast.error(t('participation.ui.unreachableTitle'), {
-      id: 'client-connection-unavailable',
-      className: 'client-connection-toast',
-      description: t('participation.ui.unreachableHelp'),
-    })
-    return () => {
-      toast.dismiss(id)
+    if (ended.current !== activeKey) ended.current = null
+    if (!feedback) {
+      showingEnd.current = false
+      dismiss()
+      return
     }
-  }, [t, unavailable])
-  useEffect(() => {
-    if (reportedEnd.current && reportedEnd.current.key !== activeKey) {
-      toast.dismiss(reportedEnd.current.toast)
-      reportedEnd.current = null
-    }
-    if (unavailable && !ended && reportedEnd.current)
-      toast.dismiss(reportedEnd.current.toast)
-    if (ended && activeKey && !reportedEnd.current) {
-      reportedEnd.current = {
-        key: activeKey,
-        toast: toast.info(t('participation.ui.endedTitle'), {
-          className: 'client-connection-toast',
-          description: t('participation.ui.endedHelp'),
-        }),
-      }
-    }
-  }, [t, unavailable, activeKey, ended])
-  return null
-}
 
-function ParticipationFailure({ failure }: { failure: ClientError | null }) {
-  const { t } = useTranslation()
-  if (!failure) return null
-  return (
-    <div className="participation-failure">
-      <p role="alert">{t(failure.code)}</p>
-      {failure.detail && (
-        <details>
-          <summary>{t('participation.errorDetails')}</summary>
-          <pre>{failure.detail}</pre>
-        </details>
-      )}
-    </div>
-  )
+    const { notice, replacement, detail, code, retry, owner } = feedback
+    const title = t(`participation.ui.${notice}Title`)
+    const help =
+      notice === 'hostChanged' && replacement
+        ? t('participation.ui.hostChangedNamed', { name: replacement })
+        : notice === 'failed' && code
+          ? t(code)
+          : t(`participation.ui.${notice}Help`)
+    // Sonner publishes dismissals on the next frame. A toast opened after
+    // recovery or retry needs a new ID so an earlier dismissal cannot hit it.
+    const forget = ({ id }: { id: string | number }) => {
+      if (toastId.current === id) toastId.current = null
+    }
+    const options = {
+      id: toastId.current ?? undefined,
+      className: 'client-connection-toast',
+      onDismiss: forget,
+      onAutoClose: forget,
+      description: detail ? (
+        <>
+          <div>{help}</div>
+          <details key={owner} className="client-toast-details">
+            <summary className="pnds-focus-ring">
+              {t('participation.errorDetails')}
+            </summary>
+            <pre>{detail}</pre>
+          </details>
+        </>
+      ) : (
+        help
+      ),
+    }
+    if (notice === 'ended' && activeKey) {
+      if (ended.current === activeKey) {
+        if (!showingEnd.current) dismiss()
+        return
+      }
+      ended.current = activeKey
+      showingEnd.current = true
+      toastId.current = toast.info(title, {
+        ...options,
+        duration: 4000,
+        dismissible: true,
+        closeButton: true,
+        action: undefined,
+      })
+      return
+    }
+    showingEnd.current = false
+    const persistent = !!retry || !!detail
+    const show =
+      notice === 'hostChanged' || notice === 'changed' || notice === 'ended'
+        ? toast.warning
+        : toast.error
+    toastId.current = show(title, {
+      ...options,
+      duration: persistent ? Infinity : 4000,
+      dismissible: !persistent,
+      closeButton: !persistent,
+      action: retry
+        ? {
+            label: t(
+              retry === 'leave'
+                ? 'participation.ui.retryLeave'
+                : notice === 'ended'
+                  ? 'participation.ui.checkAgain'
+                  : 'participation.ui.retry'
+            ),
+            onClick: event => {
+              event.preventDefault()
+              const client = useClientParticipationStore.getState()
+              const current = selectClientFeedback(client)
+              if (
+                usePerformanceRoleStore.getState().role !== 'client' ||
+                current?.owner !== owner
+              )
+                return
+              if (retry === 'leave') void client.leave()
+              else if (retry === 'join') {
+                const candidate = selectClientCandidate(client)
+                if (candidate) void client.join(candidate)
+              } else if (current.address) {
+                void client.inspect(
+                  current.hostId ?? undefined,
+                  current.address
+                )
+              }
+            },
+          }
+        : undefined,
+    })
+  }, [activeKey, feedback, t])
+  return null
 }
 
 function candidateKey(host: ClientHostInfo | null): string {
@@ -345,130 +521,6 @@ function ClientNodeList({
   )
 }
 
-function ClientActivity({
-  snapshot,
-  candidate,
-  failure,
-  inspecting,
-  onDeferCandidate,
-}: {
-  snapshot: ClientSnapshot
-  candidate: ClientHostInfo | null
-  failure: ClientError | null
-  inspecting: boolean
-  onDeferCandidate?: (candidate: ClientHostInfo) => void
-}) {
-  const { t } = useTranslation()
-  const active = snapshot.pageUrl ? snapshot.activeHost : null
-  const { phase } = snapshot
-  const connecting = phase === 'connecting'
-  const leaving = phase === 'leaving'
-  const switching =
-    !!active &&
-    !!candidate?.performance &&
-    candidateKey(candidate) !== candidateKey(active)
-  const notice = clientNotice(snapshot, failure)
-  return (
-    <div className="participation-peer-hint">
-      {(connecting || leaving) && (
-        <div className="participation-progress" role="status">
-          <LoaderCircle aria-hidden="true" />
-          <span>
-            {t(
-              active && connecting
-                ? 'participation.ui.preparingSwitch'
-                : `participation.phase.${phase}`
-            )}
-          </span>
-        </div>
-      )}
-      {active?.performance && (switching || phase !== 'open') && (
-        <p>
-          {t('participation.ui.currentScore', {
-            name: active.performance.projectName,
-          })}
-        </p>
-      )}
-      {active && phase === 'disconnected' && (
-        <p>{t('participation.ui.disconnectedHelp')}</p>
-      )}
-      {notice &&
-        notice !== 'confirm' &&
-        notice !== 'waiting' &&
-        notice !== 'unreachable' &&
-        (!active ||
-          notice === 'cleanupFailed' ||
-          notice === 'projectIncompatible') && (
-          <div className="participation-peer-notice">
-            <h2>{t(`participation.ui.${notice}Title`)}</h2>
-            <p>{t(`participation.ui.${notice}Help`)}</p>
-          </div>
-        )}
-      {candidate?.performance?.supportsPerformerUrl === false && !notice && (
-        <p>{t('participation.ui.projectIncompatibleHelp')}</p>
-      )}
-      {connecting && (
-        <button
-          type="button"
-          className="participation-button participation-button--quiet pnds-focus-ring"
-          onClick={() =>
-            void useClientParticipationStore.getState().cancelEntry()
-          }
-        >
-          {t(active ? 'participation.ui.cancelSwitch' : 'participation.cancel')}
-        </button>
-      )}
-      {switching &&
-        candidate.hostId === active.hostId &&
-        onDeferCandidate &&
-        !connecting &&
-        !leaving &&
-        phase !== 'cleanupFailed' && (
-          <div className="participation-notice-actions">
-            <button
-              type="button"
-              className="participation-button participation-button--quiet pnds-focus-ring"
-              onClick={() => onDeferCandidate(candidate)}
-            >
-              {t('participation.ui.deferSwitch')}
-            </button>
-          </div>
-        )}
-      {!active &&
-        notice &&
-        notice !== 'confirm' &&
-        notice !== 'cleanupFailed' &&
-        !inspecting &&
-        !connecting &&
-        !leaving &&
-        snapshot.address &&
-        !candidate?.performance?.supportsPerformerUrl && (
-          <button
-            type="button"
-            className="participation-button participation-button--quiet pnds-focus-ring"
-            onClick={() =>
-              void useClientParticipationStore
-                .getState()
-                .inspect(
-                  snapshot.expectedHostId ?? snapshot.host?.hostId ?? undefined,
-                  snapshot.address ?? undefined
-                )
-            }
-          >
-            {t(
-              notice === 'ended' || notice === 'waiting'
-                ? 'participation.ui.checkAgain'
-                : 'participation.ui.retry'
-            )}
-          </button>
-        )}
-      {failure?.code !== HOST_UNAVAILABLE && (
-        <ParticipationFailure failure={failure} />
-      )}
-    </div>
-  )
-}
-
 function readClientExitTarget(): string | null {
   const client = useClientParticipationStore.getState()
   const creation = useCreationStore.getState()
@@ -476,7 +528,7 @@ function readClientExitTarget(): string | null {
   const { snapshot } = client
   if (
     !snapshot.pageUrl ||
-    snapshot.phase === 'leaving' ||
+    ['connecting', 'leaving', 'cleanupFailed'].includes(snapshot.phase) ||
     usePerformanceRoleStore.getState().role !== 'client' ||
     creation.active ||
     creation.opening ||
@@ -497,7 +549,6 @@ function readClientExitTarget(): string | null {
     candidateKey(client.selectedHost),
     client.selectionCleared,
     client.inspectPending,
-    snapshot.phase === 'connecting',
   ])
 }
 
@@ -531,6 +582,7 @@ export function ClientPerformanceAction() {
       setExitArmed(target !== null)
     }
   })
+  const confirmExitFromKeyboard = useEffectEvent(() => confirmExit())
   useEffect(() => {
     const validate = () => {
       if (
@@ -540,7 +592,11 @@ export function ClientPerformanceAction() {
         cancelExit()
     }
     const unsubscribe = [
-      onPerformanceCloseRequest(() => requestExit()),
+      onPerformanceCloseRequest({
+        request: () => requestExit(),
+        isArmed: () => confirmation.current !== null,
+        confirm: () => confirmExitFromKeyboard(),
+      }),
       onPerformanceConfirmationCancel(buttonRoot, cancelExit),
       useClientParticipationStore.subscribe(validate),
       usePerformanceRoleStore.subscribe(validate),
@@ -556,7 +612,11 @@ export function ClientPerformanceAction() {
   }, [])
   const candidate = useClientCandidate()
   const active = snapshot.pageUrl ? snapshot.activeHost : null
-  const retryLeave = snapshot.phase === 'cleanupFailed'
+  const cleanupFailed = useClientParticipationStore(
+    state =>
+      state.snapshot.phase === 'cleanupFailed' ||
+      (state.snapshot.phase === 'leaving' && state.error !== null)
+  )
   const selectedId = selectedHostId ?? candidate?.hostId
   const otherHost =
     !!active &&
@@ -569,36 +629,34 @@ export function ClientPerformanceAction() {
     candidateKey(candidate) !== candidateKey(active)
   const exit = !!active && !otherHost && !switching && !inspecting
   const busy =
-    inspecting ||
-    ['inspecting', 'connecting', 'leaving'].includes(snapshot.phase)
+    !cleanupFailed &&
+    (inspecting ||
+      ['inspecting', 'connecting', 'leaving'].includes(snapshot.phase))
   const enabled =
     !busy &&
-    (retryLeave ||
-      exit ||
-      candidate?.performance?.supportsPerformerUrl === true)
+    !cleanupFailed &&
+    (exit || candidate?.performance?.supportsPerformerUrl === true)
   const endedExit =
-    !exitArmed &&
-    enabled &&
-    exit &&
-    !retryLeave &&
-    confirmedPerformanceEnded(snapshot)
-  const leaveAction = exitArmed || exit || retryLeave
+    !exitArmed && enabled && exit && confirmedPerformanceEnded(snapshot)
+  const leaveAction = exitArmed || exit || cleanupFailed
   const label = t(
     exitArmed
       ? 'participation.ui.confirmExit'
-      : snapshot.phase === 'connecting'
-        ? 'participation.ui.preparingAction'
-        : snapshot.phase === 'leaving'
-          ? 'participation.ui.exitingAction'
-          : retryLeave
-            ? 'participation.ui.retryLeave'
-            : exit
-              ? 'participation.ui.exitPerformance'
-              : otherHost
-                ? 'participation.ui.switchHost'
-                : active
-                  ? 'participation.ui.switchPerformance'
-                  : 'participation.join'
+      : inspecting || snapshot.phase === 'inspecting'
+        ? 'participation.phase.inspecting'
+        : snapshot.phase === 'connecting'
+          ? 'participation.ui.preparingAction'
+          : cleanupFailed
+            ? 'participation.ui.cleanupFailedAction'
+            : snapshot.phase === 'leaving'
+              ? 'participation.ui.exitingAction'
+              : exit
+                ? 'participation.ui.exitPerformance'
+                : otherHost
+                  ? 'participation.ui.switchHost'
+                  : active
+                    ? 'participation.ui.switchPerformance'
+                    : 'participation.join'
   )
   return (
     <div ref={buttonRoot} className="desktop-session-action-root">
@@ -614,12 +672,12 @@ export function ClientPerformanceAction() {
         }
         data-busy={busy && !exitArmed}
         aria-busy={busy && !exitArmed}
-        aria-keyshortcuts={exitArmed ? 'Meta+W' : undefined}
+        aria-keyshortcuts={exitArmed ? 'Meta+W Enter' : undefined}
         disabled={!enabled && !exitArmed}
         onClick={() => {
           const client = useClientParticipationStore.getState()
           if (exitArmed || confirmation.current !== null) confirmExit()
-          else if (retryLeave || exit) void client.leave()
+          else if (exit) void client.leave()
           else if (candidate) {
             const sidebar = useClientSidebarStore.getState()
             if (active && !sidebar.visible) sidebar.setOpen(true)
@@ -637,9 +695,7 @@ export function ClientPerformanceAction() {
   )
 }
 
-export function ParticipationSidebar({
-  onDeferCandidate,
-}: { onDeferCandidate?: (candidate: ClientHostInfo) => void } = {}) {
+export function ParticipationSidebar() {
   const { t } = useTranslation()
   const hostBusy = useSessionStore(
     state =>
@@ -657,8 +713,6 @@ export function ParticipationSidebar({
     'leaving',
     'cleanupFailed',
   ].includes(snapshot.phase)
-  const error = useClientParticipationStore(state => state.error)
-  const failure = error ?? snapshot.error
   return (
     <aside
       data-testid="participation-sidebar"
@@ -729,13 +783,6 @@ export function ParticipationSidebar({
               inspecting={inspecting}
             />
             <ClientAddressForm disabled={changing || inspecting} />
-            <ClientActivity
-              snapshot={snapshot}
-              candidate={candidate}
-              failure={failure}
-              inspecting={inspecting || snapshot.phase === 'inspecting'}
-              onDeferCandidate={onDeferCandidate}
-            />
           </>
         )}
       </div>
@@ -746,54 +793,6 @@ export function ParticipationSidebar({
       )}
     </aside>
   )
-}
-
-type Notice =
-  | 'confirm'
-  | 'hostChanged'
-  | 'changed'
-  | 'ended'
-  | 'waiting'
-  | 'projectIncompatible'
-  | 'incompatible'
-  | 'invalidMetadata'
-  | 'unreachable'
-  | 'cleanupFailed'
-  | 'failed'
-
-function clientNotice(
-  snapshot: ClientSnapshot,
-  failure: ClientError | null
-): Notice | null {
-  if (snapshot.phase === 'cleanupFailed') return 'cleanupFailed'
-  if (failure?.code === 'participation.errors.incompatible')
-    return 'incompatible'
-  if (failure?.code === 'participation.errors.invalidMetadata')
-    return 'invalidMetadata'
-  if (
-    failure?.code === 'participation.errors.adaptation' ||
-    snapshot.host?.performance?.supportsPerformerUrl === false
-  )
-    return 'projectIncompatible'
-  if (
-    (snapshot.phase === 'confirm' || snapshot.phase === 'changed') &&
-    snapshot.expectedHostId &&
-    snapshot.host?.hostId !== snapshot.expectedHostId
-  )
-    return 'hostChanged'
-  if (
-    snapshot.phase === 'changed' ||
-    failure?.code === 'participation.errors.changed'
-  )
-    return 'changed'
-  if (snapshot.phase === 'ended') return 'ended'
-  if (failure?.code === HOST_UNAVAILABLE) return 'unreachable'
-  if (snapshot.phase === 'confirm') {
-    if (!snapshot.host?.performance) return 'waiting'
-    return 'confirm'
-  }
-  if (failure || snapshot.phase === 'error') return 'failed'
-  return null
 }
 
 interface ClientReading {
@@ -889,34 +888,19 @@ function ClientReadingView({ reading }: { reading: ClientReading }) {
   )
 }
 
-function ClientInspectionNotice() {
-  const { t } = useTranslation()
-  const [visible, setVisible] = useState(false)
-  useEffect(() => {
-    const timeout = window.setTimeout(() => setVisible(true), 160)
-    return () => window.clearTimeout(timeout)
-  }, [])
-  if (!visible) return null
-  return (
-    <div className="participation-inspection-notice">
-      <span role="status">{t('participation.phase.inspecting')}</span>
-      <button
-        type="button"
-        className="participation-button participation-button--quiet pnds-focus-ring"
-        onClick={() => void useClientParticipationStore.getState().leave()}
-      >
-        {t('participation.cancel')}
-      </button>
-    </div>
-  )
-}
-
 export function ClientParticipationView() {
+  const { t } = useTranslation()
   const pageUrl = useClientParticipationStore(state => state.snapshot.pageUrl)
   const selectedHostId = useClientParticipationStore(
     state => state.selectedHostId
   )
   const candidate = useClientCandidate()
+  const projectionNotice = useClientParticipationStore(state => {
+    const performance = selectedProjectionPerformance(state)
+    if (!performance) return null
+    if (state.selectionError) return 'participation.invitation.unverified'
+    return clientProjectionUrl(state) ? null : 'projection.clientAdaptation'
+  })
   const onlinePeer = useClientParticipationStore(state =>
     state.peers.find(peer => peer.nodeId === state.selectedHostId)
   )
@@ -929,9 +913,6 @@ export function ClientParticipationView() {
   )
   const inspectionFailed = useClientParticipationStore(
     state => state.error !== null
-  )
-  const opening = useClientParticipationStore(
-    state => state.snapshot.phase === 'connecting'
   )
   const markdown = useClientParticipationStore(state => state.preview)
   const coverImage = useClientParticipationStore(state => state.previewCover)
@@ -946,8 +927,7 @@ export function ClientParticipationView() {
   else if (projectName && creation) caption = 'testProject'
   else if (projectName && !candidate?.performance?.supportsPerformerUrl)
     caption = 'projectIncompatibleTitle'
-  else if (projectName)
-    caption = opening ? 'preparingSwitch' : 'openProjectFromFooter'
+  else if (projectName) caption = 'openProjectFromFooter'
   else if (selectedPeer?.loading) caption = 'projectLoading'
   else if (
     !creation &&
@@ -986,6 +966,15 @@ export function ClientParticipationView() {
           : 'desktop-performance-main'
       }
     >
+      {projectionNotice && (
+        <p
+          className="client-projection-notice"
+          role="status"
+          data-native-page-cover=""
+        >
+          {t(projectionNotice)}
+        </p>
+      )}
       {pageUrl ? (
         <ClientScoreView key={pageUrl} pageUrl={pageUrl} />
       ) : (
@@ -1003,7 +992,6 @@ export function ClientParticipationView() {
           }
         </ReadingTransition>
       )}
-      {!pageUrl && inspecting && <ClientInspectionNotice />}
     </main>
   )
 }

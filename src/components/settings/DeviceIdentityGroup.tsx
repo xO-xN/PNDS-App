@@ -5,6 +5,7 @@ import { normalizeNodeName, updatePreferences } from '@/lib/preferences'
 import { useSettingsStore } from '@/store/settings-store'
 import { SettingsField } from './SettingsField'
 import { SettingsGroup } from './SettingsGroup'
+import { blurOnEnter } from './blur-on-enter'
 
 /** The saved identity remains authoritative until a rename is persisted. */
 export function NodeNameField({
@@ -66,6 +67,7 @@ export function NodeNameField({
           onModified?.()
         }}
         onBlur={commit}
+        onKeyDown={blurOnEnter}
         className="settings-field-input"
       />
       {error && (
@@ -91,7 +93,7 @@ export function DeviceIdentityGroup() {
     <SettingsGroup
       title={t('settings.presentation.deviceIdentity')}
       description={t('settings.presentation.deviceIdentityHint')}
-      footer={t('settings.presentation.deviceIdentitySaveHint')}
+      footer={t('settings.inputAutosave')}
     >
       <NodeNameField />
     </SettingsGroup>

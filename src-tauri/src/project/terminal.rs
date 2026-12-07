@@ -32,6 +32,13 @@ pub struct TerminalSession {
     pub exit_code: Option<i32>,
 }
 
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalQuitOwner {
+    pub identity: String,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TerminalState {
@@ -304,14 +311,12 @@ impl ProjectTerminalManager {
     }
 
     /// Native App exit must confirm any retained owner, including exited shells.
-    pub fn owner(&self) -> Result<Option<TerminalSession>, String> {
-        self.inner
-            .session
-            .lock()
-            .map_err(lock_error)?
-            .as_ref()
-            .map(|session| session.snapshot())
-            .transpose()
+    pub fn quit_owner(&self) -> Result<Option<TerminalQuitOwner>, String> {
+        let active = self.inner.session.lock().map_err(lock_error)?;
+        Ok(active.as_ref().map(|session| TerminalQuitOwner {
+            identity: session.identity.clone(),
+            session_id: session.id.clone(),
+        }))
     }
 
     fn session(&self, identity: &str, id: &str) -> Result<Arc<Session>, String> {
@@ -410,6 +415,16 @@ impl ProjectTerminalManager {
         session.shutdown()?;
         *active = None;
         Ok(())
+    }
+
+    /// An ordinary quit can seal admission only after the user ended the owner.
+    pub fn begin_exit_without_terminal(&self) -> Result<bool, String> {
+        let active = self.inner.session.lock().map_err(lock_error)?;
+        if active.is_some() {
+            return Ok(false);
+        }
+        self.inner.exiting.store(true, Ordering::Release);
+        Ok(true)
     }
 
     /// Close admission and retire the current owner under one control lock.

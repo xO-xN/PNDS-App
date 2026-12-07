@@ -6,11 +6,10 @@ thread_local! {
     static POINTERS:RefCell<BTreeMap<usize,bool>>=const {RefCell::new(BTreeMap::new())};
 }
 
-fn pointer_inside(page: &Page, window: &NSWindow) -> bool {
+fn pointer_hits_page(page: &Page, location: NSPoint) -> bool {
     if !page.visible {
         return false;
     }
-    let location = window.mouseLocationOutsideOfEventStream();
     // hitTest takes superview coordinates and respects the App notice holes.
     unsafe {
         let point: NSPoint =
@@ -28,6 +27,7 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let _app = app.clone();
     let handler = RcBlock::new(move |pointer: NonNull<NSEvent>| -> *mut NSEvent {
         let event = unsafe { pointer.as_ref() };
+        let kind = event.r#type();
         let command = event
             .modifierFlags()
             .contains(NSEventModifierFlags::Command);
@@ -37,48 +37,56 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                 .values()
                 .filter(|page| !page.closed && (page.gate)())
             {
-                if event.r#type() == NSEventType::FlagsChanged && !command {
-                    page.last_edge.set(0);
-                    (page.sink)("input", json!({"command":false,"edge":null,"interacting":page.guest_interacting.get()}));
+                if kind == NSEventType::FlagsChanged && !command {
+                    (page.sink)("input", json!({"command":false,"interacting":page.guest_interacting.get()}));
                     continue;
                 }
                 let window: Option<Retained<NSWindow>> = unsafe { msg_send![&*page.view, window] };
                 let Some(window) =
                     window.filter(|window| window.windowNumber() == event.windowNumber())
                 else {
+                    if kind == NSEventType::MouseMoved && page.last_edge.take().is_some() {
+                        (page.sink)("input", json!({"edge":null}));
+                    }
+                    if matches!(kind, NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged | NSEventType::LeftMouseUp) {
+                        page.score_pressed.set(false);
+                    }
                     continue;
                 };
-                if event.r#type() == NSEventType::FlagsChanged {
-                    page.last_edge.set(0);
-                    let inside=pointer_inside(page,&window);
+                if kind == NSEventType::FlagsChanged {
+                    let inside=pointer_hits_page(page,window.mouseLocationOutsideOfEventStream());
                     POINTERS.with(|pointers| pointers.borrow_mut().insert(Retained::as_ptr(&page.view) as usize,inside));
-                    (page.sink)("input", json!({"command":command,"edge":null,"pointerInside":inside,"interacting":page.guest_interacting.get()}));
-                } else if event.r#type() == NSEventType::MouseMoved {
-                    let inside=pointer_inside(page,&window);
+                    (page.sink)("input", json!({"command":command,"pointerInside":inside,"interacting":page.guest_interacting.get()}));
+                } else if kind == NSEventType::MouseMoved {
+                    let inside=pointer_hits_page(page,window.mouseLocationOutsideOfEventStream());
                     let changed=POINTERS.with(|pointers| pointers.borrow_mut().insert(Retained::as_ptr(&page.view) as usize,inside)!=Some(inside));
                     if changed {
                         (page.sink)("input",json!({"command":command,"pointerInside":inside,"interacting":page.guest_interacting.get()}));
                     }
-                    let x = event.locationInWindow().x;
-                    let width = window
-                        .contentView()
-                        .map(|view| view.frame().size.width)
-                        .unwrap_or(0.0);
-                    let edge = if x < 14.0 {
-                        Some("left")
-                    } else if x > width - 14.0 {
-                        Some("right")
+                    let edge = if page.visible {
+                        window.contentView().and_then(|view| {
+                            ClientPointerEdge::at_window_x(
+                                event.locationInWindow().x,
+                                view.frame().size.width,
+                                14.0,
+                            )
+                        })
                     } else {
                         None
                     };
-                    let code = match edge {
-                        Some("left") => -1,
-                        Some("right") => 1,
-                        _ => 0,
-                    };
-                    let changed = page.last_edge.replace(code) != code;
-                    if let Some(edge) = edge.filter(|_| changed && page.visible) {
-                        (page.sink)("input", json!({"command":null,"edge":edge}));
+                    if page.last_edge.replace(edge) != edge {
+                        (page.sink)("input", json!({"edge":edge}));
+                    }
+                } else if page.target.role == ProjectMediaRole::Monitor {
+                    if kind == NSEventType::LeftMouseDown {
+                        page.score_pressed.set(pointer_hits_page(page, event.locationInWindow()));
+                    } else if kind == NSEventType::LeftMouseDragged {
+                        page.score_pressed.set(false);
+                    } else if kind == NSEventType::LeftMouseUp
+                        && page.score_pressed.replace(false)
+                        && pointer_hits_page(page, event.locationInWindow())
+                    {
+                        (page.sink)("input", json!({"scoreClicked":true}));
                     }
                 }
             }
@@ -87,7 +95,11 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     });
     let token = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::FlagsChanged | NSEventMask::MouseMoved,
+            NSEventMask::FlagsChanged
+                | NSEventMask::MouseMoved
+                | NSEventMask::LeftMouseDown
+                | NSEventMask::LeftMouseDragged
+                | NSEventMask::LeftMouseUp,
             &handler,
         )
     }

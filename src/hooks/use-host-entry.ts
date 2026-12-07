@@ -14,6 +14,13 @@ export function useHostEntry() {
   const lan = useSessionStore(state => state.lanIp)
   const addressesLoaded = useSessionStore(state => state.lanAddressesLoaded)
   const nodeName = useSettingsStore(state => state.nodeNameSetting)
+  const sessionStatus = useSessionStore(state => state.sessionStatus)
+  const generation = useSessionStore(
+    state => state.latestSnapshot?.runtimeGeneration
+  )
+  const httpsStatus = useSessionStore(
+    state => state.latestSnapshot?.httpsEntry.status
+  )
   const role = usePerformanceRoleStore(state => state.role)
   const creation = useCreationStore(state => state.active)
   const lanRole = creation ? 'creation' : role
@@ -34,6 +41,15 @@ export function useHostEntry() {
           : commands.getHostEntry())
         if (disposed) return
         if (result.status === 'ok') {
+          const runtime = useSessionStore.getState()
+          if (
+            result.data.url &&
+            runtime.latestSnapshot?.runtimeGeneration &&
+            (runtime.sessionStatus !== 'ready' ||
+              result.data.generation !==
+                runtime.latestSnapshot.runtimeGeneration)
+          )
+            return
           useHostEntryStore.setState({ snapshot: result.data })
         } else {
           useHostEntryStore.setState(state => ({
@@ -57,13 +73,29 @@ export function useHostEntry() {
         pending = false
       }
     }
+    useHostEntryStore.setState(state =>
+      state.snapshot.url &&
+      (sessionStatus !== 'ready' ||
+        httpsStatus === 'error' ||
+        (generation && state.snapshot.generation !== generation))
+        ? { snapshot: { ...state.snapshot, url: null } }
+        : state
+    )
     void read(true)
     const timer = window.setInterval(() => void read(false), 2000)
     return () => {
       disposed = true
       window.clearInterval(timer)
     }
-  }, [restored, addressesLoaded, lan, nodeName])
+  }, [
+    restored,
+    addressesLoaded,
+    lan,
+    nodeName,
+    sessionStatus,
+    generation,
+    httpsStatus,
+  ])
   useEffect(() => {
     if (!restored || !addressesLoaded || !lanRole || !nodeName.trim()) return
     let disposed = false

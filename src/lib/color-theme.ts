@@ -32,7 +32,7 @@ export interface ColorThemeOption {
 export const COLOR_THEME_OPTIONS: readonly ColorThemeOption[] = [
   { value: 'pond', accent: '#1476cc' },
   { value: 'sand', accent: '#93622e' },
-  { value: 'stage', accent: '#a5c8b6' },
+  { value: 'stage', accent: '#a9c4b8' },
   { value: 'brutal', accent: '#ff5722' },
 ]
 

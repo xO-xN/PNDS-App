@@ -1,6 +1,6 @@
 import {
   useProjectStore,
-  visibleProjectPaths,
+  visibleProjectCards,
   selectSelectedPath,
   UTILITIES_FOLDER_ID,
   previousUserFolderId,
@@ -101,10 +101,8 @@ export function moveProjectSelection(direction: 1 | -1): void {
   // never auto-drills back into the selected project's folder. Switching
   // to Home in the dropdown and pressing ↓ must select a Home project, not
   // bounce to wherever the selection lives.
-  const visible = visibleProjectPaths(
-    project.recentProjectPaths,
-    project.projectFolders,
-    project.activeFolderId
+  const visible = visibleProjectCards(project, project.activeFolderId).map(
+    card => card.path
   )
   if (visible.length === 0) return
 

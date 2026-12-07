@@ -16,7 +16,6 @@ let operationEpoch = 0
 let selectionEpoch = 0
 let joinEpoch: number | null = null
 let pendingPageEpoch: number | null = null
-let cancellationEpoch: number | null = null
 const ownsOperation = (epoch: number) => operationEpoch === epoch
 const sameCandidate = (left: ClientHostInfo | null, right: ClientHostInfo) =>
   left?.hostId === right.hostId &&
@@ -38,6 +37,7 @@ const noSelection = {
   preview: null,
   previewCover: null,
   previewLocale: null,
+  selectionError: null,
   inspectPending: false,
 }
 
@@ -142,16 +142,17 @@ interface ParticipationState {
   preview: string | null
   previewCover: string | null
   previewLocale: string | null
+  selectionError: ClientError | null
   inspectPending: boolean
   error: ClientError | null
   setAddress: (address: string) => void
+  clearSelection: () => void
   acceptDirectory: (nodes: ClientLanNode[]) => void
   refreshDirectPeer: (nodeId: string) => Promise<void>
   inspect: (expectedHostId?: string, address?: string) => Promise<void>
   selectPeer: (peer: ClientLanNode) => void
   refreshSelection: () => Promise<void>
   join: (expectedHost: ClientHostInfo) => Promise<void>
-  cancelEntry: () => Promise<void>
   leave: () => Promise<boolean>
   refresh: () => Promise<void>
   accept: (snapshot: ClientSnapshot) => void
@@ -160,6 +161,7 @@ interface ParticipationState {
 export function selectClientCandidate(
   state: ParticipationState
 ): ClientHostInfo | null {
+  if (state.selectionError) return null
   const candidate =
     state.selectedHost ??
     (!state.selectionCleared &&
@@ -172,6 +174,15 @@ export function selectClientCandidate(
     !state.offlinePeers.some(peer => peer.nodeId === candidate.hostId)
     ? candidate
     : null
+}
+
+export function selectClientInvitationStatus(state: ParticipationState) {
+  if (state.inspectPending) return 'checking'
+  if (!state.selectedHost && !state.selectedHostId) return 'noSelection'
+  if (state.selectionError) return 'unverified'
+  if (!state.selectedHost) return 'checking'
+  if (!state.selectedHost.performance) return 'waiting'
+  return state.selectedHost.performance.performerUrl ? 'ready' : 'unavailable'
 }
 
 export function clientParticipationActive(snapshot: ClientSnapshot): boolean {
@@ -203,6 +214,10 @@ export const useClientParticipationStore = create<ParticipationState>(
     ...noSelection,
     error: null,
     setAddress: address => set({ address, error: null }),
+    clearSelection: () => {
+      ++selectionEpoch
+      set({ ...noSelection, error: null })
+    },
     acceptDirectory: nodes => {
       const sessionPeers = get().sessionPeers
       const peers = new Map(sessionPeers)
@@ -328,7 +343,10 @@ export const useClientParticipationStore = create<ParticipationState>(
           previewLocale: locale,
         })
       } catch (error) {
-        if (selectionEpoch === epoch) set({ error: clientError(error) })
+        if (selectionEpoch === epoch) {
+          const failure = clientError(error)
+          set({ error: failure, selectionError: failure })
+        }
       } finally {
         if (selectionEpoch === epoch) set({ inspectPending: false })
       }
@@ -342,16 +360,11 @@ export const useClientParticipationStore = create<ParticipationState>(
         )
       )
         return
-      const active = current.snapshot.pageUrl
-        ? current.snapshot.activeHost
-        : null
+      const active = current.snapshot.pageUrl !== null
       const selected =
         current.selectedHostId ??
-        selectClientCandidate(current)?.hostId ??
-        active?.hostId
+        (active ? null : selectClientCandidate(current)?.hostId)
       if (selected === peer.nodeId) {
-        if (active && !current.selectedHostId && !current.selectedAddress)
-          return
         ++selectionEpoch
         set({
           ...noSelection,
@@ -386,12 +399,12 @@ export const useClientParticipationStore = create<ParticipationState>(
         peer => peer.nodeId === current.selectedHostId
       )
       if (advertised?.role === 'client') {
-        set({ selectedHost: null, preview: null, previewCover: null })
+        set({ ...noSelection, selectionCleared: true })
         return
       }
       const address = advertised?.address ?? current.selectedAddress
       if (!address) return
-      const epoch = selectionEpoch
+      const epoch = ++selectionEpoch
       const locale = i18n.resolvedLanguage ?? 'en'
       const knownPerformance =
         current.previewLocale === locale
@@ -430,6 +443,7 @@ export const useClientParticipationStore = create<ParticipationState>(
           preview: unchanged ? current.preview : selection.readme,
           previewCover: cover,
           previewLocale: locale,
+          selectionError: null,
         })
       } catch (error) {
         const state = get()
@@ -437,13 +451,15 @@ export const useClientParticipationStore = create<ParticipationState>(
           const peer = current.selectedHostId
             ? current.sessionPeers.get(current.selectedHostId)
             : undefined
+          const failure = clientError(error)
           set({
-            ...(clientError(error).code === 'participation.errors.unexpected'
+            ...(failure.code === 'participation.errors.unexpected'
               ? {}
               : unreachablePeer(state.sessionPeers, peer)),
-            selectedHost: null,
-            preview: null,
-            previewCover: null,
+            ...(failure.code === 'participation.errors.changed'
+              ? { selectedHost: null, preview: null, previewCover: null }
+              : {}),
+            selectionError: failure,
           })
         }
       }
@@ -456,6 +472,7 @@ export const useClientParticipationStore = create<ParticipationState>(
         selectedAddress,
         inspectPending,
         selectionCleared,
+        selectionError,
         offlinePeers,
       } = get()
       const explicit = selectedHostId !== null || selectedAddress !== null
@@ -463,6 +480,7 @@ export const useClientParticipationStore = create<ParticipationState>(
         usePerformanceRoleStore.getState().role !== 'client' ||
         joinEpoch === operationEpoch ||
         inspectPending ||
+        selectionError ||
         offlinePeers.some(peer => peer.nodeId === expectedHost.hostId) ||
         !expectedHost.performance?.supportsPerformerUrl ||
         (explicit
@@ -492,17 +510,16 @@ export const useClientParticipationStore = create<ParticipationState>(
         if (!ownsOperation(epoch)) return
         joinEpoch = null
         get().accept(snapshot)
-        if (snapshot.error) set({ error: snapshot.error })
-        if (
-          get().snapshot !== snapshot ||
-          snapshot.phase !== 'open' ||
-          !snapshot.pageUrl ||
-          !snapshot.host ||
-          !snapshot.address ||
-          !sameCandidate(snapshot.host, expectedHost)
-        )
-          return
-        set(noSelection)
+        if (snapshot.error) {
+          set({ error: snapshot.error })
+          if (
+            explicit &&
+            snapshot.error.code === 'participation.errors.changed'
+          ) {
+            set({ selectedHost: null, selectionError: snapshot.error })
+            void get().refreshSelection()
+          }
+        }
       } catch (error) {
         if (ownsOperation(epoch))
           set(state => ({
@@ -516,31 +533,13 @@ export const useClientParticipationStore = create<ParticipationState>(
         if (joinEpoch === epoch) joinEpoch = null
       }
     },
-    cancelEntry: async () => {
-      if (
-        get().snapshot.phase !== 'connecting' ||
-        cancellationEpoch === operationEpoch
-      )
-        return
-      const epoch = ++operationEpoch
-      cancellationEpoch = epoch
-      set({ error: null })
-      try {
-        const snapshot = clientResult(await commands.cancelClientEntry())
-        if (ownsOperation(epoch)) get().accept(snapshot)
-      } catch (error) {
-        if (ownsOperation(epoch)) set({ error: clientError(error) })
-      } finally {
-        if (cancellationEpoch === epoch) cancellationEpoch = null
-      }
-    },
     leave: async () => {
       const epoch = ++operationEpoch
       ++selectionEpoch
       pendingPageEpoch = epoch
       set(state => ({
         error: null,
-        ...noSelection,
+        inspectPending: false,
         snapshot: {
           ...state.snapshot,
           pageUrl: null,
@@ -675,10 +674,7 @@ export function attachClientParticipation(): () => void {
   const offRole = usePerformanceRoleStore.subscribe((current, previous) => {
     if (current.role === previous.role) return
     if (current.role === 'client') void refreshNodes()
-    else {
-      ++selectionEpoch
-      useClientParticipationStore.setState(noSelection)
-    }
+    else useClientParticipationStore.getState().clearSelection()
   })
   void restore()
   void refreshNodes()

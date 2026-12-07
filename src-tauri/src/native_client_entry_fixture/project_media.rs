@@ -112,6 +112,8 @@ async fn sync(
 }
 
 pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
+    let _timing = crate::test_timing::Span::start("project-media", "exercise");
+    let preparing = crate::test_timing::Span::start("project-media", "project.prepare");
     *app.state::<crate::project_media_view::ProjectMediaViews>()
         .fixture_storage
         .lock()
@@ -152,6 +154,8 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         .into_iter()
         .next()
         .unwrap();
+    drop(preparing);
+    let starting = crate::test_timing::Span::start("project-media", "session.ready");
     let manager = app.state::<SessionManager>();
     manager
         .start(
@@ -179,6 +183,8 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
+    drop(starting);
+    let loading = crate::test_timing::Span::start("project-media", "webview.first_load");
     let (tx, rx) = tokio::sync::oneshot::channel();
     let main = app.clone();
     app.run_on_main_thread(move || {
@@ -280,6 +286,7 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     sync(&app, FIRST, first.clone(), 1.0, true).await;
     sync(&app, SECOND, second.clone(), 1.0, true).await;
     let monitor = loaded(&app, "main").await;
+    drop(loading);
     // A real shell button remains visible/clickable through a local mask hole;
     // its sibling project document keeps the same token and worker throughout.
     project_media_view::fixture_shell_evaluate(app.clone(),"main","document.body.innerHTML='<button id=notice style=\"position:absolute;left:20px;top:20px;width:120px;height:50px\">Notice</button>';globalThis.fixtureNoticeClicks=0;document.getElementById('notice').onclick=()=>fixtureNoticeClicks++;JSON.stringify(true)").await.unwrap();
@@ -713,6 +720,7 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         target(ProjectMediaRole::Monitor, "fixture-monitor"),
     )
     .await;
+    let cleanup = crate::test_timing::Span::start("project-media", "session.cleanup");
     manager.stop(&app).unwrap();
     for label in ["main", "projection", FIRST, SECOND] {
         assert!(
@@ -721,5 +729,6 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
                 .is_err()
         );
     }
+    drop(cleanup);
     json!({"result":"passed","host":"real SessionManager private creation runtime","pages":"production project_media_view sync/bridge/close, main + projection + two performer windows","releaseShellOrigin":release_origin,"nativeCompositorPaint":compositor,"nativeNoticeInteraction":notice,"nativeEditing":input_proof,"cleanupBarrier":cleanup_proof,"nativeRetry":retry_proof,"nativeViewport":viewport_proof,"hiddenCreation":hidden,"monitor":monitor,"projection":projection,"first":a,"second":b,"controlledProjectionResult":result,"secondAfterClosingFirst":after_b,"cachedDocument":cached_document,"firstRefresh":refreshed_probe,"newWindowStorage":fresh,"limits":["media APIs and secure first-party source verified; no physical camera or microphone requested","controlled numeric result verifies project transport only","permission choices, real input selection, sharing allowed/denied and physical capture cleanup require manual native acceptance","executing macOS only; no signed installation proof"]})
 }

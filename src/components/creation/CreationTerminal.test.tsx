@@ -1,11 +1,12 @@
 import { confirm, message, open } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
+import { PhysicalPosition } from '@tauri-apps/api/dpi'
 import { StrictMode } from 'react'
 import { useCommandKeyboard } from '@/hooks/use-command-keyboard'
-import { editText, findEditorWithText } from '@/test/text-editor'
+import { editorView, editText, findEditorWithText } from '@/test/text-editor'
 import { seedCreationDraft } from '@/test/creation-files'
 import { readFile } from 'node:fs/promises'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import {
   act,
@@ -17,6 +18,7 @@ import {
   within,
 } from '@/test/test-utils'
 import { commands } from '@/lib/tauri-bindings'
+import { handleFileDrag } from '@/lib/drag-drop'
 import { useCreationStore } from '@/store/creation-store'
 import { useCreationReadingStore } from '@/store/creation-reading-store'
 import { useCreationFilesStore } from '@/store/creation-files-store'
@@ -30,6 +32,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { toast } from 'sonner'
 import {
+  blockCreationTerminalOpen,
   endCreationTerminal,
   showCreationTerminal,
   useCreationTerminalStore,
@@ -71,7 +74,7 @@ function applyTheme(theme: string) {
   const block =
     themeCss.slice(themeCss.indexOf(`${selector} {`)).split('}')[0] ?? ''
   for (const match of block.matchAll(
-    /(--pnds-terminal-[\w-]+):\s*(#[0-9a-f]+);/g
+    /(--pnds-(?:terminal-[\w-]+|creation-inset|pill-hover)):\s*(#[0-9a-f]+);/g
   ))
     if (match[1] && match[2])
       document.documentElement.style.setProperty(match[1], match[2])
@@ -98,6 +101,15 @@ async function output(text: string) {
     })
   })
 }
+async function endTerminalFromToolbar() {
+  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'End the Terminal?',
+  })
+  await userEvent.click(
+    within(dialog).getByRole('button', { name: 'End terminal' })
+  )
+}
 beforeEach(async () => {
   vi.clearAllMocks()
   useCreationStore.setState({ workspace: null })
@@ -110,6 +122,9 @@ beforeEach(async () => {
   vi.mocked(commands.beginProjectTerminalQuit)
     .mockReset()
     .mockResolvedValue({ status: 'ok', data: 1 })
+  vi.mocked(commands.getProjectTerminalQuitOwner)
+    .mockReset()
+    .mockResolvedValue({ status: 'ok', data: null })
   vi.mocked(commands.finishProjectTerminalQuit)
     .mockReset()
     .mockResolvedValue({ status: 'ok', data: null })
@@ -298,7 +313,11 @@ afterEach(async () => {
   toast.dismiss()
   await new Promise(resolve => setTimeout(resolve, 0))
   for (const key of [...document.documentElement.style])
-    if (key.startsWith('--pnds-terminal-'))
+    if (
+      key.startsWith('--pnds-terminal-') ||
+      key === '--pnds-creation-inset' ||
+      key === '--pnds-pill-hover'
+    )
       document.documentElement.style.removeProperty(key)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -314,6 +333,630 @@ it('provides the terminal input directly without a separate saved-command form',
   expect(inputs).toHaveLength(1)
   expect(inputs[0]).toHaveAccessibleName('Terminal input')
   expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+})
+
+it('answers the OSC 7501 probe before DA1 and uses reported state when ending the terminal', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await output('\x1b]7501;?')
+  await output('\x07\x1b[c')
+  await waitFor(() =>
+    expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(2)
+  )
+  const decoder = new TextDecoder()
+  expect(
+    vi
+      .mocked(commands.writeProjectTerminal)
+      .mock.calls.map(([, id, data]) => [
+        id,
+        decoder.decode(Uint8Array.from(data)),
+      ])
+  ).toEqual([
+    ['terminal-1', '\x1b]7501;?\x1b\\'],
+    ['terminal-1', '\x1b[?62;22c'],
+  ])
+
+  await output('\x1b]7501;state=working:app=claude-code\x1b\\')
+  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  const dialog = within(
+    await screen.findByRole('alertdialog', { name: 'End the Terminal?' })
+  )
+  expect(dialog.getByText(/still working/)).toBeVisible()
+  expect(
+    dialog.getByRole('button', { name: 'Return to Terminal' })
+  ).toHaveFocus()
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  await output('\x1b]7501;state=blocked:kind=permission:app=claude-code\x07')
+  expect(dialog.getByText(/waiting for your approval or input/)).toBeVisible()
+  await userEvent.click(
+    dialog.getByRole('button', { name: 'Return to Terminal' })
+  )
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+
+  await output('\x1b]7501;state=done:app=claude-code\x07')
+  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  const idle = within(
+    await screen.findByRole('alertdialog', { name: 'End the Terminal?' })
+  )
+  expect(idle.getByText('Close the current terminal?')).toBeVisible()
+  await userEvent.click(idle.getByRole('button', { name: 'End terminal' }))
+  expect(await screen.findByText('Terminal ended')).toBeVisible()
+  expect(useCreationTerminalStore.getState().activity).toBe('unknown')
+})
+
+it('shows reported activity in the terminal and keeps it visible on its workspace tab while away', async () => {
+  render(<CreationView />)
+  const tabs = nav()
+  const terminal = tabs.getByRole('button', { name: 'Terminal' })
+  await userEvent.click(terminal)
+  await screen.findByText('Shell running')
+  await output('\x1b]7501;state=working:app=codex\x07')
+  expect(screen.getByText('Program working')).toBeVisible()
+  await userEvent.click(
+    tabs.getByRole('button', { name: 'PNDS creation assistant' })
+  )
+  expect(terminal).toHaveAccessibleDescription('Program working')
+
+  await output('\x1b]7501;state=blocked:app=codex\x07')
+  expect(terminal).toHaveAccessibleDescription('Waiting for your input')
+  expect(terminal.querySelector('[data-activity]')).toHaveAttribute(
+    'data-activity',
+    'blocked'
+  )
+  expect(
+    tabs.getByRole('button', { name: 'PNDS creation assistant' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await userEvent.click(terminal)
+  const status = screen.getByText('Waiting for your input')
+  expect(status).toBeVisible()
+  expect(status).toHaveAttribute('title', 'Waiting for your input')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Search output (⌘F)' })
+  )
+  const header = status.closest('header')
+  expect(header).toHaveAttribute('data-search-open', 'true')
+  expect(header).toContainElement(
+    screen.getByRole('searchbox', { name: 'Search terminal output' })
+  )
+  expect(screen.getByRole('button', { name: 'End terminal' })).toBeEnabled()
+  await userEvent.keyboard('{Escape}')
+  expect(screen.getByRole('textbox', { name: 'Terminal input' })).toHaveFocus()
+  expect(commands.openProjectTerminal).toHaveBeenCalledOnce()
+  await output('\x1b]7501;state=done:app=codex\x07')
+  expect(screen.getByText('Shell running')).toBeVisible()
+  await userEvent.click(
+    tabs.getByRole('button', { name: 'PNDS creation assistant' })
+  )
+  expect(terminal).not.toHaveAttribute('aria-description')
+})
+
+it('reconfirms a switch when the hidden terminal starts waiting after generic consent', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await userEvent.click(
+    nav().getByRole('button', { name: 'PNDS creation assistant' })
+  )
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  const original = currentWorkspace()
+  vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+    status: 'ok',
+    data: {
+      ...original,
+      project: {
+        ...original.project,
+        root: '/replacement',
+        identity: 'replacement-project',
+      },
+    },
+  })
+  let approve: ((value: boolean) => void) | undefined
+  vi.mocked(confirm).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        approve = resolve
+      })
+  )
+  vi.mocked(message).mockResolvedValueOnce('Return to Terminal')
+  let switching: Promise<boolean> | undefined
+  await act(async () => {
+    switching = useCreationStore.getState().open('/replacement')
+  })
+  await waitFor(() => expect(approve).toBeDefined())
+  await output('\x1b]7501;state=blocked:app=codex:kind=question\x07')
+  await act(async () => {
+    approve?.(true)
+    expect(await switching).toBe(false)
+  })
+  expect(message).toHaveBeenCalledWith(
+    expect.stringContaining('waiting for your approval or input'),
+    expect.objectContaining({
+      buttons: {
+        yes: 'Return to Terminal',
+        no: 'End and continue',
+        cancel: 'Cancel',
+      },
+    })
+  )
+  expect(currentWorkspace()).toBe(original)
+  expect(screen.getByRole('textbox', { name: 'Terminal input' })).toHaveFocus()
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  expect(commands.commitCreationProject).not.toHaveBeenCalled()
+})
+
+it('adjusts an open Quit confirmation and lets the user return to the live terminal', async () => {
+  render(
+    <>
+      <CreationView />
+      <QuitConfirmDialog />
+    </>
+  )
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await userEvent.click(
+    nav().getByRole('button', { name: 'PNDS creation assistant' })
+  )
+  await act(async () => requestQuit())
+  const dialog = within(
+    await screen.findByRole('alertdialog', {
+      name: 'End the Terminal and Quit?',
+    })
+  )
+  expect(dialog.getByRole('button', { name: 'End & Quit' })).toHaveFocus()
+  await output('\x1b]7501;state=working:app=codex\x1b\\')
+  expect(dialog.getByText(/still working/)).toBeVisible()
+  const back = dialog.getByRole('button', { name: 'Return to Terminal' })
+  expect(back).toHaveFocus()
+  await userEvent.click(back)
+  await waitFor(() =>
+    expect(
+      screen.getByRole('textbox', { name: 'Terminal input' })
+    ).toHaveFocus()
+  )
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  expect(commands.quitApp).not.toHaveBeenCalled()
+})
+
+it('expands search inside the header on mouse hover without moving input focus, and keeps filled or focused search open', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  const input = screen.getByRole('textbox', { name: 'Terminal input' })
+  const trigger = screen.getByRole('button', { name: 'Search output (⌘F)' })
+  const header = trigger.closest('header')
+  const canvas = document.querySelector('[data-project-terminal] canvas')
+  expect(
+    screen.queryByRole('searchbox', { name: 'Search terminal output' })
+  ).not.toBeInTheDocument()
+  await userEvent.hover(trigger)
+  const search = screen.getByRole('searchbox', {
+    name: 'Search terminal output',
+  })
+  const searchControl = screen.getByRole('search', {
+    name: 'Search terminal output',
+  })
+  const searchGroup = within(searchControl)
+  const expectInputOnly = () => {
+    expect(searchGroup.queryByRole('button')).not.toBeInTheDocument()
+    expect(searchGroup.queryByRole('status')).not.toBeInTheDocument()
+  }
+  expect(header).toContainElement(search)
+  expect(input).toHaveFocus()
+  expectInputOnly()
+  await userEvent.hover(search)
+  await userEvent.unhover(search)
+  expect(
+    screen.queryByRole('searchbox', { name: 'Search terminal output' })
+  ).not.toBeInTheDocument()
+  await userEvent.hover(trigger)
+  await userEvent.click(search)
+  await userEvent.unhover(search)
+  expect(search).toHaveFocus()
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.change(search, { target: { value: ' ' } })
+  expectInputOnly()
+  fireEvent.change(search, { target: { value: 'wave' } })
+  expectInputOnly()
+  expect(await searchGroup.findByRole('status')).toHaveTextContent('0 / 0')
+  expect(searchGroup.queryAllByRole('button')).toHaveLength(0)
+  act(() => screen.getByRole('button', { name: 'End terminal' }).focus())
+  expect(search).toHaveValue('wave')
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(searchControl)
+  expect(search).toHaveFocus()
+  expect(
+    screen.queryByRole('button', { name: 'Close search (Escape)' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Clear search' })
+  ).not.toBeInTheDocument()
+  await userEvent.clear(search)
+  expect(search).toHaveFocus()
+  expect(search).toHaveValue('')
+  expectInputOnly()
+  act(() => screen.getByRole('button', { name: 'End terminal' }).focus())
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(
+    screen.queryByRole('searchbox', { name: 'Search terminal output' })
+  ).not.toBeInTheDocument()
+  expect(document.querySelector('[data-project-terminal] canvas')).toBe(canvas)
+  expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+  expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+})
+
+it('sends Escape to the shell while terminal search is expanded by hover', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  const input = screen.getByRole('textbox', { name: 'Terminal input' })
+  const trigger = screen.getByRole('button', { name: 'Search output (⌘F)' })
+  await userEvent.hover(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(input).toHaveFocus()
+
+  await userEvent.keyboard('{Escape}')
+
+  await waitFor(() =>
+    expect(commands.writeProjectTerminal).toHaveBeenCalledWith(
+      'terminal-project',
+      'terminal-1',
+      [27]
+    )
+  )
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(input).toHaveFocus()
+})
+
+it('opens terminal search by touch or keyboard while ignoring touch hover', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  const trigger = screen.getByRole('button', { name: 'Search output (⌘F)' })
+  fireEvent.pointerEnter(trigger, { pointerType: 'touch' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.pointer([
+    { keys: '[TouchA>]', target: trigger },
+    { keys: '[/TouchA]' },
+  ])
+  const search = screen.getByRole('searchbox', {
+    name: 'Search terminal output',
+  })
+  expect(search).toHaveFocus()
+  fireEvent.keyDown(search, { key: 'Escape' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  act(() => trigger.focus())
+  await userEvent.hover(trigger)
+  expect(trigger).toHaveFocus()
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await userEvent.keyboard('{Enter}')
+  expect(search).toHaveFocus()
+})
+
+it('searches retained terminal text with local shortcuts, live counts and no PTY input', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await output(
+    'ERROR alpha\r\nerror beta\r\n[a].* literal\r\n' +
+      Array.from({ length: 45 }, (_, index) => `filler ${index}\r\n`).join('')
+  )
+  const input = screen.getByRole('textbox', { name: 'Terminal input' })
+  fireEvent.keyDown(input, { key: 'f', code: 'KeyF', metaKey: true })
+  const search = screen.getByRole('searchbox', {
+    name: 'Search terminal output',
+  })
+  expect(search).toHaveFocus()
+  await userEvent.type(search, 'error')
+  expect(await screen.findByText('2 / 2')).toBeVisible()
+  fireEvent.keyDown(search, { key: 'Enter' })
+  expect(screen.getByText('1 / 2')).toBeVisible()
+  fireEvent.keyDown(search, { key: 'Enter', isComposing: true })
+  fireEvent.keyDown(search, { key: 'Enter', keyCode: 229 })
+  expect(screen.getByText('1 / 2')).toBeVisible()
+  fireEvent.keyDown(search, { key: 'Enter', shiftKey: true })
+  expect(screen.getByText('2 / 2')).toBeVisible()
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Previous match (Shift+Enter)' })
+  )
+  expect(screen.getByText('1 / 2')).toBeVisible()
+  fireEvent.change(search, { target: { value: '[a].*' } })
+  expect(await screen.findByText('1 / 1')).toBeVisible()
+  const searchGroup = within(
+    screen.getByRole('search', { name: 'Search terminal output' })
+  )
+  expect(searchGroup.queryAllByRole('button')).toHaveLength(0)
+  await output('[a].* new output\r\n')
+  expect(await screen.findByText('1 / 2')).toBeVisible()
+  expect(
+    searchGroup.getByRole('button', { name: 'Next match (Enter)' })
+  ).toBeEnabled()
+  expect(
+    document.querySelector('[data-terminal-search-match="current"]')
+  ).not.toBeNull()
+  fireEvent.keyDown(search, { key: 'Escape' })
+  expect(
+    screen.queryByRole('searchbox', { name: 'Search terminal output' })
+  ).not.toBeInTheDocument()
+  expect(input).toHaveFocus()
+  expect(document.querySelector('[data-terminal-search-match]')).toBeNull()
+  expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+})
+
+it('clears search presentation while hidden and reuses the same terminal when returning', async () => {
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await output('find 中文 é 👩🏽‍💻\r\n')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Search output (⌘F)' })
+  )
+  const search = screen.getByRole('searchbox', {
+    name: 'Search terminal output',
+  })
+  const searchGroup = within(
+    screen.getByRole('search', { name: 'Search terminal output' })
+  )
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.compositionStart(search)
+    fireEvent.change(search, { target: { value: '中文 é 👩🏽‍💻' } })
+    act(() => vi.advanceTimersByTime(300))
+    expect(searchGroup.queryByRole('status')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-terminal-search-match]')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+  fireEvent.compositionEnd(search)
+  expect(await screen.findByText('1 / 1')).toBeVisible()
+  await userEvent.click(
+    nav().getByRole('button', { name: 'PNDS creation assistant' })
+  )
+  expect(document.querySelector('[data-terminal-search-match]')).toBeNull()
+  await output('find 中文 é 👩🏽‍💻 again\r\n')
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  expect(await screen.findByText('2 / 2')).toBeVisible()
+  expect(
+    screen.getByRole('searchbox', { name: 'Search terminal output' })
+  ).toHaveFocus()
+  expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+})
+
+it('opens a Cmd-clicked source location in the real editor without saving its draft or restarting the terminal', async () => {
+  const path = 'public/score.js'
+  const text = '// 潮汐\nconst wave = 1\n'
+  const workspace = currentWorkspace()
+  useCreationStore.setState({
+    workspace: {
+      ...workspace,
+      files: [
+        ...workspace.files,
+        { path, kind: 'text', category: 'pages', size: 30 },
+      ],
+    },
+  })
+  seedCreationDraft(path, '// saved', 'v1')
+  useCreationFilesStore.getState().edit(path, text)
+  render(<CreationView />)
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await output('中 public/score.js:2:6\r\n')
+  const canvas = document.querySelector('[data-project-terminal] canvas')
+  if (!canvas) throw new Error('No terminal Canvas')
+  await act(async () => {
+    fireEvent.click(canvas, { clientX: 25, clientY: 1 })
+  })
+  expect(useCreationReadingStore.getState().view).toBe('terminal')
+  fireEvent.click(canvas, { clientX: 25, clientY: 1, metaKey: true })
+  const editor = await findEditorWithText(text)
+  await waitFor(() =>
+    expect(editorView(editor).state.selection.main.head).toBe(11)
+  )
+  expect(useCreationFilesStore.getState().activePath).toBe(path)
+  expect(commands.saveCreationFile).not.toHaveBeenCalled()
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+  act(() =>
+    useCreationStore.setState({
+      workspace: { ...currentWorkspace(), files: workspace.files },
+    })
+  )
+  await act(async () => {
+    fireEvent.click(canvas, { clientX: 25, clientY: 1, metaKey: true })
+  })
+  expect(useCreationReadingStore.getState().view).toBe('terminal')
+})
+
+describe('native file drops into the terminal', () => {
+  const position = new PhysicalPosition(80, 260)
+  const elementFromPoint = vi.fn<typeof document.elementFromPoint>()
+  const paths = ['/工程 with space/README.md']
+  const written = () =>
+    new TextDecoder().decode(
+      Uint8Array.from(
+        vi
+          .mocked(commands.writeProjectTerminal)
+          .mock.calls.flatMap(call => call[2])
+      )
+    )
+  const drop = (files = paths) =>
+    act(async () => handleFileDrag({ type: 'drop', paths: files, position }))
+  const host = () => {
+    const element = document.querySelector<HTMLElement>(
+      '[data-creation-terminal-drop]'
+    )
+    if (!element) throw new Error('No terminal drop target')
+    elementFromPoint.mockReturnValue(element.querySelector('canvas') ?? element)
+    return element
+  }
+  const open = async () => {
+    render(<CreationView />)
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    await screen.findByText('Shell running')
+    return host()
+  }
+  beforeEach(() => {
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: elementFromPoint,
+    })
+  })
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'elementFromPoint')
+  })
+
+  it('pastes project and Finder paths through the real VT, highlights the target and restores input focus without Return', async () => {
+    const target = await open()
+    await output('\x1b[?2004h')
+    screen.getByRole('button', { name: 'End terminal' }).focus()
+    await handleFileDrag({ type: 'enter', paths, position })
+    expect(target).toHaveAttribute('data-creation-terminal-drag-over')
+    await handleFileDrag({ type: 'leave' })
+    expect(target).not.toHaveAttribute('data-creation-terminal-drag-over')
+    await handleFileDrag({ type: 'over', position })
+    expect(target).toHaveAttribute('data-creation-terminal-drag-over')
+
+    await drop([
+      ...paths,
+      "/Finder/另一个' $(printf injected).js",
+      '/Finder/folder with space',
+      '/dev/null/pnds-assistant-reference-unused',
+    ])
+    await waitFor(() =>
+      expect(written()).toBe(
+        "\x1b[200~'/工程 with space/README.md' '/Finder/另一个'\\'' $(printf injected).js' '/Finder/folder with space' \x1b[201~"
+      )
+    )
+    expect(commands.writeProjectTerminal).toHaveBeenCalledWith(
+      'terminal-project',
+      'terminal-1',
+      expect.any(Array)
+    )
+    expect(target).not.toHaveAttribute('data-creation-terminal-drag-over')
+    expect(
+      screen.getByRole('textbox', { name: 'Terminal input' })
+    ).toHaveFocus()
+    expect(commands.importCreationResource).not.toHaveBeenCalled()
+    expect(commands.openCreationProject).not.toHaveBeenCalled()
+    expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+  })
+
+  it('consumes drops during opening and after ending without queuing them for a later shell', async () => {
+    vi.mocked(commands.openProjectTerminal).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          pendingOpen = resolve
+        })
+    )
+    render(<CreationView />)
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    await waitFor(() => expect(pendingOpen).toBeDefined())
+    const target = host()
+    await handleFileDrag({ type: 'over', position })
+    expect(target).not.toHaveAttribute('data-creation-terminal-drag-over')
+    await drop(['/Finder/score.pnds'])
+    await act(async () => {
+      pendingOpen?.({
+        status: 'ok',
+        data: {
+          id: 'terminal-1',
+          identity: 'terminal-project',
+          state: 'running',
+          exitCode: null,
+        },
+      })
+      pendingOpen = undefined
+    })
+    await screen.findByText('Shell running')
+    expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+    await endTerminalFromToolbar()
+    await screen.findByText('Terminal ended')
+    elementFromPoint.mockReturnValue(target)
+    await drop(['/Finder/score.pnds'])
+    expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+    expect(commands.openCreationProject).not.toHaveBeenCalled()
+    expect(commands.importCreationResource).not.toHaveBeenCalled()
+  })
+
+  it('rejects a stale identity or host, hidden views and a pending departure', async () => {
+    const target = await open()
+    target.dataset.creationTerminalDrop = 'old-project'
+    await drop()
+    target.dataset.creationTerminalDrop = 'terminal-project'
+    const stale = document.createElement('div')
+    stale.dataset.creationTerminalDrop = 'terminal-project'
+    document.body.append(stale)
+    elementFromPoint.mockReturnValue(stale)
+    await drop()
+    stale.remove()
+    host()
+    await userEvent.click(
+      nav().getByRole('button', { name: 'PNDS creation assistant' })
+    )
+    await drop()
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    const release = blockCreationTerminalOpen()
+    try {
+      await drop()
+      expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
+    await drop()
+    await waitFor(() => expect(written()).toBe("'/工程 with space/README.md' "))
+  })
+
+  it('does not paste while closing or after cleanup fails', async () => {
+    await open()
+    vi.mocked(commands.closeProjectTerminal).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          pendingClose = resolve
+        })
+    )
+    vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+      status: 'ok',
+      data: {
+        id: 'terminal-1',
+        identity: 'terminal-project',
+        state: 'running',
+        exitCode: null,
+      },
+    })
+    await endTerminalFromToolbar()
+    await screen.findByText('Ending terminal…')
+    await drop()
+    await act(async () => {
+      pendingClose?.({ status: 'error', error: 'Cleanup failed' })
+      pendingClose = undefined
+    })
+    await screen.findByRole('alert')
+    await drop()
+    expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+  })
+
+  it.each(['eof', 'exited'] as const)('refuses drops after %s', async phase => {
+    await open()
+    await waitFor(() => expect(deliver).toBeDefined())
+    await act(async () => {
+      deliver?.({
+        status: 'ok',
+        data: {
+          sessionId: 'terminal-1',
+          sequence: ++sequence,
+          bytes: [],
+          eof: true,
+          exitCode: phase === 'exited' ? 0 : null,
+          error: null,
+        },
+      })
+      deliver = undefined
+    })
+    await drop()
+    expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+  })
 })
 
 async function offerTerminalPlan() {
@@ -848,7 +1491,7 @@ it('opens one real terminal only on request and preserves its output across work
     )
   )
   const retiredRead = deliver
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByText('Terminal ended')).toBeVisible()
   expect(
     screen.queryByLabelText('Terminal input', { selector: 'textarea' })
@@ -1017,7 +1660,7 @@ const paletteCases = [
 const rgb = (hex: string) =>
   `rgb(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`
 it.each(paletteCases)(
-  'initializes %s colors only when a new terminal opens',
+  'updates an open %s terminal when the App theme changes',
   async (theme, background, foreground, ansi) => {
     applyTheme(theme)
     expect(
@@ -1035,41 +1678,172 @@ it.each(paletteCases)(
       )
       .join('')
     await output(`\x1b[0mZ${colors}\x1b[38;2;1;2;3mX`)
-    await waitFor(() => {
+    const expectPaint = (text: string, color: string) =>
       expect(
-        [...drawing].reverse().find(item => item.text === 'Z')?.color
-      ).toBe(rgb(foreground))
+        [...drawing].reverse().find(item => item.text === text)?.color
+      ).toBe(color)
+    const expectPalette = (foreground: string, ansi: readonly string[]) => {
+      expectPaint('Z', rgb(foreground))
       ansi.forEach((color, index) =>
-        expect(
-          [...drawing]
-            .reverse()
-            .find(item => item.text === String.fromCharCode(65 + index))?.color
-        ).toBe(rgb(color))
+        expectPaint(String.fromCharCode(65 + index), rgb(color))
       )
-      expect(
-        [...drawing].reverse().find(item => item.text === 'X')?.color
-      ).toBe('rgb(1, 2, 3)')
-    })
+      expectPaint('X', 'rgb(1, 2, 3)')
+    }
+    await waitFor(() => expectPalette(foreground, ansi))
     const canvas = document.querySelector('[data-project-terminal]')
     expect(canvas).toHaveStyle({ background })
-    applyTheme(theme === 'stage' ? 'pond' : 'stage')
+    const terminal = screen.getByRole('region', { name: 'Terminal' })
+    const [nextTheme, nextBackground, nextForeground, nextAnsi] =
+      theme === 'stage' ? paletteCases[0] : paletteCases[2]
+    const terminalInput = within(terminal).getByRole('textbox', {
+      name: 'Terminal input',
+    })
+    expect(terminalInput).toHaveFocus()
+
+    drawing.length = 0
+    applyTheme(nextTheme)
+    await waitFor(() => {
+      expectPalette(nextForeground, nextAnsi)
+      expect(canvas).toHaveStyle({ background: nextBackground })
+    })
+    expect(terminalInput).toHaveFocus()
+    // Chrome inherits its variables from the current App theme.
+    for (const name of [
+      '--pnds-terminal-background',
+      '--pnds-creation-inset',
+    ]) {
+      expect(terminal.style.getPropertyValue(name)).toBe('')
+    }
+
     await userEvent.click(
       nav().getByRole('button', { name: 'PNDS creation assistant' })
     )
+    drawing.length = 0
+    applyTheme(theme)
     await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
     expect(document.querySelector('[data-project-terminal]')).toBe(canvas)
-    expect(canvas).toHaveStyle({ background })
+    await waitFor(() => {
+      expectPalette(foreground, ansi)
+      expect(canvas).toHaveStyle({ background })
+    })
     expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
-    await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+    expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+    await endTerminalFromToolbar()
     await screen.findByText('Terminal ended')
     await userEvent.click(screen.getByRole('button', { name: 'Open terminal' }))
     await screen.findByText('Shell running')
     expect(document.querySelector('[data-project-terminal]')).toHaveStyle({
-      background: theme === 'stage' ? '#f3f6f8' : '#1c2420',
+      background,
     })
     expect(commands.openProjectTerminal).toHaveBeenCalledTimes(2)
   }
 )
+
+it.each(['running', 'exited', null] as const)(
+  'ends the exact native conflict owner (%s) after a frontend identity refresh and explicitly reopens the current terminal',
+  async state => {
+    vi.mocked(commands.openProjectTerminal).mockResolvedValueOnce({
+      status: 'error',
+      error: {
+        code: 'conflict',
+        identity: 'previous-project',
+        id: 'previous-terminal',
+        state,
+        exitCode: state === 'exited' ? 7 : null,
+        detail: "End the previous project's terminal first",
+      },
+    })
+    vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+      status: 'error',
+      error: 'The project terminal belongs to another project',
+    })
+    try {
+      render(<CreationView />)
+      await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+      await waitFor(() =>
+        expect(useCreationTerminalStore.getState().phase).toBe('error')
+      )
+      expect(useCreationTerminalStore.getState().identity).toBe(
+        'previous-project'
+      )
+      expect(commands.getProjectTerminal).not.toHaveBeenCalled()
+      expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+      await endTerminalFromToolbar()
+      await waitFor(() =>
+        expect(useCreationTerminalStore.getState().error).toBeNull()
+      )
+      expect(commands.closeProjectTerminal).toHaveBeenCalledWith(
+        'previous-project',
+        'previous-terminal'
+      )
+      expect(useCreationTerminalStore.getState().hasSession).toBe(false)
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Open terminal' })
+      )
+      expect(await screen.findByText('Shell running')).toBeVisible()
+      expect(useCreationTerminalStore.getState().identity).toBe(
+        'terminal-project'
+      )
+    } finally {
+      vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+        status: 'ok',
+        data: null,
+      })
+    }
+  }
+)
+
+it('retains a conflicting native owner after cleanup fails and retries that exact owner', async () => {
+  vi.mocked(commands.openProjectTerminal).mockResolvedValueOnce({
+    status: 'error',
+    error: {
+      code: 'conflict',
+      identity: 'previous-project',
+      id: 'previous-terminal',
+      state: null,
+      exitCode: null,
+      detail: "End the previous project's terminal first",
+    },
+  })
+  vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+    status: 'error',
+    error: 'The project terminal belongs to another project',
+  })
+  vi.mocked(commands.closeProjectTerminal).mockResolvedValueOnce({
+    status: 'error',
+    error: 'Managed job is still running',
+  })
+  try {
+    render(<CreationView />)
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    await waitFor(() =>
+      expect(useCreationTerminalStore.getState().phase).toBe('error')
+    )
+    await endTerminalFromToolbar()
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Managed job is still running'
+    )
+    expect(useCreationTerminalStore.getState()).toMatchObject({
+      identity: 'previous-project',
+      sessionId: 'previous-terminal',
+      hasSession: true,
+    })
+    expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+    await endTerminalFromToolbar()
+    await waitFor(() =>
+      expect(useCreationTerminalStore.getState().hasSession).toBe(false)
+    )
+    expect(vi.mocked(commands.closeProjectTerminal).mock.calls).toEqual([
+      ['previous-project', 'previous-terminal'],
+      ['previous-project', 'previous-terminal'],
+    ])
+  } finally {
+    vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+      status: 'ok',
+      data: null,
+    })
+  }
+})
 
 it('keeps native startup ownership available for explicit cleanup and retries a failed end', async () => {
   vi.mocked(commands.openProjectTerminal).mockResolvedValueOnce({
@@ -1098,14 +1872,14 @@ it('keeps native startup ownership available for explicit cleanup and retries a 
     status: 'error',
     error: 'Managed job is still running',
   })
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Managed job is still running'
   )
   expect(
     screen.queryByRole('button', { name: 'Open terminal' })
   ).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByText('Terminal ended')).toBeVisible()
   expect(commands.closeProjectTerminal).toHaveBeenLastCalledWith(
     'terminal-project',
@@ -1179,7 +1953,7 @@ it('distinguishes output EOF, actual exit and explicit managed-job cleanup', asy
     )
   ).toBeVisible()
   expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByText('Terminal ended')).toBeVisible()
 })
 
@@ -1475,7 +2249,7 @@ it('keeps ending and failed-cleanup feedback when EOF and exit arrive late', asy
   render(<CreationView />)
   await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
   await screen.findByText('Shell running')
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   await act(async () => {
     if (!deliver) throw new Error('No pending read')
     deliver({
@@ -1530,7 +2304,7 @@ it('cleans an externally revoked session only after native absence is confirmed 
     status: 'ok',
     data: null,
   })
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByText('Terminal ended')).toBeVisible()
   expect(
     screen.queryByRole('textbox', { name: 'Terminal input' })
@@ -1564,7 +2338,7 @@ it.each(['query-failure', 'same-owner', 'newer-owner'] as const)(
           exitCode: null,
         },
       })
-    await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+    await endTerminalFromToolbar()
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Cleanup not confirmed'
     )
@@ -1589,7 +2363,7 @@ it('does not restart an ended terminal on a page remount but a fresh explicit vi
   const page = render(<CreationView />)
   await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
   await screen.findByText('Shell running')
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   await screen.findByText('Terminal ended')
   await userEvent.click(
     nav().getByRole('button', { name: 'PNDS creation assistant' })
@@ -1602,6 +2376,125 @@ it('does not restart an ended terminal on a page remount but a fresh explicit vi
   await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
   expect(await screen.findByText('Shell running')).toBeVisible()
   expect(commands.openProjectTerminal).toHaveBeenCalledTimes(2)
+})
+
+it('confirms a terminal retained across reload before committing a project-menu switch', async () => {
+  const original = currentWorkspace()
+  const next = {
+    ...original,
+    project: {
+      ...original.project,
+      identity: 'replacement-project',
+      root: '/replacement',
+      name: 'Replacement',
+    },
+  }
+  vi.mocked(commands.describeCreationProjects).mockResolvedValue({
+    status: 'ok',
+    data: [{ path: '/replacement', project: next.project, error: null }],
+  })
+  vi.mocked(commands.prepareCreationProject)
+    .mockResolvedValueOnce({ status: 'ok', data: next })
+    .mockResolvedValueOnce({ status: 'ok', data: next })
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockResolvedValue({
+    status: 'ok',
+    data: { identity: 'previous-project', sessionId: 'previous-terminal' },
+  })
+  vi.mocked(commands.closeProjectTerminal).mockImplementationOnce(
+    () => new Promise(resolve => (pendingClose = resolve))
+  )
+  const chooseReplacement = async () => {
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Switch to another project' })
+    )
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'Replacement' })
+    )
+  }
+  expect(useCreationTerminalStore.getState().hasSession).toBe(false)
+  render(<CreationView />)
+  await chooseReplacement()
+  await waitFor(() => expect(useCreationStore.getState().opening).toBe(false))
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining('A previous terminal session'),
+    expect.objectContaining({ okLabel: 'End and continue' })
+  )
+  expect(currentWorkspace().project).toEqual(original.project)
+  expect(commands.commitCreationProject).not.toHaveBeenCalled()
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+
+  vi.mocked(confirm).mockResolvedValueOnce(true)
+  await chooseReplacement()
+  await waitFor(() =>
+    expect(commands.closeProjectTerminal).toHaveBeenCalledExactlyOnceWith(
+      'previous-project',
+      'previous-terminal'
+    )
+  )
+  expect(commands.commitCreationProject).not.toHaveBeenCalled()
+  await act(async () => pendingClose?.({ status: 'ok', data: null }))
+  await waitFor(() => expect(currentWorkspace().project).toEqual(next.project))
+  expect(commands.commitCreationProject).toHaveBeenCalledExactlyOnceWith(
+    'replacement-project',
+    expect.any(String)
+  )
+  expect(commands.openProjectTerminal).not.toHaveBeenCalled()
+})
+
+it('preserves the workspace when the retained terminal owner lookup fails', async () => {
+  const original = currentWorkspace()
+  vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+    status: 'ok',
+    data: {
+      ...original,
+      project: {
+        ...original.project,
+        identity: 'replacement-project',
+        root: '/replacement',
+      },
+    },
+  })
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockResolvedValueOnce({
+    status: 'error',
+    error: 'Terminal ownership unavailable',
+  })
+
+  expect(await useCreationStore.getState().open('/replacement')).toBe(false)
+  expect(currentWorkspace().project).toEqual(original.project)
+  expect(useCreationStore.getState().error?.detail).toBe(
+    'Terminal ownership unavailable'
+  )
+  expect(confirm).not.toHaveBeenCalled()
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  expect(commands.commitCreationProject).not.toHaveBeenCalled()
+})
+
+it('can cancel entering a prepared workspace when the original terminal survived a reload', async () => {
+  const target = currentWorkspace()
+  useCreationStore.setState({ active: false, workspace: null })
+  vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({
+    status: 'ok',
+    data: target,
+  })
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockResolvedValueOnce({
+    status: 'ok',
+    data: { identity: 'previous-project', sessionId: 'previous-terminal' },
+  })
+
+  await useCreationStore.getState().prepareModeSwitch(target.project.root)
+  expect(useCreationStore.getState().modePhase).toBe('armed')
+  expect(await useCreationStore.getState().commitModeSwitch()).toBe(false)
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining('managed jobs'),
+    expect.objectContaining({ okLabel: 'End and continue' })
+  )
+  expect(useCreationStore.getState()).toMatchObject({
+    active: false,
+    workspace: null,
+    modePhase: 'idle',
+  })
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  expect(commands.commitCreationProject).not.toHaveBeenCalled()
 })
 
 it('keeps the current terminal and author draft when a project-menu switch is cancelled', async () => {
@@ -1719,8 +2612,8 @@ it('does not create a target directory when terminal consent is cancelled in the
   ).toBeInTheDocument()
 })
 
-it.each(['cancel', 'cleanup failure'])(
-  'keeps a pending Save choice unapplied after terminal %s',
+it.each(['cancel', 'cleanup failure', 'runtime change during close'])(
+  'keeps a pending Save choice unapplied after %s',
   async outcome => {
     const original = currentWorkspace()
     const next = {
@@ -1771,6 +2664,13 @@ it.each(['cancel', 'cleanup failure'])(
         },
       })
     }
+    if (outcome === 'runtime change during close')
+      vi.mocked(commands.closeProjectTerminal).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            pendingClose = resolve
+          })
+      )
     render(<CreationView />)
     await userEvent.click(screen.getByRole('button', { name: 'Add resource' }))
     await userEvent.click(
@@ -1789,6 +2689,21 @@ it.each(['cancel', 'cleanup failure'])(
     await userEvent.click(
       await screen.findByRole('menuitem', { name: 'Replacement' })
     )
+    if (outcome === 'runtime change during close') {
+      await waitFor(() => expect(pendingClose).toBeDefined())
+      if (initialRuntime.status !== 'ok') throw new Error('No runtime fixture')
+      vi.mocked(commands.getCreationRuntime).mockResolvedValue({
+        status: 'ok',
+        data: { ...initialRuntime.data, generation: '1' },
+      })
+      await act(async () => {
+        pendingClose?.({ status: 'ok', data: null })
+        pendingClose = undefined
+      })
+      expect(commands.closeCreationProject).toHaveBeenCalledWith(
+        'replacement-project'
+      )
+    }
     await waitFor(() => expect(useCreationStore.getState().opening).toBe(false))
     expect(commands.saveCreationPendingDocument).not.toHaveBeenCalled()
     expect(commands.commitCreationProject).not.toHaveBeenCalled()
@@ -2078,7 +2993,7 @@ it('finishes the same quit request when the user ends its terminal while native 
     quitting = requestQuit()
   })
   await waitFor(() => expect(finishApproval).toBeDefined())
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   expect(await screen.findByText('Terminal ended')).toBeVisible()
   expect(commands.quitApp).not.toHaveBeenCalled()
   await act(async () => {
@@ -2129,15 +3044,15 @@ async function nativeTerminalQuit(
 }
 
 it('routes repeated native quit requests to one cancellable confirmation and rejects an old owner', async () => {
-  vi.mocked(commands.getProjectTerminal).mockImplementation(async identity => ({
-    status: 'ok',
-    data: {
-      id: `terminal-${session}`,
-      identity,
-      state: 'running',
-      exitCode: null,
-    },
-  }))
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockImplementation(
+    async () => ({
+      status: 'ok',
+      data: {
+        sessionId: `terminal-${session}`,
+        identity: 'terminal-project',
+      },
+    })
+  )
   render(
     <>
       <AppShell />
@@ -2154,7 +3069,7 @@ it('routes repeated native quit requests to one cancellable confirmation and rej
   expect(commands.finishProjectTerminalQuit).not.toHaveBeenCalledWith(1)
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
-  await userEvent.click(screen.getByRole('button', { name: 'End terminal' }))
+  await endTerminalFromToolbar()
   await screen.findByText('Terminal ended')
   await userEvent.click(screen.getByRole('button', { name: 'Open terminal' }))
   await screen.findByText('Shell running')
@@ -2164,6 +3079,139 @@ it('routes repeated native quit requests to one cancellable confirmation and rej
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(commands.closeProjectTerminal).toHaveBeenCalledTimes(closes)
   expect(commands.quitApp).not.toHaveBeenCalled()
+})
+
+it.each(['menu', 'Dock'])(
+  'confirms %s quit after the main document reloads with a retained native terminal',
+  async source => {
+    useCreationStore.setState({ active: false, workspace: null })
+    vi.mocked(commands.getProjectTerminalQuitOwner).mockResolvedValue({
+      status: 'ok',
+      data: { identity: 'old-project', sessionId: 'old-session' },
+    })
+    vi.mocked(commands.quitApp).mockResolvedValue({ status: 'ok', data: null })
+    render(
+      <>
+        <AppShell />
+        <QuitConfirmDialog />
+      </>
+    )
+    const request = () =>
+      source === 'menu'
+        ? act(async () => requestQuit())
+        : nativeTerminalQuit('old-project', 'old-session')
+    if (source === 'Dock') {
+      await nativeTerminalQuit('different-project', 'old-session', 71)
+      expect(commands.finishProjectTerminalQuit).toHaveBeenCalledWith(71)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    }
+    await request()
+    expect(screen.getByRole('alertdialog')).toBeVisible()
+    expect(commands.quitApp).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+    await request()
+    await userEvent.click(screen.getByRole('button', { name: 'End & Quit' }))
+    await waitFor(() => expect(commands.quitApp).toHaveBeenCalledOnce())
+    expect(commands.closeProjectTerminal).toHaveBeenCalledExactlyOnceWith(
+      'old-project',
+      'old-session'
+    )
+    expect(commands.getProjectTerminal).not.toHaveBeenCalled()
+  }
+)
+
+it('ignores a late owner reply after the main window has opened and ended another terminal', async () => {
+  type Owner = Awaited<ReturnType<typeof commands.getProjectTerminalQuitOwner>>
+  let finish!: (owner: Owner) => void
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockImplementationOnce(
+    () => new Promise(resolve => (finish = resolve))
+  )
+  render(
+    <>
+      <CreationView />
+      <QuitConfirmDialog />
+    </>
+  )
+  let quitting!: Promise<void>
+  act(() => {
+    quitting = requestQuit()
+  })
+  await waitFor(() => expect(finish).toBeDefined())
+  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+  await screen.findByText('Shell running')
+  await endTerminalFromToolbar()
+  await screen.findByText('Terminal ended')
+
+  await act(async () => {
+    finish({
+      status: 'ok',
+      data: { identity: 'previous-project', sessionId: 'previous-terminal' },
+    })
+    await quitting
+  })
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(useCreationTerminalStore.getState().hasSession).toBe(false)
+  expect(commands.closeProjectTerminal).toHaveBeenCalledExactlyOnceWith(
+    'terminal-project',
+    'terminal-1'
+  )
+  expect(commands.quitApp).not.toHaveBeenCalled()
+})
+
+it('retains the native quit barrier while duplicate Dock events await the same owner lookup', async () => {
+  useCreationStore.setState({ active: false, workspace: null })
+  type Owner = Awaited<ReturnType<typeof commands.getProjectTerminalQuitOwner>>
+  let finish!: (owner: Owner) => void
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockImplementationOnce(
+    () => new Promise(resolve => (finish = resolve))
+  )
+  render(
+    <>
+      <AppShell />
+      <QuitConfirmDialog />
+    </>
+  )
+  await nativeTerminalQuit('old-project', 'old-session')
+  await nativeTerminalQuit('old-project', 'old-session')
+  expect(commands.getProjectTerminalQuitOwner).toHaveBeenCalledOnce()
+  expect(commands.finishProjectTerminalQuit).not.toHaveBeenCalledWith(1)
+  await act(async () =>
+    finish({
+      status: 'ok',
+      data: { identity: 'old-project', sessionId: 'old-session' },
+    })
+  )
+  expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(commands.finishProjectTerminalQuit).toHaveBeenCalledExactlyOnceWith(1)
+})
+
+it('requires confirmation when a native owner appears at the final exit check', async () => {
+  useCreationStore.setState({ active: false, workspace: null })
+  vi.mocked(commands.getProjectTerminalQuitOwner)
+    .mockResolvedValueOnce({ status: 'ok', data: null })
+    .mockResolvedValueOnce({
+      status: 'ok',
+      data: { identity: 'old-project', sessionId: 'late-owner' },
+    })
+  vi.mocked(commands.quitApp)
+    .mockResolvedValueOnce({
+      status: 'error',
+      error: 'creation.terminal.confirmQuitOwner',
+    })
+    .mockResolvedValueOnce({ status: 'ok', data: null })
+  render(<QuitConfirmDialog />)
+  await act(async () => requestQuit())
+  expect(screen.getByRole('alertdialog')).toBeVisible()
+  expect(commands.getProjectTerminalQuitOwner).toHaveBeenCalledTimes(2)
+  expect(commands.closeProjectTerminal).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'End & Quit' }))
+  await waitFor(() => expect(commands.quitApp).toHaveBeenCalledTimes(2))
+  expect(commands.closeProjectTerminal).toHaveBeenCalledExactlyOnceWith(
+    'old-project',
+    'late-owner'
+  )
 })
 
 it('confirms a native quit while opening and waits for the actual session before ending and quitting', async () => {
@@ -2180,13 +3228,11 @@ it('confirms a native quit while opening and waits for the actual session before
         pendingOpen = finish
       })
   )
-  vi.mocked(commands.getProjectTerminal).mockResolvedValue({
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockResolvedValue({
     status: 'ok',
     data: {
-      id: 'opening-native',
+      sessionId: 'opening-native',
       identity: 'terminal-project',
-      state: 'running',
-      exitCode: null,
     },
   })
   vi.mocked(commands.quitApp).mockResolvedValue({ status: 'ok', data: null })
@@ -2424,6 +3470,14 @@ it('keeps terminal quit authorization while a draft save waits through a repeate
     owned = false
     return { status: 'ok', data: null }
   })
+  vi.mocked(commands.getProjectTerminalQuitOwner).mockImplementation(
+    async () => ({
+      status: 'ok',
+      data: owned
+        ? { identity: 'terminal-project', sessionId: 'terminal-1' }
+        : null,
+    })
+  )
   vi.mocked(commands.beginProjectTerminalQuit).mockResolvedValue({
     status: 'ok',
     data: 41,
@@ -2500,103 +3554,119 @@ it('does not let an older quit cancellation release a newer terminal quit intent
   )
 })
 
-it('blocks a fresh terminal through version replacement after the old session ended', async () => {
-  await offerTerminalPlan()
-  versionHistoryWithChanges()
-  let finishConsent!: (value: boolean) => void
-  let finishSwitch!: (
-    value: Awaited<ReturnType<typeof commands.confirmCreationGitSwitch>>
-  ) => void
-  vi.mocked(commands.confirmCreationGitSwitch).mockImplementationOnce(
-    () =>
-      new Promise(resolve => {
-        finishSwitch = resolve
-      })
-  )
-  let owned = true
-  vi.mocked(commands.getProjectTerminal).mockImplementation(async () => ({
-    status: 'ok',
-    data: owned
-      ? {
-          id: 'terminal-1',
-          identity: 'terminal-project',
-          state: 'running',
-          exitCode: null,
-        }
-      : null,
-  }))
-  vi.mocked(commands.closeProjectTerminal).mockImplementationOnce(
-    () =>
-      new Promise(resolve => {
-        pendingClose = resolve
-      })
-  )
-  vi.mocked(confirm)
-    .mockReset()
-    .mockImplementationOnce(
+it.each(['success', 'failure'])(
+  'blocks a fresh terminal through version replacement until %s after the old session ended',
+  async outcome => {
+    await offerTerminalPlan()
+    versionHistoryWithChanges()
+    let finishConsent!: (value: boolean) => void
+    let finishSwitch!: (
+      value: Awaited<ReturnType<typeof commands.confirmCreationGitSwitch>>
+    ) => void
+    vi.mocked(commands.confirmCreationGitSwitch).mockImplementationOnce(
       () =>
         new Promise(resolve => {
-          finishConsent = resolve
+          finishSwitch = resolve
         })
     )
-  render(
-    <>
-      <AppShell />
-      <QuitConfirmDialog />
-    </>
-  )
-  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
-  await screen.findByText('Shell running')
-  await userEvent.click(nav().getByRole('button', { name: 'Version history' }))
-  await userEvent.click(
-    await screen.findByRole('button', { name: /Starting point/ })
-  )
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Switch to this version' })
-  )
-  await userEvent.click(
-    await screen.findByRole('button', { name: 'Discard changes and switch' })
-  )
-  await waitFor(() => expect(finishConsent).toBeDefined())
-  expect(useCreationTerminalStore.getState().phase).toBe('running')
-  await act(async () => {
-    await useAssistantStore.getState().handoffToTerminal('terminal-plan')
-  })
-  expect(commands.getProjectTerminalTaskContext).not.toHaveBeenCalled()
-  expect(commands.writeProjectTerminalTask).not.toHaveBeenCalled()
-  expect(writeText).not.toHaveBeenCalled()
-  expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
-  await act(async () => finishConsent(true))
-  await waitFor(() => expect(pendingClose).toBeDefined())
-  await nativeTerminalQuit('terminal-project', 'terminal-1', 81)
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  expect(commands.beginProjectTerminalQuit).not.toHaveBeenCalled()
-  expect(commands.finishProjectTerminalQuit).toHaveBeenCalledWith(81)
-  await act(async () => {
-    owned = false
-    pendingClose?.({ status: 'ok', data: null })
-    pendingClose = undefined
-  })
-  await waitFor(() => expect(finishSwitch).toBeDefined())
-  expect(commands.closeProjectTerminal).toHaveBeenCalledWith(
-    'terminal-project',
-    'terminal-1'
-  )
-  expect(showCreationTerminal('terminal-project')).toBe(false)
-  expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
-  await act(async () => finishSwitch({ status: 'ok', data: null }))
-  await waitFor(() =>
-    expect(nav().getByRole('button', { name: 'Terminal' })).toBeEnabled()
-  )
-  await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
-  expect(await screen.findByText('Shell running')).toBeVisible()
-  expect(commands.openProjectTerminal).toHaveBeenCalledTimes(2)
-  expect(commands.openProjectTerminal).toHaveBeenLastCalledWith(
-    'terminal-project',
-    expect.any(Number),
-    expect.any(Number)
-  )
-})
+    let owned = true
+    vi.mocked(commands.getProjectTerminal).mockImplementation(async () => ({
+      status: 'ok',
+      data: owned
+        ? {
+            id: 'terminal-1',
+            identity: 'terminal-project',
+            state: 'running',
+            exitCode: null,
+          }
+        : null,
+    }))
+    vi.mocked(commands.closeProjectTerminal).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          pendingClose = resolve
+        })
+    )
+    vi.mocked(confirm)
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishConsent = resolve
+          })
+      )
+    render(
+      <>
+        <AppShell />
+        <QuitConfirmDialog />
+      </>
+    )
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    await screen.findByText('Shell running')
+    await userEvent.click(
+      nav().getByRole('button', { name: 'Version history' })
+    )
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Starting point/ })
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Switch to this version' })
+    )
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Discard changes and switch' })
+    )
+    await waitFor(() => expect(finishConsent).toBeDefined())
+    expect(useCreationTerminalStore.getState().phase).toBe('running')
+    await act(async () => {
+      await useAssistantStore.getState().handoffToTerminal('terminal-plan')
+    })
+    expect(commands.getProjectTerminalTaskContext).not.toHaveBeenCalled()
+    expect(commands.writeProjectTerminalTask).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(commands.writeProjectTerminal).not.toHaveBeenCalled()
+    await act(async () => finishConsent(true))
+    await waitFor(() => expect(pendingClose).toBeDefined())
+    await nativeTerminalQuit('terminal-project', 'terminal-1', 81)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(commands.beginProjectTerminalQuit).not.toHaveBeenCalled()
+    expect(commands.finishProjectTerminalQuit).toHaveBeenCalledWith(81)
+    await act(async () => {
+      owned = false
+      pendingClose?.({ status: 'ok', data: null })
+      pendingClose = undefined
+    })
+    await waitFor(() => expect(finishSwitch).toBeDefined())
+    expect(commands.closeProjectTerminal).toHaveBeenCalledWith(
+      'terminal-project',
+      'terminal-1'
+    )
+    expect(showCreationTerminal('terminal-project')).toBe(false)
+    expect(commands.openProjectTerminal).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      finishSwitch(
+        outcome === 'success'
+          ? { status: 'ok', data: null }
+          : {
+              status: 'error',
+              error: { code: 'io', detail: 'Checkout failed' },
+            }
+      )
+    )
+    if (outcome === 'failure')
+      expect(await screen.findByText('Checkout failed')).toBeVisible()
+    await waitFor(() =>
+      expect(nav().getByRole('button', { name: 'Terminal' })).toBeEnabled()
+    )
+    await userEvent.click(nav().getByRole('button', { name: 'Terminal' }))
+    expect(await screen.findByText('Shell running')).toBeVisible()
+    expect(commands.openProjectTerminal).toHaveBeenCalledTimes(2)
+    expect(commands.openProjectTerminal).toHaveBeenLastCalledWith(
+      'terminal-project',
+      expect.any(Number),
+      expect.any(Number)
+    )
+  }
+)
 
 it('keeps author drafts and the quit dialog after terminal cleanup fails before saving', async () => {
   const original = currentWorkspace()

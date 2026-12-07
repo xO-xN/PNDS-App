@@ -3,11 +3,10 @@
 //! No runtime state, process cleanup, code execution, networking or writes occur here.
 use super::contained_read::ReadRoot;
 use super::manifest::{self, Manifest, SharedLibraryReference};
-use super::shared_libraries::LibraryCatalog;
+use super::shared_libraries::{LibraryCatalog, ResourceObservations, SharedLibraryResolver};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
-use std::collections::HashSet;
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -128,7 +127,7 @@ impl ReadRoot {
         report: &mut DiagnosticReport,
         path: &str,
         field: &str,
-    ) -> Result<File, String> {
+    ) -> Result<(File, Metadata), String> {
         match self.open(path, field) {
             Ok(file) => {
                 let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -141,7 +140,7 @@ impl ReadRoot {
                     },
                     stamp(&metadata),
                 );
-                Ok(file)
+                Ok((file, metadata))
             }
             Err(error) => {
                 report.observe(path, "unavailable", error.clone());
@@ -155,8 +154,7 @@ impl ReadRoot {
         path: &str,
         limit: u64,
     ) -> Result<String, String> {
-        let mut file = self.observe(report, path, path)?;
-        let before = file.metadata().map_err(|error| error.to_string())?;
+        let (mut file, before) = self.observe(report, path, path)?;
         if !before.is_file() {
             return Err(format!("{path} is not a regular file"));
         }
@@ -197,6 +195,19 @@ fn stamp(metadata: &Metadata) -> String {
 /// `shared_root` is an App resource/embedding seam, never a project search path.
 /// Absence selects installed App resources; no resources are fetched or installed.
 pub fn diagnose_project(root: &Path, shared_root: Option<&Path>) -> DiagnosticReport {
+    static RESOLVER: OnceLock<SharedLibraryResolver> = OnceLock::new();
+    diagnose_project_with_resolver(
+        root,
+        shared_root,
+        RESOLVER.get_or_init(SharedLibraryResolver::default),
+    )
+}
+
+pub(super) fn diagnose_project_with_resolver(
+    root: &Path,
+    shared_root: Option<&Path>,
+    resolver: &SharedLibraryResolver,
+) -> DiagnosticReport {
     let mut report = DiagnosticReport {
         schema_version: 1,
         checker_version: env!("CARGO_PKG_VERSION").into(),
@@ -294,7 +305,12 @@ pub fn diagnose_project(root: &Path, shared_root: Option<&Path>) -> DiagnosticRe
         &mut report,
     );
     if let Some(manifest) = manifest.as_ref() {
-        check_shared(&manifest.shared_libraries, shared_root, &mut report);
+        check_shared(
+            &manifest.shared_libraries,
+            shared_root,
+            resolver,
+            &mut report,
+        );
         if let Err(error) = super::bundle::bundle_output_path(&root.path, manifest) {
             report.failure("packaging", None, Some("manifest.json"), error);
         }
@@ -367,8 +383,7 @@ fn check_path(
     path: &str,
     directory: bool,
 ) {
-    let outcome = root.observe(report, path, field).and_then(|file| {
-        let metadata = file.metadata().map_err(|error| error.to_string())?;
+    let outcome = root.observe(report, path, field).and_then(|(_, metadata)| {
         if (directory && metadata.is_dir()) || (!directory && metadata.is_file()) {
             Ok(())
         } else {
@@ -426,7 +441,7 @@ fn check_dependencies(
     let node_modules = root.observe(report, "node_modules", "node_modules");
     let available = node_modules
         .as_ref()
-        .is_ok_and(|file| file.metadata().is_ok_and(|metadata| metadata.is_dir()));
+        .is_ok_and(|(_, metadata)| metadata.is_dir());
     let outcome = super::preflight::check_dependency_value(
         &package,
         references,
@@ -446,6 +461,7 @@ fn check_dependencies(
 fn check_shared(
     references: &[SharedLibraryReference],
     supplied_root: Option<&Path>,
+    resolver: &SharedLibraryResolver,
     report: &mut DiagnosticReport,
 ) {
     if references.is_empty() {
@@ -500,64 +516,42 @@ fn check_shared(
     let catalog = resource_root
         .text(&mut resource_report, "catalog.json", 32 * TEXT_LIMIT)
         .and_then(|_| LibraryCatalog::load_with_reader(&resource_root));
-    let mut budget = 0u64;
-    let mut observed = HashSet::new();
-    static RESOLVER: OnceLock<super::shared_libraries::SharedLibraryResolver> = OnceLock::new();
-    let resolver = RESOLVER.get_or_init(super::shared_libraries::SharedLibraryResolver::default);
     match catalog {
         Ok(catalog) => {
-            for reference in references {
-                let mut bounded = if budget > TOTAL_RESOURCE_LIMIT {
-                    Err("Shared resource inventory exceeds the 512 MiB/report static inspection limit".to_string())
-                } else {
-                    Ok(())
-                };
-                if let Some(library) = catalog.libraries.iter().find(|library| {
-                    library.id == reference.id && library.version == reference.version
-                }) {
-                    for resource in &library.files {
-                        if resource.bytes > RESOURCE_LIMIT || budget > TOTAL_RESOURCE_LIMIT {
-                            bounded = Err("Shared resource inventory exceeds static inspection limits (64 MiB/file, 512 MiB/report)".to_string());
-                            break;
-                        }
-                        if !observed.insert(resource.path.clone()) {
-                            continue;
-                        }
-                        let file = resource_root.observe(
-                            &mut resource_report,
-                            &resource.path,
-                            "sharedLibraries",
-                        );
-                        match file
-                            .and_then(|file| file.metadata().map_err(|error| error.to_string()))
-                        {
-                            Ok(metadata) => {
-                                budget = budget.saturating_add(metadata.len().max(resource.bytes));
-                                if metadata.len() > RESOURCE_LIMIT || budget > TOTAL_RESOURCE_LIMIT
-                                {
-                                    bounded = Err("Shared resource inventory exceeds static inspection limits (64 MiB/file, 512 MiB/report)".to_string());
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                bounded = Err(error);
-                                break;
-                            }
-                        }
-                    }
+            let mut budget = 0u64;
+            let mut observed = ResourceObservations::new();
+            let bounds = references
+                .iter()
+                .map(|reference| {
+                    bound_shared_inventory(
+                        &catalog,
+                        reference,
+                        &resource_root,
+                        &mut resource_report,
+                        &mut budget,
+                        &mut observed,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let eligible = references
+                .iter()
+                .zip(&bounds)
+                .filter(|(_, bound)| bound.is_ok())
+                .map(|(reference, _)| reference.clone())
+                .collect::<Vec<_>>();
+            let mut verified = match catalog_stamp {
+                Ok(stamp) => {
+                    resolver.verify_observed_at(&resource_root, &eligible, &stamp, &observed)
                 }
-                let label = format!("{} {}", reference.id, reference.version);
+                Err(error) => vec![Err(error); eligible.len()],
+            }
+            .into_iter();
+            for (SharedLibraryReference { id, version }, bounded) in references.iter().zip(bounds) {
+                let label = format!("{id} {version}");
                 let outcome = bounded.and_then(|_| {
-                    catalog_stamp
-                        .as_ref()
-                        .map_err(Clone::clone)
-                        .and_then(|stamp| {
-                            resolver.resolve_observed_at(
-                                &resource_root,
-                                std::slice::from_ref(reference),
-                                stamp,
-                            )
-                        })
+                    verified
+                        .next()
+                        .expect("one verification outcome per eligible reference")
                 });
                 match outcome {
                     Ok(_) => report.check("sharedLibraries", DiagnosticStatus::Passed, format!("Required App library {label} passed exact version and resource integrity checks")),
@@ -601,6 +595,44 @@ fn check_shared(
         input.path = format!("app:shared-libraries/{}", input.path);
         report.inputs.push(input);
     }
+}
+
+fn bound_shared_inventory<'a>(
+    catalog: &'a LibraryCatalog,
+    reference: &SharedLibraryReference,
+    root: &ReadRoot,
+    report: &mut DiagnosticReport,
+    budget: &mut u64,
+    observed: &mut ResourceObservations<'a>,
+) -> Result<(), String> {
+    const LIMITS: &str =
+        "Shared resource inventory exceeds static inspection limits (64 MiB/file, 512 MiB/report)";
+    if *budget > TOTAL_RESOURCE_LIMIT {
+        return Err(
+            "Shared resource inventory exceeds the 512 MiB/report static inspection limit".into(),
+        );
+    }
+    if let Some(library) = catalog
+        .libraries
+        .iter()
+        .find(|library| library.id == reference.id && library.version == reference.version)
+    {
+        for resource in &library.files {
+            if resource.bytes > RESOURCE_LIMIT {
+                return Err(LIMITS.into());
+            }
+            let observation = observed.entry(resource.path.as_str()).or_insert_with(|| {
+                let (_, metadata) = root.observe(report, &resource.path, "sharedLibraries")?;
+                *budget = budget.saturating_add(metadata.len().max(resource.bytes));
+                if metadata.len() > RESOURCE_LIMIT || *budget > TOTAL_RESOURCE_LIMIT {
+                    return Err(LIMITS.into());
+                }
+                Ok(metadata)
+            });
+            observation.as_ref().map_err(Clone::clone)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

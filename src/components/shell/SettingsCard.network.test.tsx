@@ -108,6 +108,56 @@ it('limits the quick invitation network fields to the interface selector', async
   ).not.toBeInTheDocument()
 })
 
+it('offers one OSC target and keeps the applied address until restart', async () => {
+  const base = await runSnapshot()
+  const externalManifest: Manifest = {
+    ...manifest,
+    audio: {
+      ...manifest.audio,
+      defaultMode: 'external',
+      supportedModes: ['external'],
+    },
+  }
+  useProjectStore.setState({
+    currentProject: { path: '/next', manifest: externalManifest },
+    preflightStatus: 'ready',
+  })
+  const applied = {
+    ...base,
+    runtimeGeneration: '5',
+    projectPath: '/next',
+    audioMode: 'external' as const,
+    oscTarget: '127.0.0.1:3333',
+  }
+  useSessionStore.getState().applySnapshot(applied)
+  vi.mocked(commands.loadPreferences).mockResolvedValueOnce({
+    status: 'ok',
+    data: {
+      theme: 'system',
+      language: null,
+      oscTargets: { next: '127.0.0.1:3333' },
+    },
+  })
+  panel()
+
+  const input = screen.getByRole('textbox', { name: 'OSC Target' })
+  expect(screen.getAllByRole('textbox')).toEqual([input])
+  expect(input).toHaveValue('127.0.0.1:3333')
+  fireEvent.change(input, { target: { value: 'localhost:57120' } })
+  fireEvent.blur(input)
+  expect(screen.getByText('Currently using 127.0.0.1:3333')).toBeVisible()
+  await waitFor(() =>
+    expect(commands.savePreferences).toHaveBeenCalledWith({
+      theme: 'system',
+      language: null,
+      oscTargets: { next: 'localhost:57120' },
+    })
+  )
+  expect(useSessionStore.getState().pendingChanges).toBe(true)
+  expect(useSessionStore.getState().latestSnapshot).toEqual(applied)
+  expect(commands.setExternalMasterVolume).not.toHaveBeenCalled()
+})
+
 it('keeps project OSC and Room available in Settings without another LAN selector', () => {
   useProjectStore.setState({
     currentProject: {
@@ -200,9 +250,12 @@ it('shows Wi-Fi and Ethernet beside each IP in the quick network menu', async ()
 it('copies the running host and health port while a different card and LAN are selected', async () => {
   const snapshot = await runSnapshot()
   panel()
-  expect(screen.queryByText(/Currently using/)).not.toBeInTheDocument()
+  const select = screen.getByRole('combobox', { name: 'Local network' })
+  expect(select).not.toHaveTextContent('Pending')
   act(() => useSessionStore.getState().setLanIp('10.0.0.5'))
-  expect(screen.getByText('Currently using 192.168.1.10')).toBeInTheDocument()
+  expect(select).toHaveTextContent('Pending')
+  expect(select).toHaveTextContent('10.0.0.5')
+  expect(screen.queryByText(/Currently using/)).not.toBeInTheDocument()
   fireEvent.click(
     screen.getByRole('button', { name: 'Copy current performer entry' })
   )
@@ -289,7 +342,13 @@ it('edits creation OSC in its own store, preserves performance config, and keeps
   expect(useCreationTestStore.getState().oscTarget).toBe('127.0.0.1:5555')
   expect(useSessionStore.getState().oscTargetInput).toBe('127.0.0.1:3333')
   expect(useSessionStore.getState().pendingChanges).toBe(false)
-  expect(commands.savePreferences).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(commands.savePreferences).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oscTargets: expect.objectContaining({ next: '127.0.0.1:5555' }),
+      })
+    )
+  )
   expect(screen.getByRole('combobox', { name: 'Room' })).toBeVisible()
   act(() => useCreationTestStore.setState({ loading: true }))
   expect(target).toBeDisabled()

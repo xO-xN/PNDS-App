@@ -1,210 +1,121 @@
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render } from '@/test/test-utils'
+import { render, screen } from '@/test/test-utils'
 import { useSessionStore } from '@/store/session-store'
+import { MONITOR_REVEAL_FADE_MS } from '@/lib/monitor-reveal'
 import { LoadingScreen } from './LoadingScreen'
 
-describe.each(['none', 'external', 'internal'] as const)(
-  'LoadingScreen suspension recovery (%s, #34)',
-  audioMode => {
-    let now = 0
-    let nextId = 0
-    const callbacks = new Map<number, FrameRequestCallback>()
-    const entranceMs = ((audioMode === 'internal' ? 120 : 50) * 1000) / 60
+const health = {
+  status: 'ready',
+  projectId: 'fixture',
+  audioMode: 'none',
+  audio: { status: 'disabled', target: null, error: null },
+  scoreServer: { performerPort: 6868, monitorPort: 6869, error: null },
+} as const
 
-    // Advance monotonic time independently of callback delivery: advancing
-    // Vitest's rAF timers normally would run every missing frame and hide #34.
-    const step = async (elapsed: number) => {
-      now += elapsed
-      const pending = [...callbacks.values()]
-      callbacks.clear()
-      await act(async () => pending.forEach(callback => callback(now)))
-    }
-    const frames = async (count: number) => {
-      for (let i = 0; i < count; i++) await step(1000 / 60)
-    }
-    const ready = async (loaded = true) => {
-      await act(async () => {
-        useSessionStore.setState({
-          sessionStatus: 'ready',
-          health: {
-            status: 'ready',
-            projectId: 'fixture',
-            audioMode,
-            audio: { status: 'disabled', target: null, error: null },
-            scoreServer: {
-              performerPort: 6868,
-              monitorPort: 6869,
-              error: null,
-            },
-          },
-          monitorLoaded: loaded,
-        })
+function update(partial: Partial<ReturnType<typeof useSessionStore.getState>>) {
+  act(() => useSessionStore.setState(partial))
+}
+function advance(ms: number) {
+  act(() => vi.advanceTimersByTime(ms))
+}
+
+describe('performance project loading', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    useSessionStore.getState().resetSession()
+    useSessionStore.setState({
+      sessionStatus: 'starting',
+      latestSnapshot: null,
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it.each(['internal', 'external', 'none'] as const)(
+    'shows actual startup stages for %s audio',
+    audioMode => {
+      update({
+        audioMode,
+        startupStage: 1,
+        sessionProjectPath: '/shows/winter',
       })
-    }
-    const fade = async () => {
-      await act(async () => vi.advanceTimersByTime(400))
-    }
-
-    beforeEach(() => {
-      now = 0
-      callbacks.clear()
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      vi.spyOn(performance, 'now').mockImplementation(() => now)
-      vi.stubGlobal(
-        'requestAnimationFrame',
-        (callback: FrameRequestCallback) => {
-          callbacks.set(++nextId, callback)
-          return nextId
-        }
+      render(<LoadingScreen />)
+      const bar = screen.getByRole('progressbar')
+      const total = audioMode === 'internal' ? 4 : 3
+      expect(bar).toHaveAttribute('aria-valuemax', String(total))
+      expect(bar).toHaveAttribute('aria-valuenow', '0')
+      expect(screen.getByRole('heading')).toHaveTextContent('Winter')
+      expect(bar).toHaveAttribute('aria-valuetext', 'Preparing project')
+      update({ projectName: 'Winter score' })
+      expect(screen.getByRole('heading')).toHaveTextContent('Winter score')
+      expect(bar).toHaveAttribute(
+        'aria-valuetext',
+        audioMode === 'internal'
+          ? 'Starting audio engine'
+          : 'Starting score server'
       )
-      vi.stubGlobal('cancelAnimationFrame', (id: number) =>
-        callbacks.delete(id)
+      expect(bar).toHaveAttribute('aria-valuenow', '1')
+      update({ startupStage: 3 })
+      expect(bar).toHaveAttribute('aria-valuenow', String(total - 2))
+      expect(bar).toHaveAttribute('aria-valuetext', 'Starting score server')
+      update({ sessionStatus: 'ready', health })
+      expect(bar).toHaveAttribute(
+        'aria-valuetext',
+        'Waiting for the monitor page'
       )
-      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-        canvas: { width: 600 },
-        clearRect: vi.fn(),
-        beginPath: vi.fn(),
-        arc: vi.fn(),
-        fill: vi.fn(),
-        fillText: vi.fn(),
-      } as unknown as CanvasRenderingContext2D)
-      useSessionStore.getState().resetSession()
-      useSessionStore.setState({ audioMode })
-    })
-    afterEach(() => {
-      cleanup()
-      vi.useRealTimers()
-      vi.restoreAllMocks()
-      vi.unstubAllGlobals()
-    })
+      expect(bar).toHaveAttribute('aria-valuenow', String(total - 1))
+      update({ monitorLoaded: true })
+      expect(bar).toHaveAttribute('aria-valuetext', 'Monitor ready')
+      expect(bar).toHaveAttribute('aria-valuenow', String(total))
+      expect(
+        screen.getByRole('status').querySelectorAll('.project-loading-glyph')
+      ).toHaveLength(12)
+    }
+  )
 
-    it('preserves both foreground phases even when ready arrives early', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await ready()
-      await frames(Math.floor(entranceMs / (1000 / 60)) - 1)
-      await fade()
-      expect(done).not.toHaveBeenCalled()
-      await frames(85)
-      await fade()
-      expect(done).not.toHaveBeenCalled()
-      await frames(10)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
+  it('holds through a suspended startup and discards a superseded fade', () => {
+    const done = vi.fn()
+    const view = render(<LoadingScreen onDissolveEnd={done} />)
+    update({ monitorLoaded: true })
+    advance(30_000)
+    expect(done).not.toHaveBeenCalled()
+    update({ sessionStatus: 'ready', health })
+    advance(100)
+    update({ monitorLoaded: false })
+    advance(30_000)
+    expect(done).not.toHaveBeenCalled()
+    update({ monitorLoaded: true })
+    advance(100)
+    const latest = vi.fn()
+    view.rerender(<LoadingScreen onDissolveEnd={latest} />)
+    advance(1480)
+    expect(latest).toHaveBeenCalledOnce()
+    expect(done).not.toHaveBeenCalled()
+  })
 
-    it('finishes an elapsed closure on the first frame after a long suspension', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await frames(130)
-      await ready()
-      await frames(5)
-      await step(30_000)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it('uses elapsed time at low frame rates without stretching the phases', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await ready()
-      for (let i = 0; i < Math.ceil((entranceMs + 1500) / 100); i++) {
-        await step(100)
-      }
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it('keeps the clock when a snapshot changes audio mode during entrance', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await frames(30)
-      await act(async () => useSessionStore.getState().setAudioMode('internal'))
-      await ready()
-      await frames(181)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it('handles a ready snapshot delivered before the first resumed entrance frame', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await frames(5)
-      now += 30_000
-      await ready()
-      await step(1000 / 60)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it('handles ready delivered after rAF resumes from the waiting phase', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await frames(130)
-      await step(30_000)
-      await frames(30)
-      await fade()
-      expect(done).not.toHaveBeenCalled()
-      await ready()
-      await step(1000 / 60)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it('plays the closure after a long foreground wait for backend readiness', async () => {
-      const done = vi.fn()
-      render(<LoadingScreen onDissolveEnd={done} />)
-      await frames(2000)
-      await ready()
-      await frames(5)
-      await fade()
-      expect(done).not.toHaveBeenCalled()
-      await frames(90)
-      await fade()
-      expect(done).toHaveBeenCalledOnce()
-    })
-
-    it.each(['load', 'timeout'] as const)(
-      'keeps the monitor gate held after suspension until %s',
-      async release => {
-        const done = vi.fn()
-        render(<LoadingScreen onDissolveEnd={done} />)
-        await frames(5)
-        now += 30_000
-        await ready(false)
-        await step(1000 / 60)
-        await fade()
-        expect(done).not.toHaveBeenCalled()
-        await act(async () => {
-          if (release === 'load') {
-            useSessionStore.getState().markMonitorLoaded()
-          } else {
-            useSessionStore.getState().markMonitorTimedOut()
-          }
-        })
-        await fade()
-        expect(done).toHaveBeenCalledOnce()
-      }
+  it('releases a timeout through the existing fade without claiming readiness', () => {
+    const done = vi.fn()
+    render(<LoadingScreen onDissolveEnd={done} />)
+    update({ sessionStatus: 'ready', health, monitorLoadTimedOut: true })
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuetext',
+      'Monitor page timed out'
     )
+    advance(MONITOR_REVEAL_FADE_MS - 1)
+    expect(done).not.toHaveBeenCalled()
+    advance(1)
+    expect(done).toHaveBeenCalledOnce()
+  })
 
-    it('cancels the old animation on unmount and gives the next run its full entrance', async () => {
-      const previous = vi.fn()
-      const next = vi.fn()
-      const view = render(<LoadingScreen onDissolveEnd={previous} />)
-      await frames(5)
-      view.unmount()
-      now += 30_000
-      render(<LoadingScreen onDissolveEnd={next} />)
-      await ready()
-      await frames(5)
-      await fade()
-      expect(previous).not.toHaveBeenCalled()
-      expect(next).not.toHaveBeenCalled()
-      await frames(220)
-      await fade()
-      expect(previous).not.toHaveBeenCalled()
-      expect(next).toHaveBeenCalledOnce()
-    })
-  }
-)
+  it('cancels an old reveal when the loading screen unmounts', () => {
+    const done = vi.fn()
+    const view = render(<LoadingScreen onDissolveEnd={done} />)
+    update({ sessionStatus: 'ready', health, monitorLoaded: true })
+    view.unmount()
+    advance(30_000)
+    expect(done).not.toHaveBeenCalled()
+  })
+})

@@ -135,4 +135,16 @@ describe('text editing buffer', () => {
     expect(buffer.locate({ line: 2 })).toBe(true)
     expect(buffer.selection.from).toBe(6)
   })
+
+  it('locates a one-based UTF-16 column, clamps to line end and rejects invalid positions without editing', () => {
+    const buffer = new TextBuffer('first\nsecond 🌊', 'notes.txt')
+    expect(buffer.locate({ line: 2, column: 4 })).toBe(true)
+    expect(buffer.selection.from).toBe(9)
+    expect(buffer.goToLine(2, 999)).toBe(true)
+    expect(buffer.selection.from).toBe(buffer.text.length)
+    for (const column of [0, -1, 1.5, NaN, Infinity])
+      expect(buffer.goToLine(2, column)).toBe(false)
+    expect(buffer.text).toBe('first\nsecond 🌊')
+    expect(buffer.canUndo).toBe(false)
+  })
 })

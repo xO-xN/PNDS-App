@@ -10,17 +10,9 @@ confirmed performance.
 
 ## Discovery and admission
 
-The native Client inspects the same complete public HTTP entry URL distributed to ordinary browsers. Public v1 metadata validates the candidate; the confirmed native source retains its private per-Host/project origin and headers.
-The Client input accepts either that complete URL or `IP:port` and supplies
-`http://` for the shorthand before calling the native command. The port is the
-value advertised by the Host.
-The coordinator polls retained-document states after network failures, rejected
-metadata, Stop and project changes. An explicitly inspected address remains owned even if metadata is rejected
-before any page opens, so polling can discover a later valid candidate; Leave
-releases that intent. A valid candidate updates automatically but
-never installs a page or joins a new performance. A different Host at the same
-address remains a candidate; `expectedHostId` stays pinned to the explicitly joined
-Host. Late poll replies still require the originating operation epoch.
+The native Client inspects the Host control URL advertised by Bonjour or copied from **Performer access** settings. It accepts a complete HTTP URL or `IP:port`. Protocol 2 metadata identifies the candidate. Explicit entry also verifies `/__pnds/performance` on the actual performer listener. The native page uses its private per-Host/project origin and sends the run header to the project service.
+
+The coordinator polls while a document is retained. Unavailable, busy or malformed control responses preserve a working admitted connection, and the Client reports the last known performance while rechecking. A verified different Host, project, performance or Stop retires that admission. A later response cannot reauthorize the retired run. Leave releases the address intent. A candidate requires fresh user confirmation before it can become the active document.
 
 The Client sidebar also browses the App's Bonjour directory. A LAN selection
 or manual address starts a read-only inspection of that endpoint. Selecting a
@@ -40,18 +32,9 @@ verifies the candidate at that address before and after preparation. Only a
 successful commit transfers the polling address and active source. Failure or
 cancellation preserves the old document, its address and its polling state.
 Creation tests use the same native entry and retain their Creation role in the
-directory and bottom bar. The ordinary browser entry continues to publish
-Host performances. Creation's existing QR entry continues to point to its
-current test performer page.
+directory and bottom bar. The bottom-bar invitation in Creation points to its current ready test performer page.
 
-Unavailability or invalid/incompatible metadata suspends forwarding. The actual
-private-source listener and its stable per-Host/project origin remain owned.
-HTTP admission rejects new requests with 410, and cancellation reaches active
-HTTP connections and upgraded tunnels. An exact confirmed-context recovery
-resumes forwarding on the same listener; it does not navigate or call Refresh.
-A verified Stop, another performance or another Host permanently retires the old
-authorization, even if later metadata repeats it. Only a new explicit entry may
-authorize another performance. Host-side identity fences remain in force.
+After admission is retired, the private origin remains for the retained page. The Client broker refuses new requests for the retired run and closes the old upgrades. The existing document follows its own offline behavior until the user exits or confirms a replacement. The project's run-header check also rejects stale reconnects to reused ports.
 
 ## Native document and controls
 
@@ -60,6 +43,14 @@ ownership and role admission follow the retained document rather than only the
 `open`/`disconnected` phase names. Ended, changed and metadata-error documents
 therefore continue to own Client activity. Hiding the sidebar or window keeps the
 same existing native ownership and storage rules.
+
+The Client shell sends its current semantic palette as `pnds:theme` v1 after
+the score is shown, when the local App theme changes, and when the shell
+regains focus. Native delivery is
+bound to the retained page's URL and epoch. The active WebView keeps the latest
+palette while navigation finishes and delivers the message to its own origin.
+The message updates the loaded score in place, including a score retained under
+the settings panel.
 
 Connection facts and the latest candidate live in the App sidebar. The flat
 directory puts online Host, Creation and Client nodes in that order. It keeps
@@ -75,8 +66,8 @@ The compact address field follows the node cards in the same scroll area.
 The bottom bar labels its sidebar button with the retained source name.
 Its primary action joins, switches the performance,
 switches the source, or leaves. For a retained Client page in the main window,
-Cmd+W shows “Press again to exit” in that button. Press Cmd+W again or activate
-the highlighted button to leave. Confirmation belongs to the retained page
+Cmd+W shows “Press Enter to exit” in that button. Press Enter, press Cmd+W again
+or click the highlighted button to leave. Confirmation belongs to the retained page
 and clears when the page or selection changes. When the retained source confirms its performance has ended,
 the Client shows one notification for that performance and lights the rainbow
 ring around Exit Performance. The performer page stays open until the user
@@ -97,8 +88,7 @@ Creation preview stays readable for that selection. An identical result
 preserves the existing page and scroll position. The
 directory uses the Host project selection surface, including the theme's fill,
 edge, shadow and motion. Activating the same card again clears its pending
-inspection or preview. With a score already open, clearing an alternate choice
-restores the active source selection and keeps the score open. An offline node
+inspection or preview. With a score already open, clearing an alternate choice removes its invitation and projection target. The active score stays open. An offline node
 cannot supply a join candidate. A selected offline card can still be deselected.
 
 The native score uses the same composition as the Host monitor. When the
@@ -106,13 +96,26 @@ sidebar opens, the performer page keeps its full layout viewport and shows
 around the card's rounded corners. Only the rounded card reserves pointer
 input for the App. Automatic discovery leaves keyboard focus on the score.
 A Cmd peek can transfer it to the App, and focused sidebar controls
-keep the sidebar open after Cmd is released. Escape in the sidebar defers the
-candidate or cancels its preparation. App menus, dialogs and settings retain
-their own focus and use the modal presentation path. Preparation keeps the
-staged view hidden and preserves the old score's presentation.
+keep the sidebar open after Cmd is released. Escape closes the sidebar and
+defers a pending candidate. App menus, dialogs and settings retain
+their own focus. Settings takes pointer input across the stage through its
+exit animation while the same performer page keeps painting behind it.
+Preparation keeps the staged view hidden and preserves the old score's
+presentation.
 
-When the connection error toast overlaps an open score, the App passes its
-visible bounds to the native view so the App receives clicks on the toast.
+The live Client score meets the bottom bar without a top divider. Its native
+clip keeps the sidebar and footer hit boundaries while the page inside it
+rounds its paint area up to whole points, like the Host monitor. The native
+Client fixture samples the last painted pixels at a fractional footer height.
+When the
+same Host offers a new performance, its node card and the bottom action show
+the candidate; the sidebar does not add a current-score label or Later button.
+Closing the sidebar still defers that candidate without leaving the score.
+
+When a Client connection toast overlaps an open score, the App tracks its
+visible bounds so its retry and technical details receive input. The bottom
+action shows inspection, entry and exit progress. Connection recovery and
+technical details use the persistent toast instead of a sidebar status row.
 
 Window → Refresh Score Pages (`⌘⇧R`) deliberately retires the current document,
 then rechecks its confirmed context. A newly discovered candidate still requires

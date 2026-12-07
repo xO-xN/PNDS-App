@@ -100,35 +100,30 @@ try {
   for (const id of ['express', 'socket.io', 'osc-min']) {
     const shared = JSON.parse(process.env.PNDS_SHARED_LIBRARIES)
     shared[id].version = '0.0.0'
-    const child = spawn(
-      process.execPath,
-      ['server.js', '--audio-mode', 'none'],
-      {
-        cwd: root,
-        env: { ...process.env, PNDS_SHARED_LIBRARIES: JSON.stringify(shared) },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    )
+    const args = ['server.js']
+    // The OSC dependency is resolved when the project's audio starts.
+    if (id !== 'osc-min') args.push('--preview-score')
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      env: { ...process.env, PNDS_SHARED_LIBRARIES: JSON.stringify(shared) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     let error = ''
     child.stderr.on('data', bytes => {
       error += bytes
     })
-    assert.deepEqual(await once(child, 'exit'), [1, null])
+    assert.deepEqual(await once(child, 'close'), [1, null])
     assert.match(
       error,
       new RegExp(`Missing exact shared ${id.replace('.', '\\.')} `)
     )
   }
   for (let restart = 0; restart < 2; restart++) {
-    const child = spawn(
-      process.execPath,
-      ['server.js', '--audio-mode', 'none'],
-      {
-        cwd: root,
-        env: process.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    )
+    const child = spawn(process.execPath, ['server.js', '--preview-score'], {
+      cwd: root,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     let output = ''
     child.stdout.on('data', bytes => {
       output += bytes

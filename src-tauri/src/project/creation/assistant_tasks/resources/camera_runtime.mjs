@@ -37,7 +37,7 @@ async function freePort() {
 }
 const ports = [await freePort(), await freePort()]
 assert.notEqual(ports[0], ports[1])
-const child = spawn(process.execPath, ['server.js', '--audio-mode', 'none'], {
+const child = spawn(process.execPath, ['server.js', '--preview-score'], {
   cwd: root,
   env: {
     ...process.env,

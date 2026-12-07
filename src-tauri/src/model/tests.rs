@@ -567,24 +567,40 @@ async fn disconnected_server_is_a_network_failure() {
 
 #[tokio::test]
 async fn unresponsive_server_reaches_the_bounded_timeout() {
+    use std::time::Duration;
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = ModelServiceConfig {
         context: None,
         base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
         model: "model".into(),
     };
+    let (request_seen, observed) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (_socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (headers, _) = read_http_request(&mut socket).await;
+        assert!(headers.starts_with("POST /v1/chat/completions "));
+        request_seen.send(()).unwrap();
         std::future::pending::<()>().await;
     });
-    let service = ModelService::new(MemoryCredentials::default());
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        service.test_connection(&config, Some("test-secret")),
-    )
-    .await;
+    let probe = tokio::spawn(async move {
+        ModelService::new(MemoryCredentials::default())
+            .test_connection(&config, Some("test-secret"))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), observed)
+        .await
+        .expect("model probe never reached the local HTTP server")
+        .expect("local HTTP server did not read the model request");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::task::yield_now().await;
+    assert!(!probe.is_finished(), "model probe timed out too early");
+    tokio::time::advance(Duration::from_secs(15)).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(1), probe).await;
     server.abort();
-    assert_eq!(outcome.unwrap(), Err(ModelServiceError::Timeout));
+    assert_eq!(outcome.unwrap().unwrap(), Err(ModelServiceError::Timeout));
 }
 
 #[tokio::test]

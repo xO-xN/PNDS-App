@@ -31,20 +31,16 @@ docs/creator-handoff.md when a handoff is recorded; a new Blank has no pending t
 | `server.js`                                       | HTTP resources, health, script snapshots and lifecycle               |
 | `performance/state.js`                            | Shared live/replay work state, application and effect callbacks      |
 | `performance/recording.js`                        | Capture, replay and common-time protocol wiring                      |
-| `audio/controller.js`, `supercollider/`           | Audio and OSC implementation; initially silent                       |
 
 Keep HTML, JavaScript and CSS in their respective files. Add shared code and
 assets when needed. The server serves public files and the local Socket.IO client,
 with MIME and `Cache-Control: no-store`.
 
-Express 5.3.0, Socket.IO 4.8.4 and osc-min 2.1.2 are the default production
-dependencies, supplied by the App's exact shared references. Express owns the
-role routes while the bounded public-file resolver retains its MIME, canonical
-path and cache rules. The server loads the injected absolute Node entries;
-the audio controller imports osc-min's ESM entry by file URL and uses its actual
-DataView byte offset/length for UDP. Missing or mismatched entries fail explicitly,
-without an npm, CDN or download fallback. Both pages
-load `/socket.io/socket.io.js` locally and connect with `io()` to their own origin.
+The App supplies the exact shared dependencies declared in the manifest. Express
+owns the role routes while the bounded public-file resolver retains its MIME,
+canonical path and cache rules. The server loads the injected absolute Node entries.
+Both pages load `./socket.io/socket.io.js` and connect to their own origin. The
+performer uses the participation context's socket options when present.
 The server owns one Socket.IO instance per HTTP port, available through
 `realtime.get('performer')` and `realtime.get('monitor')`. A connection receives
 `pnds:connected` with the project ID and server-assigned role. Performers send
@@ -55,44 +51,43 @@ Socket IDs identify connections. The default players core is already wired with
 a no-seat persistent identity policy; do not adopt it again. No piece-specific
 control or sound mapping exists yet.
 
-Internal is the default: the audio controller and compiled SynthDef produce
-silence on the injected private buses. External and None remain available.
-Keep the controller, SCD source and compiled SynthDefs consistent when replacing
-the placeholder.
+For standalone development, install the exact dependencies from package.json.
+Run `npm run preview:score` for local browser testing of the score and performer pages.
 
-Adopt other fixed shared packages only when the task needs them, then wire local
-routes/imports. App playback stays offline and needs no npm installation.
-Standalone development can install the exact package.json dependency locally;
-Internal still requires the Host's audio environment.
+{{audioGuide}}
 
-The project .gitignore also applies to external Git tools; runtime
-assets, SCD sources and compiled SynthDefs remain versioned.
+## Performance entry points
+
+Record the operator, device, entry point, first action and expected result for
+each performance control surface. Put host or conductor controls in the main
+App monitor when that is where the operator works. Host and Client projection
+share a single read-only audience view for the work.
+
+The App supplies the QR codes for ready performances and Creation tests.
+They open the direct performer URL. Keep `scoreServer.directParticipation: 1`,
+the project service's performance verification and the performer context.
+Report native readiness with `reportPrepared()` after the controls are ready.
+`scoreServer.clientProjection: 1` enables the project's read-only view at
+`/__pnds/venue`. Blank displays accepted contacts there. Extend the view with
+the work's audience data. Once the initial picture is ready to display, send
+`{type:'pnds:venue-ready', performanceId}` to the App via `postMessage`. The App
+then switches from the introduction to the audience view.
+
+Start from a fresh page and perform one real action through each documented
+App entry. Check the corresponding change in the work. Repeat from an installed
+`.pnds` when delivering a bundle.
 
 ## Saving, loading and verification
 
-| Saved change                                                          | How it reaches a running project                                    |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Public HTML, JavaScript, CSS or assets                                | Refresh the affected monitor or performer page                      |
-| Node server, its imported code, manifest or monitor-view declarations | Restart the project                                                 |
-| SynthDef source                                                       | Compile saved sources, then restart to load the published artifacts |
+| Saved change                                                          | How it reaches a running project               |
+| --------------------------------------------------------------------- | ---------------------------------------------- |
+| Public HTML, JavaScript, CSS or assets                                | Refresh the affected monitor or performer page |
+| Node server, its imported code, manifest or monitor-view declarations | Restart the project                            |
 
 The creator controls page refresh and project restart in the App. Report saved
 files, compilation, loaded runtime version and observed visual/audio behavior
 separately, with actual checks and pending verification. Saving or compiling
 does not establish that the running project loaded the change or that it sounds right.
-
-Changed `supercollider/source/*.scd` inputs and missing or stale required
-`.scsyndef` artifacts must be compiled before delivery. Validate embedded SynthDef names, artifact filenames
-and all manifest references; an unchanged input/artifact set may reuse a valid
-compilation receipt. JavaScript-only control mappings or runtime parameter changes
-need no recompilation unless they also affect the SynthDefs.
-
-In the App's Work mode, required compilation runs automatically; the assistant
-can also call `compile_synthdefs`. External agents use an available compiler
-entry or local `sclang`, following `reference/supercollider.md` through AGENTS.
-`pnds check --run --compile` compiles a temporary check copy; it does not update
-the original project's artifacts. Publish and verify actual project artifacts
-before reporting the build complete. Compilation leaves the active performance running.
 
 ## Adding an adjustable parameter
 
@@ -309,6 +304,7 @@ The editable performance object can provide these synchronous work callbacks:
 | `restoreWork(state, members, context)`                | Release/restore composition and choices using allowed recorded members; `context.liveIds` and `context.currentState` identify genuine retained live state. Held input is reapplied through the shared business entry afterwards.                                                                     |
 | `applyWork(event)`                                    | Apply the real input/action/conductor effect. `sourceId` is the effective live or namespaced replay source; `performerId` is separate recording metadata; `atMs` is null for live work and recording-relative during replay. Treat join/selection metadata as facts, not duplicate musical triggers. |
 | `releaseWork()`                                       | Idempotently release all work-owned effects/resources, including a partial restore.                                                                                                                                                                                                                  |
+| `releasePlaybackWork(replaySourceIds)`                | Enable live participation during playback in an authored work. On healthy end, release the named replay sources' effects and transfer shared transport back to the work clock while retaining live effects.                                                                                          |
 | `advanceWork(elapsedMs)`                              | Advance actual time-dependent work state, preserving pause/seek and the difference between score position and recording elapsed time. Add it only when real progression exists.                                                                                                                      |
 | `prepareAction(payload)`, `prepareConductor(payload)` | Validate and normalize the work's real discrete actions and common conducting, or return null.                                                                                                                                                                                                       |
 | `selectionFor(sourceId)`                              | Report the work's actual independent selection, if any; never infer it from a device/window number.                                                                                                                                                                                                  |
@@ -317,9 +313,9 @@ Incomplete work callbacks fail explicitly. Keep callbacks synchronous; future
 asynchronous application needs its own ownership/serialization design. A
 capability declaration or an empty callback does not prove arbitrary new music
 can replay. Check actual live/replay/overdub/rerecord effects after extending
-these callbacks. The existing `pnds:conduct` monitor handler gates common
-conducting at the effective server entry; admitted performer actions still work
-in overdub. No default conductor command is invented.
+these callbacks. The `pnds:conduct` monitor handler gives the saved timeline
+control of common conducting during playback and overdub. Admitted performers
+can use their own work actions during overdub and follow-along playback.
 
 ### Work data versions and existing recordings
 
@@ -347,13 +343,13 @@ minimal older-version regression fixture. Exercise actual input, restoration and
 visual/audio entries; the common recording foundation supplies no universal
 geometry recognition or interpretation for missing work-specific data.
 
-Pure replay blocks new page contacts, with admission enforced by the server.
-Connection/identity loss still cancels owned input; mode notices only change
-`PNDS_INPUT.setStartsAllowed(...)` and never clear a later gesture globally.
-Playback restore and true release report only the live performer/gesture IDs
-actually cleared; `PNDS_INPUT.cancel(ids)` cannot cancel a successor if old
-playback/end notices arrive after a new recording has already accepted it. Mode notifications
-are sent only when facts change. An application fault, including Stop before
+Default Blank playback admits live gestures and keeps held gestures through
+playback start and healthy end. Authored work opts in through
+`releasePlaybackWork`. The page uses `liveInputAllowed` for new starts and sensor
+send gates, and the server enforces source admission. Connection or identity loss
+still cancels owned input. Cleanup reports the live performer/gesture IDs it
+actually cleared, and `PNDS_INPUT.cancel(ids)` targets those contacts even if
+notices arrive in a later operation. An application fault, including Stop before
 the next poll, preserves incomplete recovery data and the prior complete record.
 Failed cleanup retries only that operation's owned release; normal recording
 stop does not restart or reset the work. Physical sound and real touch hardware

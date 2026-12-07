@@ -131,6 +131,7 @@ it('shows checked roles in a dropdown and closes the current choice without chan
   expect(trigger).toHaveAccessibleName('Switch performance role: PNDS Host')
   expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
   await user.click(trigger)
+  expect(trigger).not.toHaveFocus()
   expect(await screen.findByRole('menu')).toBeVisible()
   expect(
     screen.getByRole('menuitemradio', { name: 'PNDS Host' })
@@ -143,7 +144,7 @@ it('shows checked roles in a dropdown and closes the current choice without chan
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   )
   expect(usePerformanceRoleStore.getState().role).toBe('host')
-  expect(trigger).toHaveFocus()
+  expect(trigger).not.toHaveFocus()
   expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
   expect(commands.savePreferences).not.toHaveBeenCalled()
   expect(commands.startProject).not.toHaveBeenCalled()
@@ -170,7 +171,7 @@ it('keeps the node name separate from the role menu and follows settings changes
   await waitFor(() =>
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   )
-  await waitFor(() => expect(trigger).toHaveFocus())
+  expect(trigger).not.toHaveFocus()
   act(() => useSettingsStore.setState({ nodeNameSetting: 'Updated Host' }))
   expect(screen.getByText('Updated Host', { exact: true })).toBeVisible()
   expect(
@@ -180,7 +181,7 @@ it('keeps the node name separate from the role menu and follows settings changes
   expect(screen.getByText('Updated Host', { exact: true })).toBeVisible()
 })
 
-it('switches after choosing another role and restores focus after its sidebar remounts', async () => {
+it('switches after choosing another role without focusing the new sidebar trigger', async () => {
   const user = userEvent.setup()
   usePerformanceRoleStore.getState().selectRole('host')
   function RoleSidebar() {
@@ -189,8 +190,7 @@ it('switches after choosing another role and restores focus after its sidebar re
   }
   render(<RoleSidebar />)
   const previous = roleTrigger()
-  previous.focus()
-  await user.keyboard('{Enter}')
+  await user.click(previous)
   await user.keyboard('{End}{Enter}')
   await waitFor(() =>
     expect(usePerformanceRoleStore.getState().role).toBe('client')
@@ -198,7 +198,7 @@ it('switches after choosing another role and restores focus after its sidebar re
   const current = roleTrigger()
   expect(current).not.toBe(previous)
   expect(current).toHaveAccessibleName('Switch performance role: PNDS Client')
-  await waitFor(() => expect(current).toHaveFocus())
+  expect(current).not.toHaveFocus()
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   expect(commands.stopProject).not.toHaveBeenCalled()
   await waitFor(() =>
@@ -207,6 +207,22 @@ it('switches after choosing another role and restores focus after its sidebar re
     )
   )
   expect(usePerformanceRoleStore.getState().lastRole).toBe('client')
+})
+
+it('skips the role trigger in the tab order', async () => {
+  const user = userEvent.setup()
+  usePerformanceRoleStore.getState().selectRole('host')
+  render(
+    <>
+      <button type="button">Before roles</button>
+      <PerformanceRoleButton />
+      <button type="button">After roles</button>
+    </>
+  )
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'Before roles' })).toHaveFocus()
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'After roles' })).toHaveFocus()
 })
 
 it('keeps a chosen role applied and reports a failed memory save', async () => {
@@ -263,15 +279,14 @@ it('gives dropdown Enter and role selection to the menu while the real Host Load
     </>
   )
   expect(screen.getByRole('button', { name: 'Load' })).toBeEnabled()
-  roleTrigger().focus()
-  await user.keyboard('{Enter}')
+  await user.click(roleTrigger())
   expect(await screen.findByRole('menu')).toBeVisible()
   expect(commands.startProject).not.toHaveBeenCalled()
   await user.keyboard('{End}{Enter}')
   await waitFor(() =>
     expect(usePerformanceRoleStore.getState().role).toBe('client')
   )
-  await waitFor(() => expect(roleTrigger()).toHaveFocus())
+  expect(roleTrigger()).not.toHaveFocus()
   expect(commands.startProject).not.toHaveBeenCalled()
   expect(commands.stopProject).not.toHaveBeenCalled()
 })
@@ -292,8 +307,8 @@ it('keeps Host activity running when the role menu receives Enter beside the rea
     </>
   )
   expect(screen.getByRole('button', { name: 'Reload' })).toBeEnabled()
-  roleTrigger().focus()
-  await user.keyboard('{Enter}{End}{Enter}')
+  await user.click(roleTrigger())
+  await user.keyboard('{End}{Enter}')
   expect(usePerformanceRoleStore.getState().role).toBe('host')
   expect(useSessionStore.getState().sessionStatus).toBe('ready')
   expect(commands.startProject).not.toHaveBeenCalled()
@@ -404,7 +419,7 @@ it('cleans up idle Client admission before switching and holds its menu until cl
   await waitFor(() =>
     expect(usePerformanceRoleStore.getState().role).toBe('host')
   )
-  await waitFor(() => expect(roleTrigger()).toHaveFocus())
+  expect(roleTrigger()).not.toHaveFocus()
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
 })
 

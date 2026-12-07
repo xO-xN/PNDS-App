@@ -1,4 +1,5 @@
 import {
+  folderTab,
   render,
   screen,
   fireEvent,
@@ -45,6 +46,8 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
       currentProject: null,
       recentProjectPaths: [FIRST_PATH, SECOND_PATH, THIRD_PATH],
       projectFolders: [],
+      bundleIdentities: {},
+      bundleVersionChoices: {},
       pendingPreflightPath: null,
       activeFolderId: null,
       preflightStatus: 'idle',
@@ -75,7 +78,7 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     mockBoundingClientRect(first, { top: 0 })
     mockBoundingClientRect(second, { top: 61 })
     await dragCardTo(second, 60, 90)
-    const dropChoices = screen.getByTestId('folder-drop-choices')
+    const dropChoices = screen.getByRole('tablist')
     expect(screen.getByTestId('sidebar-browser-controls')).toContainElement(
       dropChoices
     )
@@ -86,9 +89,7 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
       width: 200,
       height: 360,
     })
-    const segment = screen.getByText('Set list', {
-      selector: '[data-folder-drop-id]',
-    })
+    const segment = screen.getByRole('tab', { name: 'Set list' })
     mockBoundingClientRect(segment, {
       top: 200,
       left: 350,
@@ -134,6 +135,34 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     })
   })
 
+  it('drops on a visible wraparound copy and updates both folder counts', async () => {
+    const destination = createFolderOrFail('Encore')
+    const source = createFolderOrFail('Opening')
+    useProjectStore.getState().moveProjectToFolder(source, FIRST_PATH)
+    useProjectStore.getState().setActiveFolderId(source)
+    render(<Sidebar variant="static" />)
+    const entry = screen.getByTestId('project-entry')
+    mockBoundingClientRect(entry, { top: 90 })
+    await dragCardTo(entry, 75, 110)
+    const rail = screen.getByRole('tablist')
+    mockBoundingClientRect(rail, { top: 40, left: 20, width: 278, height: 28 })
+    const copy = rail.querySelector(
+      `[aria-hidden="true"][data-folder-drop-id="${destination}"]`
+    )
+    if (!copy) throw new Error('Missing repeated destination')
+    mockBoundingClientRect(copy, { top: 40, left: 100, width: 60, height: 28 })
+    expect(
+      within(rail).getByRole('tab', { name: 'Utilities' })
+    ).not.toHaveAttribute('data-folder-drop-id')
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 130, clientY: 54 })
+    expect(copy).toHaveAttribute('data-drop-active', 'true')
+    expect(useProjectStore.getState().activeFolderId).toBe(source)
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 130, clientY: 54 })
+    expect(folderTab('Encore')).toHaveAccessibleDescription('1 project card')
+    expect(folderTab('Opening')).toHaveAccessibleDescription('0 project cards')
+    expect(useProjectStore.getState().activeFolderId).toBe(source)
+  })
+
   it('dropping a member on the unfiled segment returns it to ungrouped, persisted', async () => {
     const folderId = createFolderOrFail('Set list')
     useProjectStore.getState().moveProjectToFolder(folderId, SECOND_PATH)
@@ -150,15 +179,13 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     mockBoundingClientRect(second, { top: 161 })
 
     await dragCardTo(first, 60, 90)
-    mockBoundingClientRect(screen.getByTestId('folder-drop-choices'), {
+    mockBoundingClientRect(screen.getByRole('tablist'), {
       top: 0,
       left: 20,
       width: 280,
       height: 256,
     })
-    const unfiled = screen.getByText('Home', {
-      selector: '[data-unfiled-drop]',
-    })
+    const unfiled = screen.getByRole('tab', { name: 'Home' })
     mockBoundingClientRect(unfiled, {
       top: 0,
       left: 100,
@@ -205,6 +232,70 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     ).toHaveTextContent('02')
   })
 
+  it('moves every bundle version and merges into the existing card position', async () => {
+    const older = '/bundles/score-legacy'
+    const newer = '/bundles/score-1.9.0'
+    const newest = '/bundles/score-1.10.0'
+    useProjectStore.setState({
+      recentProjectPaths: [older, newer, FIRST_PATH, newest, THIRD_PATH],
+      projectFolders: [
+        {
+          id: 'gig',
+          name: 'Gig',
+          projectPaths: [FIRST_PATH, newest, THIRD_PATH],
+        },
+      ],
+    })
+    useProjectStore.getState().rememberBundleIdentities([
+      { path: older, id: 'score', version: 'legacy', name: 'Score' },
+      { path: newer, id: 'score', version: '1.9.0', name: 'Score' },
+      { path: newest, id: 'score', version: '1.10.0', name: 'Score' },
+    ])
+    render(<Sidebar variant="static" />)
+
+    const card = screen.getByTestId('project-entry')
+    mockBoundingClientRect(card, { top: 0 })
+    await dragCardTo(card, 60, 20)
+    mockBoundingClientRect(screen.getByRole('tablist'), {
+      top: 0,
+      left: 340,
+      width: 200,
+      height: 360,
+    })
+    mockBoundingClientRect(screen.getByRole('tab', { name: 'Gig' }), {
+      top: 200,
+      left: 350,
+      width: 180,
+      height: 32,
+    })
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 435, clientY: 216 })
+    expect(screen.getByTestId('drag-project-order-number')).toHaveTextContent(
+      '02'
+    )
+    fireEvent.pointerUp(window, { pointerId: 1 })
+    expect(screen.queryByTestId('project-entry')).not.toBeInTheDocument()
+
+    await selectFolderInPicker('Gig')
+    expect(
+      screen
+        .getAllByTestId('project-entry')
+        .map(card => card.dataset.projectPath)
+    ).toEqual([FIRST_PATH, newest, THIRD_PATH])
+    await waitFor(() =>
+      expect(commands.savePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectFolders: [
+            {
+              id: 'gig',
+              name: 'Gig',
+              projectPaths: [FIRST_PATH, newest, older, newer, THIRD_PATH],
+            },
+          ],
+        })
+      )
+    )
+  })
+
   it('previews the destination folder ordinal before committing membership', async () => {
     const folderId = createFolderOrFail('Set list')
     useProjectStore.getState().moveProjectToFolder(folderId, THIRD_PATH)
@@ -217,16 +308,18 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     expect(screen.getByTestId('drag-project-order-number')).toHaveTextContent(
       '01'
     )
-    mockBoundingClientRect(screen.getByTestId('folder-drop-choices'), {
+    mockBoundingClientRect(screen.getByRole('tablist'), {
       top: 0,
       left: 340,
       width: 200,
       height: 360,
     })
-    mockBoundingClientRect(
-      screen.getByText('Set list', { selector: '[data-folder-drop-id]' }),
-      { top: 200, left: 350, width: 180, height: 32 }
-    )
+    mockBoundingClientRect(screen.getByRole('tab', { name: 'Set list' }), {
+      top: 200,
+      left: 350,
+      width: 180,
+      height: 32,
+    })
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 435, clientY: 216 })
     expect(screen.getByTestId('drag-project-order-number')).toHaveTextContent(
       '02'
@@ -246,9 +339,7 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     const second = createFolderOrFail('Saturday')
     useProjectStore.getState().setActiveFolderId(first)
     render(<Sidebar variant="static" />)
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Friday' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Friday'))
     fireEvent.click(
       within(menu).getByRole('menuitem', { name: 'Move folder left' })
     )
@@ -308,17 +399,19 @@ describe('Sidebar folder drags (v1.1.2 T5, folder switch)', () => {
     mockBoundingClientRect(second, { top: 141 })
     mockBoundingClientRect(third, { top: 202 })
     await dragCardTo(second, 60, 90)
-    mockBoundingClientRect(screen.getByTestId('folder-drop-choices'), {
+    mockBoundingClientRect(screen.getByRole('tablist'), {
       top: 0,
       left: 20,
       width: 280,
       height: 64,
     })
     // This row exists but has scrolled/clipped out below the popup.
-    mockBoundingClientRect(
-      screen.getByText('Folder 9', { selector: '[data-folder-drop-id]' }),
-      { top: 80, left: 20, width: 280, height: 32 }
-    )
+    mockBoundingClientRect(screen.getByRole('tab', { name: 'Folder 9' }), {
+      top: 80,
+      left: 20,
+      width: 280,
+      height: 32,
+    })
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 135, clientY: 90 })
     fireEvent.pointerUp(window, { pointerId: 1 })
     expect(useProjectStore.getState().projectFolders[9]?.projectPaths).toEqual(

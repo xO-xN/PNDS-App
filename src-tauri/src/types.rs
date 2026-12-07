@@ -133,6 +133,12 @@ pub struct AppPreferences {
     /// This is an app-local preference and never touches project manifests.
     #[serde(default)]
     pub output_device: Option<String>,
+    /// Stable CoreAudio identity for newly selected output devices. Old settings use the name above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_device_uid: Option<String>,
+    /// Explicitly selected CoreAudio input. An absent preference disables capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_device_uid: Option<String>,
     /// Issue #20: global audio sample rate (Hz). The App's sole audio
     /// authority — scsynth boots and device capabilities resolve at this
     /// rate; a manifest's legacy `audio.scsynth.sampleRate` (when still
@@ -310,6 +316,8 @@ impl Default for AppPreferences {
             hidden_bottom_bar_items: Vec::new(),
             language: None, // None means use system locale
             output_device: None,
+            output_device_uid: None,
+            input_device_uid: None,
             sample_rate: None,
             osc_targets: HashMap::new(),
             recent_projects: Vec::new(),

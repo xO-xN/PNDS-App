@@ -5,9 +5,10 @@ use crate::project::creation::{
     CreationAccess, CreationChanges, CreationContent, CreationError, CreationErrorCode,
     CreationFile, CreationProject, CreationWorkspace, GitReadJob, Protection,
 };
+use crate::project::creation::{MediaIntegrationSubmission, PendingIntegrationSource};
 use crate::project::session::{CreationRuntime, SessionManager};
 use crate::types::SessionStatus;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
@@ -28,6 +29,26 @@ impl Drop for CompileGuard {
 }
 
 impl CreationState {
+    /// Hold the creation lock across install publication or reclamation.
+    pub(crate) fn with_unopened_bundle<T>(
+        &self,
+        target: &Path,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let access = self
+            .access
+            .lock()
+            .map_err(|_| "Creation workspace lock failed")?;
+        let canonical = target.canonicalize().ok();
+        if canonical
+            .as_deref()
+            .is_some_and(|path| access.is_reading_bundle(path))
+        {
+            return Err("This bundle version is open in the creation workspace".into());
+        }
+        operation()
+    }
+
     /// Native exit waits an admitted publisher, then durably pauses its private candidate.
     pub fn pause_merge_for_exit(&self) -> Result<(), String> {
         let mut access = self
@@ -175,12 +196,18 @@ pub async fn compile_creation_synthdefs(
     .await
 }
 
-pub(super) fn protection(app: &AppHandle) -> Result<Protection, CreationError> {
-    let bundles = app
-        .path()
+fn data_directory(app: &AppHandle) -> Result<PathBuf, CreationError> {
+    app.path()
         .app_data_dir()
-        .map_err(|e| CreationError::new(CreationErrorCode::Io, e.to_string()))?
-        .join(crate::project::bundle::BUNDLES_DIR);
+        .map_err(|error| CreationError::new(CreationErrorCode::Io, error.to_string()))
+}
+
+fn bundle_previews(data: &Path) -> PathBuf {
+    data.join(crate::project::creation::BUNDLE_PREVIEWS_DIR)
+}
+
+pub(super) fn protection(app: &AppHandle) -> Result<Protection, CreationError> {
+    let data = data_directory(app)?;
     let registry = super::tools::builtin_tool_registry()
         .map_err(|e| CreationError::new(CreationErrorCode::Io, e))?;
     let utilities = super::tools::staged_dir_candidates(app)
@@ -188,7 +215,10 @@ pub(super) fn protection(app: &AppHandle) -> Result<Protection, CreationError> {
         .flat_map(|root| registry.iter().map(move |tool| root.join(&tool.id)))
         .collect();
     Ok(Protection {
-        bundles: vec![bundles],
+        bundles: vec![
+            data.join(crate::project::bundle::BUNDLES_DIR),
+            bundle_previews(&data),
+        ],
         utilities,
     })
 }
@@ -419,14 +449,14 @@ pub async fn preflight_creation_project(
     state
         .run(move |access| {
             let protection = protection(&app)?;
-            let project = access.descriptor(&identity, &protection)?;
+            let project = access.editable_descriptor(&identity, &protection)?;
             let manifest = super::project::preflight_candidate(
                 &app,
                 &app.state::<SessionManager>(),
                 &project.root,
             )
             .map_err(|detail| CreationError::new(CreationErrorCode::TestValidation, detail))?;
-            access.descriptor(&identity, &protection)?;
+            access.editable_descriptor(&identity, &protection)?;
             Ok(manifest)
         })
         .await
@@ -444,8 +474,9 @@ pub async fn start_creation_project(
 ) -> Result<CreationRuntime, CreationError> {
     state
         .run(move |access| {
-            access.require_no_git_merge(&identity, &protection(&app)?)?;
-            let project = access.descriptor(&identity, &protection(&app)?)?;
+            let protection = protection(&app)?;
+            let project = access.editable_descriptor(&identity, &protection)?;
+            access.require_no_git_merge(&identity, &protection)?;
             let data_dir = super::project::app_data_dir(&app)
                 .map_err(|detail| CreationError::new(CreationErrorCode::Io, detail))?;
             let manager = app.state::<SessionManager>();
@@ -476,7 +507,13 @@ pub async fn open_creation_project(
 ) -> Result<CreationWorkspace, CreationError> {
     state
         .run(move |access| {
-            let workspace = access.open(Path::new(&path), &protection(&app)?)?;
+            let protection = protection(&app)?;
+            let workspace = access.prepare_path(
+                Path::new(&path),
+                &bundle_previews(&data_directory(&app)?),
+                &protection,
+            )?;
+            access.commit(&workspace.project.identity, &protection)?;
             app.state::<super::controlled_checks::ControlledCheckState>()
                 .cancel_except(Some(&workspace.project.identity));
             app.state::<crate::model::ModelService<crate::model::KeychainCredentials>>()
@@ -507,13 +544,48 @@ pub async fn create_blank_project(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn create_project_from_bundle(
+    app: AppHandle,
+    state: State<'_, CreationState>,
+    identity: String,
+    parent: String,
+    folder_name: String,
+) -> Result<CreationWorkspace, CreationError> {
+    state
+        .run(move |access| {
+            let preferences = super::preferences::load_preferences_sync(&app)
+                .map_err(|detail| CreationError::new(CreationErrorCode::Io, detail))?;
+            let name = preferences
+                .git_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("PNDS Creator");
+            access.create_from_bundle(
+                &identity,
+                Path::new(&parent),
+                &folder_name,
+                (name, preferences.git_email.as_deref().unwrap_or("")),
+                &protection(&app)?,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn prepare_creation_project(
     app: AppHandle,
     state: State<'_, CreationState>,
     path: String,
 ) -> Result<CreationWorkspace, CreationError> {
     state
-        .run(move |access| access.prepare(Path::new(&path), &protection(&app)?))
+        .run(move |access| {
+            access.prepare_path(
+                Path::new(&path),
+                &bundle_previews(&data_directory(&app)?),
+                &protection(&app)?,
+            )
+        })
         .await
 }
 
@@ -611,15 +683,18 @@ pub async fn commit_creation_project(
                             "End the current runtime before changing the creation project".into(),
                         );
                     }
-                    if let Some(identity) = &identity {
-                        access.activate_prepared(identity).map_err(|e| e.detail)?;
-                    }
+                    let retired = identity
+                        .as_deref()
+                        .map(|identity| access.activate_prepared(identity))
+                        .transpose()
+                        .map_err(|error| error.detail)?;
                     app.state::<super::controlled_checks::ControlledCheckState>()
                         .cancel_except(identity.as_deref());
                     app.state::<crate::model::ModelService<crate::model::KeychainCredentials>>()
                         .invalidate_assistant();
-                    Ok(runtime)
+                    Ok((runtime, retired))
                 })
+                .map(|(runtime, _retired)| runtime)
                 .map_err(|e| CreationError::new(CreationErrorCode::InvalidIdentity, e))
         })
         .await
@@ -2076,6 +2151,69 @@ pub async fn cancel_creation_assistant_question(
                 &task_id,
                 &question_id,
                 &scope,
+                &assistant_task_data(&app)?,
+                &protection(&app)?,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_creation_integrated_pending_media(
+    app: AppHandle,
+    state: State<'_, CreationState>,
+    identity: String,
+) -> Result<Vec<PendingIntegrationSource>, CreationError> {
+    state
+        .run(move |access| {
+            access.list_integrated_pending_media(
+                &identity,
+                &assistant_task_data(&app)?,
+                &protection(&app)?,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_creation_media_integration_submission(
+    app: AppHandle,
+    state: State<'_, CreationState>,
+    identity: String,
+) -> Result<Option<MediaIntegrationSubmission>, CreationError> {
+    state
+        .run(move |access| {
+            let mut submission = access.pending_media_submission(
+                &identity,
+                &assistant_task_data(&app)?,
+                &protection(&app)?,
+            )?;
+            if let Some(request) = &mut submission {
+                let checks = app.state::<super::controlled_checks::ControlledCheckState>();
+                let (checking, error) = checks.media_status(&identity, &request.id);
+                request.checking = checking;
+                request.error = error.or(request.error.take());
+            }
+            Ok(submission)
+        })
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_creation_integrated_pending_media(
+    app: AppHandle,
+    state: State<'_, CreationState>,
+    identity: String,
+    sources: Vec<PendingIntegrationSource>,
+) -> Result<u32, CreationError> {
+    state
+        .run(move |access| {
+            access.clear_integrated_pending_media(
+                &identity,
+                &sources,
                 &assistant_task_data(&app)?,
                 &protection(&app)?,
             )

@@ -14,11 +14,134 @@ import { ClientScoreView } from './ClientScoreView'
 import { listen } from '@tauri-apps/api/event'
 import { useClientParticipationStore } from '@/store/client-participation-store'
 import { useKeyboardStore } from '@/store/keyboard-store'
+import { SettingsPanel } from '@/components/settings/SettingsPanel'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  useSettingsStore.setState({ settingsOpen: false })
+  useSettingsStore.setState({ settingsOpen: false, colorThemeSetting: 'pond' })
   useKeyboardStore.setState({ commandKeyPressed: false })
+})
+
+it('keeps the Client score composited while settings takes pointer and keyboard input', async () => {
+  const pageUrl = 'http://pnds-test.localhost:5000/?pndsClientPass=1'
+  useClientParticipationStore.setState(state => ({
+    snapshot: { ...state.snapshot, pageUrl },
+  }))
+  render(
+    <>
+      <ClientScoreView pageUrl={pageUrl} />
+      <SettingsPanel />
+    </>
+  )
+  mockBoundingClientRect(screen.getByTitle('Performance score'), {
+    left: 0,
+    top: 0,
+    width: 900,
+    height: 600,
+  })
+  fireEvent.resize(window)
+  await waitFor(() =>
+    expect(document.body).toHaveAttribute('data-native-project-compositor')
+  )
+  const initialCalls = vi.mocked(commands.syncClientScoreView).mock.calls.length
+
+  act(() => useSettingsStore.getState().openSettings())
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  await waitFor(() =>
+    expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
+      pageUrl,
+      expect.any(Number),
+      expect.objectContaining({ width: 900, blockInput: true })
+    )
+  )
+  expect(document.body).toHaveAttribute('data-native-project-compositor')
+
+  act(() => useSettingsStore.getState().closeSettings())
+  await waitFor(() =>
+    expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
+      pageUrl,
+      expect.any(Number),
+      expect.objectContaining({ width: 900, blockInput: false })
+    )
+  )
+  expect(
+    vi
+      .mocked(commands.syncClientScoreView)
+      .mock.calls.slice(initialCalls)
+      .map(call => call[2])
+  ).not.toContain(null)
+  expect(document.body).toHaveAttribute('data-native-project-compositor')
+})
+
+it('sends the local palette to the composed Client score and updates it on theme changes', async () => {
+  const pageUrl = 'http://pnds-theme.localhost:5000/?pndsClientPass=1'
+  useClientParticipationStore.setState(state => ({
+    snapshot: { ...state.snapshot, pageUrl },
+  }))
+  useSettingsStore.setState({ colorThemeSetting: 'sand' })
+  const style = document.documentElement.style
+  const accent = style.getPropertyValue('--pnds-accent')
+  const priority = style.getPropertyPriority('--pnds-accent')
+  style.setProperty('--pnds-accent', '#93622e')
+  const theme = (name: string, accent: string) =>
+    expect.objectContaining({
+      type: 'pnds:theme',
+      version: 1,
+      theme: name,
+      palette: expect.objectContaining({ accent }),
+    })
+  const { unmount } = render(<ClientScoreView pageUrl={pageUrl} />)
+  try {
+    mockBoundingClientRect(screen.getByTitle('Performance score'), {
+      left: 0,
+      top: 0,
+      width: 900,
+      height: 600,
+    })
+    fireEvent.resize(window)
+    await waitFor(() =>
+      expect(commands.postClientScoreTheme).toHaveBeenLastCalledWith(
+        pageUrl,
+        expect.any(Number),
+        theme('sand', '#93622e')
+      )
+    )
+    const initialRequest =
+      vi.mocked(commands.postClientScoreTheme).mock.lastCall?.[1] ?? 0
+    expect(initialRequest).toBeGreaterThan(0)
+    const layoutCalls = vi.mocked(commands.syncClientScoreView).mock.calls
+      .length
+    act(() => {
+      style.setProperty('--pnds-accent', '#a9c4b8')
+      useSettingsStore.getState().setColorThemeSetting('stage')
+    })
+    await waitFor(() =>
+      expect(commands.postClientScoreTheme).toHaveBeenLastCalledWith(
+        pageUrl,
+        expect.any(Number),
+        theme('stage', '#a9c4b8')
+      )
+    )
+    const latest = vi.mocked(commands.postClientScoreTheme).mock.lastCall
+    expect(latest?.[1]).toBeGreaterThan(initialRequest)
+    const themeCalls = vi.mocked(commands.postClientScoreTheme).mock.calls
+      .length
+    fireEvent.focus(window)
+    await waitFor(() =>
+      expect(commands.postClientScoreTheme).toHaveBeenCalledTimes(
+        themeCalls + 1
+      )
+    )
+    expect(commands.syncClientScoreView).toHaveBeenCalledTimes(layoutCalls)
+    expect(screen.getByTitle('Performance score')).toHaveAttribute(
+      'data-page-url',
+      pageUrl
+    )
+  } finally {
+    unmount()
+    if (accent) style.setProperty('--pnds-accent', accent, priority)
+    else style.removeProperty('--pnds-accent')
+  }
 })
 
 it('composites under the sidebar with its measured rounded hit area and full score viewport', async () => {
@@ -112,10 +235,7 @@ it('composites under the sidebar with its measured rounded hit area and full sco
       })
     )
   )
-  act(() => {
-    sidebar.setAttribute('inert', '')
-    useKeyboardStore.setState({ commandKeyPressed: false })
-  })
+  act(() => sidebar.setAttribute('inert', ''))
   await waitFor(() =>
     expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
       expect.any(String),
@@ -140,7 +260,7 @@ it('composites under the sidebar with its measured rounded hit area and full sco
   sidebar.remove()
 })
 
-it('reserves only the visible Client toast and its close button over the live score', async () => {
+it('reserves the visible Client toast over the live score as details expand and the toast exits', async () => {
   render(
     <ClientScoreView pageUrl="http://pnds-test.localhost:5000/?pndsClientPass=1" />
   )
@@ -159,7 +279,8 @@ it('reserves only the visible Client toast and its close button over the live sc
   close.setAttribute('data-close-button', '')
   mockBoundingClientRect(toast, { left: 570, top: 510, width: 315, height: 54 })
   mockBoundingClientRect(close, { left: 562, top: 505, width: 16, height: 16 })
-  toast.append(close)
+  const details = document.createElement('details')
+  toast.append(close, details)
   toaster.append(toast)
   act(() => document.body.append(toaster))
   try {
@@ -174,7 +295,31 @@ it('reserves only the visible Client toast and its close button over the live sc
         })
       )
     )
-    act(() => toast.setAttribute('data-visible', 'false'))
+    act(() => {
+      mockBoundingClientRect(toast, {
+        left: 570,
+        top: 420,
+        width: 315,
+        height: 144,
+      })
+      mockBoundingClientRect(close, {
+        left: 562,
+        top: 415,
+        width: 16,
+        height: 16,
+      })
+      details.open = true
+    })
+    await waitFor(() =>
+      expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.any(Number),
+        expect.objectContaining({
+          toast: { x: 559, y: 412, width: 329, height: 155 },
+        })
+      )
+    )
+    act(() => toast.setAttribute('data-removed', 'true'))
     await waitFor(() =>
       expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
         expect.any(String),
@@ -240,9 +385,14 @@ it('routes native Command and edge entry into existing host controls without giv
     snapshot: { ...state.snapshot, pageUrl },
   }))
   const enter = vi.fn()
+  const leave = vi.fn()
   render(
     <>
-      <div data-sidebar-hover-zone="" onMouseEnter={enter} />
+      <div
+        data-sidebar-hover-zone=""
+        onMouseEnter={enter}
+        onMouseLeave={leave}
+      />
       <ClientScoreView pageUrl={pageUrl} />
     </>
   )
@@ -255,6 +405,10 @@ it('routes native Command and edge entry into existing host controls without giv
   act(() => callback?.({ payload: { command: false, edge: 'left' } } as never))
   expect(useKeyboardStore.getState().commandKeyPressed).toBe(false)
   expect(enter).toHaveBeenCalledOnce()
+  act(() => callback?.({ payload: { command: false, edge: null } } as never))
+  expect(leave).not.toHaveBeenCalled()
+  act(() => callback?.({ payload: { command: null, edge: null } } as never))
+  expect(leave).toHaveBeenCalledOnce()
   act(() => callback?.({ payload: { command: null, edge: 'right' } } as never))
   expect(enter).toHaveBeenCalledOnce()
   document.documentElement.style.direction = 'rtl'
@@ -351,7 +505,7 @@ it('does not apply a late old-page failure or hide to a new confirmed join', asy
   ).toBe(true)
 })
 
-it('presents only the current native page inside its measured bounds and yields to host settings', async () => {
+it('presents only the current native page inside its measured bounds', async () => {
   render(
     <ClientScoreView pageUrl="http://pnds-test.localhost:5000/?pndsClientPass=1" />
   )
@@ -371,24 +525,9 @@ it('presents only the current native page inside its measured bounds and yields 
         viewportHeight: window.innerHeight,
         sidebar: null,
         toast: null,
+        blockInput: false,
       }
     )
   )
   expect(surface.tagName).toBe('DIV')
-  act(() => useSettingsStore.setState({ settingsOpen: true }))
-  await waitFor(() =>
-    expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.any(Number),
-      null
-    )
-  )
-  act(() => useSettingsStore.setState({ settingsOpen: false }))
-  await waitFor(() =>
-    expect(commands.syncClientScoreView).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.any(Number),
-      expect.objectContaining({ width: 900 })
-    )
-  )
 })

@@ -1,5 +1,9 @@
 import { CreationTerminal } from './CreationTerminal'
-import { showCreationTerminal } from '@/store/creation-terminal-store'
+import {
+  reportedCreationTerminalActivity,
+  showCreationTerminal,
+  useCreationTerminalStore,
+} from '@/store/creation-terminal-store'
 import { CreationGitFiles } from './CreationGitFiles'
 import { CreationFileTree } from './CreationFileTree'
 import { CreationFileLabel } from './CreationFileLabel'
@@ -116,6 +120,9 @@ function ReadingWorkspace({
   const mergeLocked = !!merge || mergeRestoreBlocked
   const terminalVisited = useCreationReadingStore(
     state => state.terminalVisited
+  )
+  const terminalActivity = useCreationTerminalStore(state =>
+    reportedCreationTerminalActivity(state, workspace.project.identity)
   )
   const terminalFocusRevision = useCreationReadingStore(
     state => state.terminalFocusRevision
@@ -255,6 +262,11 @@ function ReadingWorkspace({
     editable && requestedReadingView !== 'handoff'
       ? requestedReadingView
       : 'file'
+  const backgroundTerminalActivity =
+    readingView !== 'terminal' ? terminalActivity : null
+  const terminalActivityLabel = backgroundTerminalActivity
+    ? t(`creation.terminal.reported.${backgroundTerminalActivity}`)
+    : undefined
   const owns = () =>
     useCreationStore.getState().workspace?.project.identity === project.identity
   const dragFile = async (path: string) => {
@@ -376,6 +388,24 @@ function ReadingWorkspace({
             if (owns()) readingTrigger.current?.focus()
           }}
         />
+        {!editable && (
+          <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b px-3 py-1 text-sm">
+            <span>{t(`creation.source.${project.source}`)}</span>
+            {project.source === 'bundle' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={opening || menuBlocked}
+                onClick={() =>
+                  void useCreationStore.getState().createFromBundle()
+                }
+              >
+                {t('creation.bundle.createProject')}
+              </Button>
+            )}
+          </div>
+        )}
         <CreationCompileNotice />
         {editable && (
           <nav
@@ -394,6 +424,26 @@ function ReadingWorkspace({
             >
               {t('assistant.discussion')}
             </button>
+            {!mergeLocked && (
+              <button
+                type="button"
+                disabled={opening || menuBlocked || gitBusy}
+                className="pnds-focus-ring"
+                aria-pressed={readingView === 'terminal'}
+                aria-description={terminalActivityLabel}
+                title={terminalActivityLabel}
+                onClick={() => showCreationTerminal(project.identity)}
+              >
+                {t('creation.terminal.title')}
+                {backgroundTerminalActivity && (
+                  <span
+                    className="creation-terminal-tab-marker"
+                    data-activity={backgroundTerminalActivity}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
             <button
               type="button"
               disabled={opening || menuBlocked || gitBusy}
@@ -403,17 +453,6 @@ function ReadingWorkspace({
             >
               {t('creation.versions.tab')}
             </button>
-            {!mergeLocked && (
-              <button
-                type="button"
-                disabled={opening || menuBlocked || gitBusy}
-                className="pnds-focus-ring"
-                aria-pressed={readingView === 'terminal'}
-                onClick={() => showCreationTerminal(project.identity)}
-              >
-                {t('creation.terminal.title')}
-              </button>
-            )}
             {merge && (
               <button
                 type="button"

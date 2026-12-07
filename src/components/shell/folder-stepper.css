@@ -1,116 +1,180 @@
-.folder-switch {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-
+.folder-switch,
 .folder-stepper-viewport {
-  inline-size: max-content;
-  max-inline-size: 100%;
   min-inline-size: 0;
-  margin-block: -4px;
-  padding: 4px;
+  inline-size: 100%;
+}
+.folder-stepper-viewport {
+  color: var(--pnds-text-secondary);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 20px;
+}
+.folder-browser-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+  padding-inline: 8px;
+  border-radius: 7px;
+  text-align: start;
+}
+.folder-browser-trigger:hover {
+  color: var(--pnds-text);
+}
+.folder-browser-trigger svg {
+  flex: none;
+}
+.folder-browser-trigger bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-stepper {
+  display: flex;
+  position: relative;
   overflow-x: auto;
   overflow-y: hidden;
+  align-items: stretch;
+  min-block-size: 28px;
   scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 14%,
+    black 86%,
+    transparent
+  );
+  container-type: inline-size;
 }
-
-.folder-stepper-viewport::-webkit-scrollbar {
+.folder-stepper::-webkit-scrollbar {
   display: none;
 }
-
-.folder-stepper {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  inline-size: calc(var(--folder-count) * 16px + 28px);
-  block-size: 28px;
-  padding-inline: 4px;
-}
-
 .folder-step {
+  position: relative;
   display: grid;
+  grid-template-columns: auto max-content;
+  align-items: center;
+  column-gap: 6px;
   flex: none;
-  place-items: center;
-  inline-size: 16px;
-  block-size: 28px;
+  inline-size: max-content;
+  min-inline-size: min-content;
+  max-inline-size: none;
+  min-block-size: 28px;
+  padding: 4px 10px;
+  cursor: grab;
+}
+.folder-card-count {
+  color: var(--pnds-text-secondary);
+  font-size: 11px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+.folder-stepper[data-folder-drop-choices] .folder-label {
   min-inline-size: 0;
-  box-sizing: border-box;
-  padding: 0;
-  border: 0;
-  border-radius: 16px;
-  background: transparent;
-  outline: none;
-  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+  white-space: nowrap;
 }
-
-.folder-step[aria-selected='true'] {
-  inline-size: 36px;
+.folder-stepper[data-folder-drop-choices] .folder-label bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-.folder-step::before {
+.folder-step[data-drop-active='true'] {
+  /* Keep the drop cue rounded through Brutal's global corner reset. */
+  border-radius: 7px !important;
+  background-color: var(--pnds-selection);
+  color: var(--pnds-text);
+}
+.folder-stepper[data-dragging] .folder-step {
+  cursor: grabbing;
+}
+.folder-step::after {
   content: '';
-  inline-size: 6px;
-  block-size: 6px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--pnds-text-secondary) 72%, transparent);
-  transition:
-    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 180ms;
+  position: absolute;
+  inset-inline-end: -1.5px;
+  inset-block-start: calc(50% - 1.5px);
+  inline-size: 3px;
+  block-size: 3px;
+  border-radius: 50%;
+  background: var(--pnds-text-secondary);
+  opacity: 0.36;
 }
-
-.folder-step[aria-selected='true']::before,
-.folder-step:hover::before {
-  background: color-mix(in srgb, var(--pnds-text) 74%, transparent);
+.folder-label {
+  max-inline-size: 132px;
+  min-inline-size: min-content;
+  display: block;
+  position: relative;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: none;
+  pointer-events: none;
 }
-
-.folder-step:focus-visible::before {
-  background: var(--pnds-accent-text);
+.folder-label bdi,
+.folder-label::after {
+  display: block;
+  mask-image: linear-gradient(
+    to right,
+    var(--outer) calc(var(--focus-x) - 46cqi),
+    var(--inner) calc(var(--focus-x) - 16cqi),
+    var(--inner) calc(var(--focus-x) + 16cqi),
+    var(--outer) calc(var(--focus-x) + 46cqi)
+  );
 }
-
-.folder-step[aria-selected='true']::before {
-  inline-size: 26px;
+.folder-label bdi {
+  --outer: transparent;
+  --inner: black;
 }
-
-.folder-step[data-liquid='enter']::before {
-  animation: folder-droplet-enter 320ms cubic-bezier(0.22, 1, 0.36, 1);
+.folder-label::after {
+  --outer: black;
+  --inner: transparent;
+  position: absolute;
+  inset: 0;
+  content: attr(data-name);
+  /* A filter on this masked copy paints a magenta seam in WKWebView. */
+  color: transparent;
+  text-shadow: 0 0 2.3px var(--pnds-text-secondary);
+  unicode-bidi: plaintext;
 }
-
-.folder-step[data-liquid='exit']::before {
-  animation: folder-droplet-exit 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes folder-droplet-enter {
-  0%,
-  100% {
-    transform: scale(1);
+@media (prefers-reduced-motion: no-preference) {
+  .folder-stepper {
+    animation: folder-browser-in 180ms ease-out;
   }
-  30% {
-    transform: scale(1.04, 0.97);
+  @keyframes folder-browser-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 }
 
-@keyframes folder-droplet-exit {
-  0%,
-  100% {
-    transform: scale(1);
+.folder-step:focus-visible {
+  outline: none;
+}
+.folder-step:focus-visible:not([data-drop-active='true']) .folder-label bdi {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.folder-step[data-liquid='enter'] .folder-label {
+  animation: folder-name-enter 180ms ease-out;
+}
+@keyframes folder-name-enter {
+  from {
+    opacity: 0.7;
   }
-  30% {
-    transform: scale(1.025, 0.98);
+  to {
+    opacity: 1;
   }
 }
-
-[data-color-theme='brutal'] .folder-step,
-[data-color-theme='brutal'] .folder-step::before {
-  animation: none;
-  transition: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .folder-step,
-  .folder-step::before,
-  .folder-step[data-liquid]::before {
+  .folder-step[data-liquid='enter'] .folder-label {
     animation: none;
-    transition: none;
   }
 }

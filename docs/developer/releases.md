@@ -108,7 +108,9 @@ creating release artifacts. GitHub Actions then:
    committed, so CI fetches them fresh on every release build. Node is bundled
    as a Tauri external binary; scsynth is bundled as the resource
    `Contents/Resources/scsynth` so macOS does not register it as a second PNDS
-   application. The scsynth step also compiles `pndsMaster.scsyndef` using the
+   application. The fetch step signs both scsynth slices with the audio-input
+   entitlement and allows loading the bundled third-party UGens. The scsynth
+   step also compiles `pndsMaster.scsyndef` using the
    mounted SuperCollider dmg's `sclang`. The built-in utility tools are
    staged the same way by `npm run utilities:fetch`: the tool repos release
    `.pnds` bundles themselves (one project root + `pnds-bundle.json`, per the
@@ -164,9 +166,9 @@ CI success leaves a draft; it does not establish native installation acceptance
 or publish the release. For the first 1.7.0 beta, real installation, recovery and
 test delivery belong to [#255](https://github.com/xO-xN/PNDS-App/issues/255), after
 the release support in [#254](https://github.com/xO-xN/PNDS-App/issues/254).
-[#172](https://github.com/xO-xN/PNDS-App/issues/172) remains open for full 1.7.0
-acceptance. See [manual verification](#manual-verification-before-publishing)
-for the existing release regression scope.
+The acceptance criteria in [#172](https://github.com/xO-xN/PNDS-App/issues/172) and
+[manual verification](#manual-verification-before-publishing) describe the release
+regression scope. Record results against the exact candidate and build.
 
 Keep feature-gated test entry points under `src-tauri/tests/fixtures` and declare
 their paths in Cargo.toml. Tauri CLI 2.10.1 also scans `src/bin` for binaries to

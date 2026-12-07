@@ -582,7 +582,10 @@ it.each([
   ['legacyTemplate', /earlier generation of the official PNDS template/i],
   ['snapshotMismatch', /initial file tree .* differs/i],
   ['remoteHistoryChanged', /must contain only the template’s initial commit/i],
-  ['notOfficialTemplate', /does not list the official PNDS template/i],
+  [
+    'notOfficialTemplate',
+    /official PNDS template for this project's audio mode/i,
+  ],
 ] as const)(
   'shows the reason when a selected template repository is blocked by %s',
   async (status, message) => {

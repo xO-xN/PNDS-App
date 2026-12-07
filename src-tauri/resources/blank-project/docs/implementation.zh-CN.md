@@ -26,16 +26,13 @@ README.md 面向演出观众，使用创建时语言，只放创作者实际填�
 | `server.js`                                       | HTTP 资源、health、脚本快照和运行生命周期 |
 | `performance/state.js`                            | 现场与回放共用的作品状态、应用与效果回调  |
 | `performance/recording.js`                        | 事件捕获、回放与共同时间协议接线          |
-| `audio/controller.js`、`supercollider/`           | 音频与 OSC 实现；初始为静音占位           |
 
 HTML、JavaScript 和 CSS 分别放在对应文件中，共享代码与素材按需添加。
 server 提供 public 文件和本地 Socket.IO 客户端，使用正确 MIME 和 `Cache-Control: no-store`。
 
-默认生产依赖为 App 确切共享引用的 Express 5.3.0、Socket.IO 4.8.4 和 osc-min 2.1.2。
-Express 承担角色路由；受限 public 文件解析保留 MIME、真实路径和缓存规则。server 读取注入的
-绝对 Node 入口，音频控制器用 file URL 导入 osc-min 的 ESM 入口，按实际 DataView 的偏移与长度
-发送 UDP。缺少资源或版本不符明确失败，不执行 npm，不回退 CDN 或下载。
-两个页面从本地 `/socket.io/socket.io.js` 加载客户端，用 `io()` 连接各自同源地址。
+App 提供 manifest 声明的确切共享依赖。Express 承担角色路由，受限 public 文件解析
+保留 MIME、真实路径和缓存规则。server 读取注入的绝对 Node 入口。
+两个页面通过 `./socket.io/socket.io.js` 加载客户端并连接各自同源地址。演奏页有参与上下文时使用其中的 socket 选项。
 server 为两个 HTTP 端口各建一个 Socket.IO 实例，通过 `realtime.get('performer')` 和
 `realtime.get('monitor')` 访问。连接后收到 `pnds:connected`，含工程 ID 和服务端确定的角色。
 演奏端通过 `PNDS_PLAYER.sendControls`／`sendAction` 发送，monitor 使用已有 `socket`。
@@ -43,14 +40,25 @@ policy 回调核对所有权并转交 `recording`；需要录制的作品行为�
 socket ID 只标识一次连接；默认 players 已接好无座位持久身份，不要重复采用。
 初始没有作品消息或声音映射。
 
-默认 Internal：音频控制器和预编译 SynthDef 向注入的私有 bus 输出静音；External 和 None
-仍可选择。替换占位声音时保持控制器、SCD 源和编译产物一致。
+独立开发时按 package.json 安装确切依赖。用 `npm run preview:score` 在浏览器里检查
+谱面和演奏者页面。
 
-其他依赖按任务明确采用 App 固定共享包，再完成本地路由与导入接线。
-App 内创作与演出保持离线，无需 npm 安装。脱离 App 开发可在本地安装 package.json
-的确切依赖；Internal 仍需要 Host 提供音频环境。
+{{audioGuide}}
 
-.gitignore 同时供外部 Git 工具使用，运行素材、SCD 源和已编译 SynthDef 仍纳入版本。
+## 演奏入口
+
+为每个控制面记录操作者、设备、入口、首个动作和预期结果。操作者在 PNDS 主窗口
+演奏或指挥时，在主窗口的 monitor 提供相应控件。池主和池客的场地投影使用同一个只读投影面。
+
+二维码由 App 提供，演出与创作测试均直接打开当前就绪的 performer。保留
+`scoreServer.directParticipation: 1`、工程服务中的场次核验和演奏页参与上下文，
+原生页在控件就绪后调用 `reportPrepared()`。`scoreServer.clientProjection: 1`
+启用工程 `/__pnds/venue` 的只读投影面。Blank 默认显示已接纳的接触点。
+用作品的演出数据接续这个入口，初始画面可展示后通过 `postMessage` 向 App 发送
+`{type:'pnds:venue-ready', performanceId}`。App 收到报告后从简介切到投影面。
+
+从全新页面走通每个约定的 App 入口，执行一项真实操作并核对作品状态。交付
+`.pnds` 时，从安装后的包再走一遍。
 
 ## 保存、生效与验证
 
@@ -58,20 +66,10 @@ App 内创作与演出保持离线，无需 npm 安装。脱离 App 开发可在
 | ------------------------------------------------------ | ------------------------------------ |
 | public 内的 HTML、JavaScript、CSS 或素材               | 刷新对应的 monitor 或 performer 页面 |
 | Node server、其导入代码、manifest 或 monitor-view 声明 | 重启工程                             |
-| SynthDef 源码                                          | 编译已保存源码，再重启加载已发布产物 |
 
 页面刷新和工程重启由创作者在 App 中主动执行。交付时分别报告文件保存、编译、实际加载的
 运行版本与画面／声音行为的验证状态，注明实际检查和待验项目。保存或编译成功不能证明
 运行工程已加载改动，也不能证明声音符合预期。
-
-修改 `supercollider/source/*.scd`，或必需的 `.scsyndef` 产物缺失／失效时，交付前须实际编译，并核对
-内嵌 SynthDef 符号名、产物文件名与全部 manifest 引用一致。输入和产物均未变化时可复用
-有效编译凭据。只改 JavaScript 控制映射或运行参数且未影响 SynthDef 时，无需重新编译。
-
-App 的工作模式会自动执行必要编译，助手也可调用 `compile_synthdefs`。外部 agent 使用
-实际可用的编译入口或本机 `sclang`，按 AGENTS 指针读取 `reference/supercollider.md`。
-`pnds check --run --compile` 只编译临时检查副本，不更新原工程产物；报告构建完成前须
-发布并核对实际工程产物。编译保持当前演出继续运行。
 
 ## 添加可调参数
 
@@ -247,14 +245,15 @@ monitor-view 只处理低频视图。作者明确接出反馈时，可在 monito
 | `restoreWork(state, members, context)`                | 按许可回放成员释放／恢复作品和选择；`context.liveIds` 与 `context.currentState` 标识保留的真实现场状态，随后持有输入仍经公共业务入口重建。                                           |
 | `applyWork(event)`                                    | 实际应用输入／动作／指挥效果。`sourceId` 是现场或隔离回放源，`performerId` 是独立记录身份；现场 `atMs` 为 null，回放为记录相对时间。join／selection 只更新身份事实，不重复触发音乐。 |
 | `releaseWork()`                                       | 幂等释放作品自有的全部效果与资源，包括部分恢复失败后的状态。                                                                                                                         |
+| `releasePlaybackWork(replaySourceIds)`                | 为自定义作品启用回放跟奏。正常停止或播完时释放指定回放来源的作品效果，将共同进度交还给作品时钟，并保留现场效果。                                                                     |
 | `advanceWork(elapsedMs)`                              | 实际推进有时间行为的作品，保留暂停／定位，区分乐谱位置与记录经过时间。只有确有进度行为时才添加。                                                                                     |
 | `prepareAction(payload)`、`prepareConductor(payload)` | 验证并规范作品真实的离散演奏动作和共同指挥，无效返回 null。                                                                                                                          |
 | `selectionFor(sourceId)`                              | 如实报告独立分谱选择，不从设备／测试窗口编号推测。                                                                                                                                   |
 
 不完整作品回调会明确失败。回调保持同步；后来加入异步应用，需要另行解决所有权
 与串行化。能力声明或空回调不证明任意新音乐都可回放；扩展后验证实际现场、回放、
-叠加和整轮重录效果。monitor 的 `pnds:conduct` 有效处理器限制共同指挥，叠加中
-已接纳演奏者仍可使用自己的动作。默认没有凭空生成指挥命令。
+叠加和整轮重录效果。回放和叠加期间，monitor 的 `pnds:conduct` 处理器把共同指挥
+交给记录时间线。叠加与支持跟奏的回放中，已接纳的演奏者可以使用自己的演奏动作。
 
 ### 作品数据版本与旧录制
 
@@ -274,10 +273,10 @@ monitor-view 只处理低频视图。作者明确接出反馈时，可在 monito
 没有既有记录时，保留最小旧版本夹具作为回归依据。测试触发实际的输入、恢复和
 声音／画面入口；通用录制基础不包含任意作品的几何识别或旧数据推断规则。
 
-纯回放禁止新的页面触点，实际接纳仍由服务端把关。连接或身份丢失仍清理自有输入；
-模式通知只改变 `PNDS_INPUT.setStartsAllowed(...)`，不能全局清掉后继手势。
-回放恢复和真正释放时仅发送当时清除的现场演奏者／手势 ID；旧回放／结束通知即使在
-新录制已接纳新手势后才到达，`PNDS_INPUT.cancel(ids)` 也只取消对应旧触点。模式事实变化时才
-推送通知。应用失败即使先点击停止、尚未轮询，也只保留不完整恢复资料和原有完整
+Blank 默认允许现场跟奏，现有手势在回放开始和正常结束时都可继续。自定义作品通过
+`releasePlaybackWork` 启用跟奏。页面使用 `liveInputAllowed` 控制新触点和传感器发送，
+服务端检查来源准入。连接或身份丢失时清理自有输入。操作清理时报告实际释放的现场
+演奏者和手势 ID，`PNDS_INPUT.cancel(ids)` 在通知延迟时也只取消对应触点。应用失败即使
+先点击停止、尚未轮询，也只保留不完整恢复资料和原有完整
 记录；清理失败只重试本操作拥有的释放，不重跑业务。普通成功停止录制不会启动或
 重置作品。真实声音与触摸硬件仍需各自验收。

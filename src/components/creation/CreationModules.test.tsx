@@ -111,7 +111,10 @@ it('opens one stable loading dialog and prevents duplicate catalog requests', as
   render(<CreationView />)
   await creationProjectAction('Add PNDS module')
   expect(screen.getByRole('dialog')).toBeVisible()
-  expect(screen.getByRole('tab', { name: 'Local modules' })).toBeDisabled()
+  expect(screen.getByRole('tab', { name: 'Local modules' })).toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
   expect(commands.getCreationModules).toHaveBeenCalledTimes(1)
   await act(async () => resolve({ status: 'ok', data: catalog }))
   const dialog = screen.getByRole('dialog')
@@ -142,6 +145,13 @@ it('opens a recoverable error when the initial catalog read fails', async () => 
 })
 
 it('adds through the trusted command, refreshes real files and keeps the runtime untouched', async () => {
+  const libraries = {
+    status: 'ok' as const,
+    data: { libraries: [], projectVersion: '0.1.0', manifestVersion: 'm1' },
+  }
+  vi.mocked(commands.getCreationLibraries)
+    .mockResolvedValueOnce(libraries)
+    .mockResolvedValueOnce(libraries)
   let added = false
   vi.mocked(commands.addCreationModule).mockImplementation(async () => {
     added = true
@@ -173,7 +183,8 @@ it('adds through the trusted command, refreshes real files and keeps the runtime
     },
   }))
   render(<CreationView />)
-  await creationProjectAction('Add PNDS module')
+  await creationProjectAction('Add shared package')
+  await userEvent.click(screen.getByRole('tab', { name: 'Local modules' }))
   await userEvent.click(
     await screen.findByRole('button', { name: 'Monitor theme following' })
   )
@@ -194,6 +205,7 @@ it('adds through the trusted command, refreshes real files and keeps the runtime
     null,
     'h1'
   )
+  expect(commands.getCreationLibraries).toHaveBeenCalledTimes(2)
   await waitFor(() =>
     expect(useCreationStore.getState().workspace?.files[0]?.path).toBe(
       'modules/pnds-theme-follow/theme-follow.js'

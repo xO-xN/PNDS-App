@@ -75,7 +75,7 @@ summary. Native card buttons keep their DOM identity across snapshots; the
 native details dialog keeps its close button stable and returns focus on close.
 The footer disclosure holds the join QR. The phone connection page uses the same
 surfaces and numbering while retaining its English, automatic join/probe flow.
-Its canonical source is the sibling `Local-Network-Diagnostics` repository
+Its source is the `../PNDS Projects/Tools/Local-Network-Diagnostics` repository
 (`public/monitor.js`, `public/performer.js`, `public/style.css`, and shared copy).
 
 Telematic Diagnostics v0.8.0 keeps only the public
@@ -89,25 +89,24 @@ visible on the map. Hover/focus previews the corresponding row and detail;
 leaving restores the pinned selection and disclosure state, while clicking pins
 the node. DOM identity survives telemetry and locale changes.
 
-The v0.8.0 source lives in the existing
-`../PNDS-1.6.2-projects/Telematic-Network-Diagnostics` worktree; the older sibling
-checkout is not the release baseline. The App registry pins the public v0.8.0
+The source lives in `../PNDS Projects/Tools/Telematic-Network-Diagnostics`.
+The App registry pins the public v0.8.1
 bundle and its verified checksum. Theme and locale following retain their
 existing bridges. Real-location metadata, manual correction, old-HUB behavior
 and the separate HUB deployment are described in
 [telematic-diagnostics.md](./telematic-diagnostics.md).
 
-Mobile Sensor Meter v0.3.1 uses a full-width panel per device with four sensor
+Sensor Meter uses a full-width panel per device with four sensor
 sections, adapting to two/one columns. Permission and sample freshness remain
 separate textual states, and missing fields remain words rather than zeros.
-The footer disclosure holds the QR and resolved performer URL. Monitor theme
-following uses the palette bridge; phones keep their device locale and default
-colors. Keypoint disclosures preserve open state/focus through shape or locale
+The App owns the performance QR. The monitor follows the palette bridge.
+Performer pages use the device locale and default colors. Keypoint disclosures
+preserve open state/focus through shape or locale
 changes, while the existing frame loop continues smoothing only values. Capture
-buttons expose intent and reference permission/recovery notes. Canonical source
-and notes live in the sibling `Mobile-Sensor-Meter` repository (`public/` and
-`docs/ui-design.md`). Its publication in `utilities.json` is still pending the
-existing acceptance process; local staging and previews do not register a release.
+buttons expose intent and reference permission/recovery notes. The source and
+notes live in `../PNDS Projects/Tools/Sensor-Meter` (`public/` and
+`docs/ui-design.md`). The App registry pins v0.4.5. Test the current device
+selectors by opening the source checkout.
 
 Utility pages continue to consume the App theme and locale bridges. Surface
 colors derive from the incoming palette; Brutal also applies square corners,
@@ -115,7 +114,7 @@ a hard shadow and immediate transitions. Native buttons, range inputs and
 disclosures retain keyboard operation and visible focus. Channel indicators
 describe toggle selections, not measured output levels.
 
-The canonical implementation is in the sibling `Multichannel-Signal-Generator`
+The implementation is in the `../PNDS Projects/Tools/Multichannel-Signal-Generator`
 repository (`public/index.html` and `public/copy.js`), with its own tests and
 handoff notes. `src-tauri/resources/utilities/` is ignored staging output;
 local copies are for development only and `npm run utilities:fetch` replaces
@@ -144,11 +143,21 @@ project path. Use that shared selector so pending and failed preflight cards
 follow their visible selection. Derive the hold from subscribed paths; returning
 to the running card or starting the selected card restores ordinary auto-hide.
 
-`HoverSidebar` keeps pointer presence separate from pointer gestures, popup, dialog, mode and
-command holds. Pointer-up/cancel outside the sidebar or window blur releases
-the gesture hold, so a gain/card drag never disappears under the pointer. Always clear the pointer latch on leave, including while a
-portal is open; ending the last hold then hides a panel the pointer already
-left. `Sidebar` reports its folder/project dialogs before reporting visibility.
+During a live performance, a primary click on score content dismisses
+the sidebar and keeps the current project selection. Edge hover, a new keyboard
+reveal, selection change or session transition can show it again. A Client
+click uses the same close and candidate deferral as the source button while
+letting the score keep its focus. App dialogs and active operation holds
+continue to own their controls.
+
+`HoverSidebar` keeps pointer presence separate from pointer gestures, popup,
+dialog, mode and command holds. Leaving the edge strip releases its hover even
+while the project loads. Hover transfers to the panel when the pointer enters
+it. The native Host and Client score pages forward both edge entry and exit
+to the shell, including movement into the score. Pointer-up/cancel outside the
+sidebar or window blur releases the gesture hold. Clear hover on leave,
+including while a portal is open, so closing the portal can then hide the
+sidebar. `Sidebar` reports its folder/project dialogs before reporting visibility.
 Session replacement uses the bottom action's inline second-click confirmation;
 its cancellation follows mode switching (Escape, outside pointer and blur), and
 target, start-gate or run changes retire the pending confirmation. Only the
@@ -157,21 +166,15 @@ App settings and window confirmation stores hold
 it directly; `commandPending` covers the interval before the backend publishes
 starting/stopping. The hidden panel is inert, so its controls leave keyboard
 navigation. The overlay uses logical insets and a mirrored RTL exit offset.
-The current folder title stays above the project list; the line-and-dot folder
-selector stays fixed below its independently scrolling region. The title
-truncates and the selector scrolls horizontally when needed. During a project
-drag, folder targets extend toward the main area at the sidebar's logical end. The
-sidebar temporarily allows that panel to overflow while the project scroller
-keeps its clipping and captured list geometry. The targets remain in the same
-nav subtree for live hit-testing and independent scrolling. The mounted panel
-uses `data-native-overlay` so the native score yields input in its bounds.
-Pointer release outside the physical sidebar clears the hover latch so removing
-the external target pane cannot strand the sidebar open.
+The folder heading and selector share a row above the independently scrolling project list.
+Mouse hover opens the selector. Each name has a count of the visible project cards in that folder.
+During a card drag the same row accepts drops, and holding a card at its edges scrolls the destinations.
+The source project list stays in place until release.
 
 Performance project cards have a permanent two-digit ordinal on the left,
 derived from the current visible order (01, 02, …). It updates after drag
-reordering and appears on the drag clone. Utility/error markers, the running
-bar and Cmd-number hints remain independent of that presentation number.
+reordering and appears on the drag clone. Holding Cmd reveals the sidebar during a performance. The ordinal and the
+version controls stay in place. Cmd+1 through Cmd+9 select by visible order.
 
 `useSidebarEntrance` gives the first nonempty, visible project list and each
 folder change one top-to-bottom pop wave. A horizontal swipe moves the current
@@ -199,6 +202,15 @@ commands are retained, and creation's compile/package entries remain available.
 A legacy `developer` category request falls back to General instead of an empty
 panel.
 
+The settings panel centers between the 32px top bar and the 50px bottom bar,
+with at least 16px clearance on each side vertically. At 1000 × 700 its top
+is 48px, below the performance window controls. The creation file and resource
+headings each own 5px of vertical padding around their 24px controls.
+
+After a confirmed mode change, the incoming workspace surfaces fade in over
+180ms as soon as they are available. The fixed transport and live monitor retain
+their presentation. Initial launch skips the fade, as does reduced motion.
+
 The r6-final shared bottom bar owns transport, refresh, running-session gain,
 audio/network popovers, projection, Settings and the persistent mode control.
 Fullscreen uses native window controls and the Window menu/shortcut; the bottom
@@ -212,7 +224,9 @@ retains the test start/restart action and its pending-change color ring; the
 console remains disabled while its editor surface is hidden.
 The audio entry uses Speaker. At window widths up to 1120px, or when General
 settings enable Hide bottom bar details, the bar hides passive audio and network
-summaries and optional action captions. Active recording, console state, network
+summaries and optional action captions. Above 1120px, the captions and their
+spacing expand with the available width so adjacent buttons move continuously
+during a live resize. Active recording, console state, network
 warning icons and projection state stay visible with the transport and mute
 button. The master volume slider opens above the speaker on pointer hover or
 keyboard focus. The flyout stays available during a slider drag and leaves the
@@ -245,6 +259,20 @@ offers **Generate .pnds** in editable workspaces, opening the existing
 `CreationBundle` dialog with draft/test warnings, native destination and overwrite
 confirmation. Finder lives in file and directory context menus; automatic polling keeps the
 inventory current, and handoff actions stay in their dedicated workspace surface.
+
+The assistant and project-version reading pages reuse the terminal's approved
+background, foreground and selection colors through scoped aliases in
+`creation-surfaces.css`. Pond, Sand and Brutal retain light paper; Stage uses
+the same dark paper as a new terminal. Their toolbars, inputs, user bubbles and
+status controls retain the existing surface hierarchy. These aliases do not
+recolor the file editor, sidebar, shell or portalled menus. Reading pages follow
+the App theme immediately; an existing terminal retains its creation palette.
+
+The terminal status bar follows the assistant header's 12px horizontal / 8px
+vertical padding, compact controls and hairline separator. Its terminal/status
+identity stays at the leading edge, with explicit open/end actions at the
+trailing edge. The terminal surface owns its 12px horizontal content padding,
+so fitting and input coordinates include the gutters without stretching text.
 
 Creation's compact pass keeps the 32px titlebar, 50px bottom bar and 226px file
 sidebar. The right pane now contains only preview controls: its manual Checks
@@ -321,8 +349,9 @@ Pond, Sand and Stage use the main window's own `standardWindowButton` objects
 inside their original AppKit titlebar group. Position, layer order, visibility
 and alpha follow the shell; the original parent hierarchy and target/action
 remain intact so AppKit owns grouped hover, pressed feedback and window menus.
-Position reconciliation uses the actual superview height after native layout
-and resize. The AppKit command completes after its main-thread update, so the
+The Rust layout owns the button positions. It uses AppKit window points after
+native layout and converts them into each button parent's coordinates. Tauri's
+Overlay config enables the native titlebar. The command completes after the main-thread update, so the
 shell's coalesced requests preserve their order. Expanding or restoring the
 Monitor reasserts the compact creation inset. The performance sidebar releases
 its motion updates when creation takes over. The `TrafficLights` component
@@ -342,9 +371,10 @@ Performance has no top-center title/drag overlay over the score. Its accessible
 Monitor identity still resolves the running project's display name, with drag
 regions retained in the sidebar. Performance sidebar headings and the generic
 three-dot trigger are removed; project actions use the card context menu.
-Right-click selects an unselected card but never toggles off the current
-selection or changes the live session. Focus-changing actions run after the
-menu closes.
+Right-click targets the card under the pointer and preserves the current selection.
+Opening another project from the menu preflights it before loading. Single-version
+cards offer removal in the context menu. Grouped bundles offer a version-specific
+removal submenu. Focus-changing actions run after the menu closes.
 
 Settings are 768 × 560px, centered in the viewport area above the 50px bottom
 bar. Width and height clamp to that available area with 24px gutters; category
@@ -382,10 +412,12 @@ The sidebar reserves a row for AppKit controls in windowed mode. Fullscreen
 replaces the row with a 12px top inset. Exiting fullscreen restores the row.
 Pond, Sand and Stage retain the
 window's actual standard controls and titlebar group; Brutal's borderless frame
-uses the existing AppKit factory overlay. Window restoration excludes
-`DECORATIONS` as well as `VISIBLE`, so stale persisted state cannot override the
-current theme's frame policy. AppKit positioning runs on the UI thread and follows main
-window resize; fullscreen leaves visibility to the system titlebar. The main
+uses the AppKit factory overlay. Cold-start and Dock restoration share window
+geometry flags. The live window owns `DECORATIONS` and `VISIBLE`.
+The AppKit resize notification restores control positions before that frame
+draws. Screen changes reapply the layout on the next main queue turn.
+Completed fullscreen transitions reapply the current frame and controls.
+Fullscreen leaves visibility to the system titlebar. The main
 monitor's component is no longer keyed by fullscreen. During the bounded sidebar transition, its real rectangle/opacity drive native
 button offset/alpha through coalesced typed commands. Reduced motion takes its
 actual immediate CSS state; fullscreen retains system control opacity. Native painting and
@@ -428,10 +460,9 @@ hold. The hover latch checks DOM containment because React portal pointer events
 also bubble through the component tree.
 
 Project-card drag reordering still snapshots the yielding list geometry. During
-a project drag, a temporary absolute list offers Home and user-folder membership
-targets. These choices do not yield, so the adapter reads their live boxes while
-scrolling them, clipped to the visible viewport; hidden rows cannot intercept
-project-list drops. It resolves ids back to current store indices. Tools are
+a project drag, the horizontal folder selector offers Home and user-folder membership
+targets. The adapter reads the live boxes of all visible copies in the rail.
+It resolves ids back to current store indices. Tools are
 never drag sources or user-membership targets. Workflow tests pin list and choice
 rectangles; the physical drag feel remains a manual acceptance step.
 
@@ -529,13 +560,20 @@ image through cool grey and blue, not the retired lavender palette.
 | ------------- | ---------- | --------- | --------- | -------------------- | ---------------- |
 | Pond / 池塘   | `#f1f5f8`  | `#d2d8de` | `#fcfdff` | Lake blue `#1476cc`  | `#d4e3f0`        |
 | Sand / 暖沙   | `#e6ddcd`  | `#d8cfbf` | `#f1eadf` | Warm brown `#93622e` | `#ddc6a5`        |
-| Stage / 暗场  | `#171b1c`  | `#1c2222` | `#232a29` | Sage `#a5c8b6`       | `#354d41`        |
-| Brutal / 粗野 | `#ebb847`  | `#ffc107` | `#ffffff` | Orange `#ff5722`     | Yellow `#ffedb3` |
+| Stage / 暗场  | `#191d20`  | `#202629` | `#292f32` | Sage `#a9c4b8`       | `#374741`        |
+| Brutal / 粗野 | `#ebb847`  | `#ffc107` | `#ffffff` | Orange `#ff5722`     | Yellow `#ffdc59` |
 
-Brutal takes the amber sidebar, orange-red actions, white cards and pure-black
-ink from the `v1.5.2` palette. Its honey-gold background is deeper than that
-version's cream base, clearly separating it from Sand's pale taupe. Status and
-category text use deeper ink colors to remain readable on the stronger yellow.
+Stage uses the November 2026 Graphite palette. Performance and creation share
+the cool charcoal workspace and a `#232b2d` desktop bar. Sage marks actions and
+selection, with muted green, amber and rose for readiness, warnings and errors.
+[Stage palette prototype](../prototypes/stage-colors-study.html)
+
+Brutal uses the approved November 2026 gold palette. The performance sidebar,
+creation sidebar and shared desktop bar take `#ffc21c` from the same Host color
+role. The creation title bar uses `#f4ac16` and the editor toolbar uses `#ffdf76`.
+Available performance load and reload actions and primary test actions use
+`#ff7136` at rest and `#f55a20` on hover.
+[Brutal palette prototype](../prototypes/brutal-colors-study.html)
 
 ### Component roles
 
@@ -594,15 +632,17 @@ Brutal retains square corners, hard shadows and immediate state changes.
 The sidebar slide, Brutal selected-card rise and reveal-fade exemptions stay
 in place. The mode switch also retains its 300ms slanted fill, label fade/slide
 and settling entry animation, with the system reduced-motion override respected.
-The main window's outer shape also becomes rectangular: `window.rs`
-removes the native `Titled` style in windowed Brutal, rather than only setting
-contentView's layer radius to zero. It preserves resize/close/minimize flags.
+Windowed Brutal uses a rectangular outer frame. `window.rs` removes the native
+`Titled` style, sets the content layer radius to zero and preserves the resize,
+close and minimize flags.
 The user explicitly chose to keep this true rectangular shape and the existing
-button interaction. AppKit's public standard-button factory supplies that
-windowed Brutal overlay in an input-transparent NSView, positioned by the
-existing sidebar/titlebar motion machinery. These factory buttons are not the
-window's own titlebar group: matching system grouped-hover icons, press/hold
-behavior or the green window-management menu is not promised for Brutal.
+button interaction. AppKit's public standard-button factory supplies the
+windowed Brutal overlay in an input-transparent NSView. It uses a titled factory
+style and attaches all three controls before applying the rectangular frame.
+A factory or attachment failure restores the titled window with standard controls.
+The same layout follows the sidebar and creation bar. The factory overlay
+supports close, minimize and fullscreen. The original AppKit titlebar group
+provides grouped hover, press feedback and the green window-management menu.
 The retained overlay is hidden in Pond, Sand and Stage, which restore the
 window's own standard buttons and original titlebar hierarchy, and in fullscreen,
 where the system controls take over. The green Brutal overlay button continues
@@ -618,13 +658,15 @@ tests and clippy do not establish that physical behavior.
 The explicit `native_window_controls` fixture calls the production window setup,
 theme/corner and visibility commands in its own Tauri process. Run it with
 `npm run rust:test -- --features native-client-fixture --test native_window_controls -- --ignored --nocapture --test-threads=1`.
-It verifies the original button objects, parent group and actions, actual hover
-glyph pixels and a native minimize click, sidebar alpha/visibility, content hit
-testing, resize and theme/fullscreen round trips. It does not start a development
-server or a score project. This check passed on 2026-11-10; the user additionally
-confirmed Sand's hover icons and press-and-hold green menu on the running App.
-The full `npm run check:all` also passed with Rust tests serialized. These are
-local execution results, not signed-installation or minimum-OS certification.
+The layout case uses a hidden window to verify legacy Dock restore, WebView
+redraw, compact and performance coordinates, hit testing, the hidden Client
+sidebar, and Brutal attachment after screen-change and fullscreen-exit
+notifications. The input case verifies
+the original button objects, hover glyph pixels, the minimize action, and
+content hit testing in a foreground window. Both cases use static content. The
+2026-11-10 input run passed, and the user confirmed Sand's hover icons and green
+menu in the App. Verify signed installations and cross-display behavior on
+arm64 and Intel Macs.
 
 Welcome's soft logo stage stays hidden in Brutal. Its existing
 `src/assets/octo-sidebar-2x.png` illustration now appears above the hero, instead
@@ -715,8 +757,8 @@ variants.
 
 The E sidebar folder selector is an approved exception: its keyboard focus
 feedback stays on the dot/bar marker, with no outer outline or box shadow.
-It retains its selected-item Tab stop, activation and management-menu keys;
-ordinary buttons continue to use `pnds-focus-ring`. See [the keyboard contract](./keyboard-shortcuts.md#folder-selector-e-sidebar-replaces-the-v16-dropdown-issue-153).
+It retains its selected-item Tab stop, activation and management-menu keys.
+See [the keyboard contract](./keyboard-shortcuts.md#folder-selector-e-sidebar-replaces-the-v16-dropdown-issue-153).
 
 ### Scroll Behavior
 
@@ -983,23 +1025,13 @@ transparent when selected and carries the interactive controls above it.
 
 ### Loading Animation and Webview Suspension
 
-The loading logo (`PndsLogoCanvas`) advances by monotonic elapsed time,
-not by delivered frame counts. Keep its clock alive across readiness,
-callback and audio-mode changes; restarting an effect on every snapshot
-loses the elapsed background interval. Its waiting phase observes rAF
-delivery without repainting or advancing the animation.
-
-If a frame gap exceeds the full entrance + closure duration, the unseen
-choreography is retired: wait for backend readiness, paint the final
-closure frame, then let `LoadingScreen` release through the existing
-monitor-load/timeout gate. Late ready messages must retain this recovery
-decision. Never release an unready backend or bypass the iframe gate.
-The main webview disables background throttling on macOS 14+; elapsed-time
-recovery also applies on macOS 13.5, where that option is unavailable.
-
-For suspension tests, advance `performance.now()` independently of rAF
-callback delivery (`LoadingScreen.test.tsx`). Advancing fake rAF timers
-normally delivers every missing frame and cannot reproduce issue #34.
+The Host loading screen uses CSS for the stage progress line, the entrance
+fade and the status wave. The monitor mounts underneath when the backend
+is ready. Its current navigation must load or reach the timeout before the
+loading surface dissolves. A retry creates a new loading screen and
+cancels the old reveal timer. The release timer runs independently of
+animation frames so an occluded window can catch up after suspension.
+[Host loading and retry](./app-behavior.md#loadingerror-与-retry)
 
 ## Best Practices
 
@@ -1019,7 +1051,7 @@ normally delivers every missing frame and cannot reproduce issue #34.
 - Add `cursor-pointer` — the hand cursor is retired app-wide; affordance
   comes from hover/press styling
 - Hand-roll `focus-visible:outline-*` variants — use the shared
-  `pnds-focus-ring` class, except for the approved folder-marker treatment above
+  `pnds-focus-ring` class for controls that show a focus outline
 - Use viewport-based responsive design (this is a fixed-size desktop app)
 
 ## Performance reading transitions
@@ -1122,6 +1154,9 @@ visible radio segment in the composer, with arrow/Home/End keyboard selection; a
 running task keeps its send-time mode and disables switching. New labels use locale
 keys and new layout uses logical CSS properties. Real tree rows expose treeitem
 semantics, full paths and inline F2 rename; root declarations precede directories.
+Arrow keys move focus while the selection marks the file open in the workspace.
+After inline rename completes, focus returns to the file row, or to file search
+when the current filter excludes that path.
 Explicit `[hidden]` rules accompany flex rows/panels so browser layout cannot
 accidentally reveal a retained view.
 
@@ -1215,16 +1250,20 @@ semantics. A localized clear label and the caller's accessible input name remain
 available independently of placeholders. Hiding WebKit's native cancel control
 avoids two competing clear buttons. Clearing Help keeps an already opened article.
 
-The assistant history title row wraps `SearchField` in a compact expanding
-control, following the [Bencho Search reference](https://bencho.dev/blocks/seek).
-Its single magnifier travels with the field as it grows from the logical end
-toward the title; colors, typography and clear behavior stay with the shared
-field. The collapsed input is inert and hidden from assistive technology, and
-an accessible search button supports keyboard and touch activation. Mouse hover
-also expands the field and transfers focus to the input without a click.
-Empty searches collapse only when focus leaves the whole control, allowing the
-clear button to restore input focus. Reduced motion and Brutal retain instant
-state changes.
+The terminal and assistant history title rows use the same inset frame and
+150ms expansion. The magnifier travels toward the title and an accessible
+search button supports keyboard and touch activation. The collapsed input is
+inert and hidden from assistive technology. Hover expands both controls and
+preserves the current focus. Click, tap or keyboard activation focuses the field.
+The terminal also supports `⌘F`. An empty search collapses when the pointer
+leaves with focus outside the control or when focus moves out. Chat history
+matches against whitespace- and case-normalized text and displays the original
+title. Its result count sits at the logical end once a query is entered and uses
+the same width for every count. Reduced motion and Brutal use instant state changes.
+
+The file-reference picker and editor Find use the same 32px inset treatment as
+standalone fields. Their callers own filtering and the existing find/replace
+controls.
 
 Project-file search stays in the sidebar's existing inline field. Filtering
 keeps the real inventory hierarchy and existing row selection; it has no
@@ -1234,13 +1273,21 @@ separate search popup, menu entry or host `⌘P` shortcut.
 
 采用 [设置 A 原型](../prototypes/settings-audio-network-review.md)：866×594 上限的分类窗口、176px 导航、四主题预览和类别关键词搜索；内容独立滚动，关闭入口常驻。访问过的设置分类在窗口打开期间保留挂载，模型服务／DNS 的异步操作不因导航丢失；关闭后清空搜索。CSS 统一在 `components/settings/settings.css`，沿用语义主题 token 与 Glide 浮层。
 
-音频快捷面板用两个下拉选择下次启动的输出设备和采样率。Internal 就绪时另显示实际应用的设备和采样率，详细运行信息与设备能力提示留在完整设置。网络快捷面板保留小号地址、复制、大二维码与 LAN 选择，节点／Hub／Token 和项目 OSC／Room 在完整设置。设备菜单使用实际设备名称与通道能力。
+键入搜索只筛选分类。搜索框内按 ↓ 聚焦第一个结果，按 Enter 打开第一个结果。在结果中用 ↑／↓ 移动焦点，Enter 打开当前分类。输入法组字时按键交由输入法处理。
+
+结果唯一命中证书、DNS 或端口时，激活「演奏者接入」会沿用对应的定位入口，展开并滚动到该区。多个子区同时命中时打开分类页。重复搜索同一子区也可重新展开。
+
+音频快捷面板显示输出设备和采样率两个下拉，用于选择下次启动的音频配置。任一选项与当前运行的内置音频值有差异时，在输出设备下拉框内的设备名称前显示「（重启生效）」。下拉框保持与采样率控件对齐。详细运行信息、当前值差异与设备能力提示由完整设置展示。网络快捷面板保留小号地址、复制、大二维码与 LAN 选择，节点／Hub／Token 和项目 OSC／Room 在完整设置。设备菜单使用实际设备名称与通道能力。
+
+所选 LAN 地址与运行地址有差异时，快捷面板在下拉框内的完整 IP 前用「待应用」替代类型图标。控件高度和面板宽度保持一致，菜单选项仍显示类型图标，辅助描述保留类型。复制、二维码和邀请地址使用当前运行地址，完整节点设置同时显示差异。
+
+创作测试右栏在音频模式下拉框内显示「待应用」，涵盖运行中的模式与 OSC 配置差异。旁边的运行状态继续对应已应用的快照，辅助描述提供已应用模式和重启提示。
 
 底栏图标与旁边文字使用同一份运行／待应用配置。`getDesktopDeviceStatus` 独立读取类型，不改变原有音频能力和 LAN 列表 API；运行中的 Internal 只查询已应用设备，External／None 不借系统默认输出冒充实际设备。空闲的系统默认选项才解析 macOS 当前默认设备。音频依 CoreAudio UID 与输出终端识别，兼容 CoreAudio FourCC 和 `IOAudioTypes.h` 的数字终端编码（耳机 `0x0302`／耳麦 `0x0402`）。明确耳机使用耳机图标，声卡、扬声器及其余输出统一使用喇叭图标；已枚举的物理输出返回终端 `0` 时按声卡／扬声器处理，不能让它与旧数字编码一起被误归为通用波形图标。网络以所显示 IPv4 对应的 BSD 接口查询 SystemConfiguration 类型；不猜设备名称或 `en0`，也不改用互联网默认路由。无法唯一匹配、设备移除或查询失败时，音频使用喇叭回退，网络使用通用网络图标。可见主窗口每 3 秒及恢复焦点／可见时刷新，隐藏时跳过；跨配置迟到结果作废。此查询不会切换设备、改偏好或重启运行。
 
 本地网络下拉在底栏快捷面板、演出卡和完整节点设置中使用同一 `LanAddressLabel`：IP 逻辑起始侧放置 14px 单色图标，间隔 8px，数字使用等宽数位并由 `bdi dir="ltr"` 保持顺序，选中勾选仍归 Select 的逻辑末端。菜单打开时以 `getLanInterfaceKinds` 批量查询当前候选 IP 的类型；元数据独立于地址选择，失败或迟到不改变候选值、当前选择或持久化。选项与触发器用本地化 `aria-description` 提供类型，图标本身不重复朗读。
 
-演出／池客底栏复制与二维码读取实际持有的 PublicEntrySnapshot.url；创作底栏读取当前工作区 ready 测试的实际 performer URL。不能从所选卡、manifest 或待生效 LAN 拼接邀请；复制保留完整 URL，入口故障禁用操作。完整设置中才展示实际运行端口及明确标注的旧工程地址，HTTPS 故障不回退 HTTP。创作 OSC 编辑仍归 creation-test-store，加载或启动／停止期间禁用；节点输入失焦经 preferences 队列保存，编辑不重启运行。
+演出／池客底栏复制与二维码读取实际持有的 PublicEntrySnapshot.url；创作底栏读取当前工作区 ready 测试的实际 performer URL。不能从所选卡、manifest 或待生效 LAN 拼接邀请；复制保留完整 URL，入口故障禁用操作。完整设置中才展示实际运行端口及明确标注的旧工程地址，HTTPS 故障不回退 HTTP。创作 OSC 编辑归 creation-test-store，加载或启动／停止期间禁用。普通创作工程的 OSC 目标从设置提交时按工程保存，合并候选的目标用于该候选的测试。
 
 模型服务、Git 身份、HTTPS、DNS 与端口沿用同一套字段行、分隔线、反馈和操作区，避免每个值再包一张卡。模型上下文、证书主题／指纹、正常 DNS 监听／上游和端口进程详情采用原生 `details`；折叠保留表单 DOM 与草稿，校验错误、到期信息、授权恢复与监听故障始终可见。自动保存与已配置信息不再以多段静态说明重复呈现，实际保存／失败反馈保留。
 
@@ -1250,7 +1297,9 @@ HTTPS 证书有效性、DNS 系统注册、后台运行、域名映射分别反�
 
 用户确认 [设置表单 A](../prototypes/settings-form-study.html)并接入正式 App：866×594 窗口顶部保留 44px 标题与关闭区，176px 侧栏按应用、创作、演出、支持四组展示通用／音频／创作助手／版本与同步／网络连接／演奏者接入／关于七类。`SettingsGroup` 将同一配置的标题、说明、状态、字段与操作收进一个容器；`SettingsField` 在同列组织标签和说明，输入控件在另一列。共同样式位于 `settings.css`，模型与接入细节分别使用局部 CSS。四主题沿用现有 token，Brutal 使用方角，输入和下拉保留显式键盘焦点与校验边框。
 
-本机节点名位于通用首组，仍经原偏好队列失焦保存。网络连接的全局卡只放 LAN、Hub 与独立 Token；原有工程级 OSC／Room 保留在单独的「当前工程连接」折叠区，标出作用工程与下次启动说明，不当作全局偏好。默认 Git 署名与 GitHub 账号在版本与同步页分别成组，登录不会修改署名或自动上传。关于将版本／更新与数据／日志目录分组；检查更新在版本号右侧，与打开数据／日志目录按钮统一采用 GitHub 退出登录相同的 `outline`／`sm` 按钮尺寸，宽度随文案、不撑满字段列；两个目录按钮在字段列右侧对齐，保留检查中的禁用与反馈。快捷面板保留原有紧凑内容与行为。
+本机节点名位于通用首组。设置的配置输入框在失焦时提交，按 Enter 通过 `blurOnEnter` 走同一条路径。输入法用于确认候选字的 Enter 交由输入法处理，OSC 发送方名单用 Shift+Enter 换行。提交使用对应设置的校验和持久化流程，工程级 OSC、Hub 与 HTTPS 在下次启动时读取。
+
+网络连接的全局卡只放 LAN、Hub 与独立 Token；原有工程级 OSC／Room 保留在单独的「当前工程连接」折叠区，标出作用工程与下次启动说明，不当作全局偏好。默认 Git 署名与 GitHub 账号在版本与同步页分别成组，登录不会修改署名或自动上传。关于将版本／更新与数据／日志目录分组；检查更新在版本号右侧，与打开数据／日志目录按钮统一采用 GitHub 退出登录相同的 `outline`／`sm` 按钮尺寸，宽度随文案、不撑满字段列；两个目录按钮在字段列右侧对齐，保留检查中的禁用与反馈。快捷面板保留原有紧凑内容与行为。
 
 旧 `github` 路由进入版本与同步并定位账号；`https`／`dns`／`ports` 进入演奏者接入并展开对应分区；`developer` 继续回到通用。搜索词覆盖迁移前的功能名称。访问过的页面保持挂载；接入分区首次展开才读取事实，此后折叠保留 DOM、草稿与进行中的操作，摘要展示上次真实结果或明确的尚未检查状态。打开或刷新不代替 DNS 授权、证书导入或端口释放；完整进程身份确认保持不变。
 
@@ -1262,7 +1311,7 @@ HTTPS 证书有效性、DNS 系统注册、后台运行、域名映射分别反�
 
 ### 底栏功能显示（2026-11-14）
 
-通用的底栏组展示一条可点亮的极简图标预览。加载／运行控制与模式切换固定显示，不进入可隐藏集合；音量／静音、音频、网络、录制、控制台、投影、设置与池主侧栏分别切换，沿用各功能原有模式与角色条件。关闭的图标在预览中仍占位，使用 `aria-pressed` 表达选择，固定端说明不可隐藏；选择即时应用并通过偏好队列保存。原有隐藏底栏文字开关保持独立。
+通用的底栏组展示一条可点亮的极简图标预览。加载／运行控制与模式切换固定显示，不进入可隐藏集合；音量／静音、音频、网络、MIDI／OSC 控制、录制、控制台、投影、设置与池主侧栏分别切换，沿用各功能原有模式与角色条件。关闭的图标在预览中仍占位，使用 `aria-pressed` 表达选择，固定端说明不可隐藏；选择即时应用并通过偏好队列保存。原有隐藏底栏文字开关同时控制 MIDI／OSC 控制按钮的文字。
 
 `hiddenBottomBarItems` 缺省为空数组，旧偏好与未设置项全部显示；未知未来 ID 保留且不影响当前控件。启动使用同次偏好读取恢复 store。隐藏只影响入口与相关弹层，不静音、不停止运行或录制、不关闭控制台或投影窗口；录制组件继续挂载以接续当前操作。隐藏设置图标后，原生设置菜单与 ⌘, 仍可恢复入口。
 
@@ -1285,6 +1334,8 @@ Portal 通过 `performance-surface-popover`、两种模式共用的 `desktop-sur
 池客底栏的池主切换和网络入口沿用池主底栏控件的悬停底色。池主切换以文字显示当前节点。演出底栏的网络入口只显示实际监听 IP，弹层与复制使用完整入口地址。
 
 底栏网络与音频使用独立紧凑弹层：网络宽 296px，二维码填满扣除 12px 内边距后的区域，按「演奏者入口」、11px 数字地址及独立复制按钮、二维码的顺序上下居中排列；复制保留完整 URL，编码器原有 quiet zone 不变。本地网络选择保留，选择下方及设置链接上方不画分隔线。音频宽 272px，只保留输出设备与采样率两个有标签的下拉，不显示标题、运行状态、差异提示或设置链接；完整设置继续显示这些信息。两者都受可用窗口宽高限制，菜单保留原焦点与键盘规则。
+
+可用的演奏者地址出现后立即为二维码保留等宽等高的区域。生成中、成图和失败重试用同一方形区域，面板中的地址、复制、LAN 与设置入口保留原位置。
 
 `DesktopActionGlass` 只提供 `aria-hidden`、不接收指针的装饰层，原生按钮继续负责命名、焦点、尺寸和动作。唯一的动态色环内缩 1px、厚 1.1px，始终同向；原始 CSS 时间轴为 3 秒一圈，角速度按该周期在平均值的 80%～120% 之间变化。CSS 关键帧按积分相位采样，每 2.5% 一个节点，兼容原有 WebKit；下述演出加载／重新加载通过播放速率区分普通与悬停状态，不改变关键帧或增加逐帧 JavaScript。内容折射只处理光谱像素，最后用原遮罩裁成单环；成功装载滤镜后，环在装饰层内部位于原 lens 前，整个装饰仍在原生文字后。环的中心完全镂空，不填满按钮。原透明镜片的 `blur(0.5px) saturate(1.35)` 背景滤镜、镜面高光和主题 tint 保持不变。演出动作、创作测试与模式按钮共用悬停／键盘聚焦的 12% raised 表面、200ms 背景过渡及原内侧高光和阴影，模式 armed／settling 使用 28% raised 表面。
 
@@ -1311,9 +1362,9 @@ Portal 通过 `performance-surface-popover`、两种模式共用的 `desktop-sur
 
 同日追加「统一出现动画」：首次挂载或由隐藏变为显示时，动态环和节点静态线使用仅含 `from { filter: opacity(0) }` 的 `650ms ease` 入场包络，回到原来的 filter none、不设置 fill。包络只作用于装饰 rim，不处理文字；实际 opacity 继续由 hover／disabled 状态控制，二者相乘得到视觉有效透明度，避免在首次 650ms 内切换状态时改变入场终点。不能只依赖 transition，因为初挂载没有上一帧透明度。可用 Load／Reload 的常驻态及可用按钮的 hover 动态环使用 650ms 过渡；Close／Node 离开或禁用导致完全隐藏时仍用 180ms。节点静态线首次出现为 650ms，其 hover 淡出／恢复继续为 180ms。该修订只改 CSS 出现方式，旋转关键帧、WAAPI 调速、相位、镜片和业务不变；减少动态时显式取消这层入场动画。
 
-演出动作的可用态保持原玻璃材质；忙碌与禁用状态将整钮透明度降为 0.4，明确表示不可点击。未选工程及预检未完成时加载禁用且没有彩环。忙碌时暂停并淡出彩环，只缓存最近稳定的装饰外观，避免重新加载经过 stopping 时闪成红色关闭；文字按真实 Starting／Stopping 更新，外部关闭不承诺重新启动。切换运行工程在同一按钮内显示「再次点击切换」，不用弹窗；只有再次确认且目标与运行仍匹配才启动。真实启动／停止、提交锁及状态真源不变。Brutal 使用中性不透明方角表面和统一 1px 静态硬描边，不显示玻璃、动态光谱或柔光。
+演出动作的可用态保持原玻璃材质；忙碌与禁用状态将整钮透明度降为 0.4，明确表示不可点击。未选工程及预检未完成时加载禁用且没有彩环。忙碌时暂停并淡出彩环，只缓存最近稳定的装饰外观，避免重新加载经过 stopping 时闪成红色关闭；文字按真实 Starting／Stopping 更新，外部关闭不承诺重新启动。切换运行工程在同一按钮内显示「再次点击切换」，不用弹窗；只有再次确认且目标与运行仍匹配才启动。真实启动／停止、提交锁及状态真源不变。Brutal 的可用加载／重新加载使用橘红不透明方角表面。关闭和节点设置使用中性表面与状态描边，禁用使用中性表面。边界使用 1px 静态硬描边。
 
-池主演出 ready 时，第一次 ⌘W 让左侧动作按钮亮起并显示「再次按下关闭工程」。待确认状态使用关闭动作的红色标识，目标取自实际运行的会话。再次按 ⌘W 或激活该按钮提交关闭。取消后按钮恢复显示当前选卡可用的动作。[关闭快捷键](./keyboard-shortcuts.md#cmdw-close-flow)
+池主演出 ready 时，点击「停止演出」或第一次按 ⌘W 让左侧动作按钮亮起并显示「确认停止」。待确认状态使用关闭动作的红色标识，目标取自实际运行的会话。按 Enter、再次按 ⌘W 或点击该按钮提交关闭。取消后按钮恢复显示当前选卡可用的动作。[关闭快捷键](./keyboard-shortcuts.md#cmdw-close-flow)
 
 创作测试保持原来的引导：首次启动与错误重试显示彩虹环，已就绪时仅在保存版页面／源码或测试配置有待应用修改时亮起，无修改时保持中性玻璃；禁用不显示彩虹引导。创作动作的 Brutal 不透明配色继续沿用原规则，不套用演出动作色环。
 

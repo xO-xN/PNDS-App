@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
   act,
@@ -10,11 +11,14 @@ import {
   within,
 } from '@/test/test-utils'
 import i18n from '@/i18n/config'
+import { useCreationFilesStore } from '@/store/creation-files-store'
 import { useCreationPendingStore } from '@/store/creation-pending-store'
 import {
   commands,
   type CreationMaterial,
+  type CreationPendingMedia,
   type CreationWorkspace,
+  type MediaIntegrationSubmission,
 } from '@/lib/tauri-bindings'
 import { useCreationStore } from '@/store/creation-store'
 import { CreationMaterials } from './CreationMaterials'
@@ -37,13 +41,193 @@ beforeEach(() => {
     modePhase: 'idle',
   })
   useCreationStore.setState({ workspace })
+  useCreationPendingStore.getState().reset(null)
   vi.mocked(commands.listCreationMaterials)
+    .mockReset()
+    .mockResolvedValue({ status: 'ok', data: [] })
+  vi.mocked(commands.listCreationPendingMedia)
     .mockReset()
     .mockResolvedValue({ status: 'ok', data: [] })
   vi.mocked(commands.importCreationResource)
     .mockReset()
     .mockResolvedValue({ status: 'error', error: 'storage' })
   vi.mocked(open).mockReset().mockResolvedValue(null)
+  vi.mocked(commands.getCreationMediaIntegrationSubmission)
+    .mockReset()
+    .mockResolvedValue({
+      status: 'ok',
+      data: null,
+    })
+  vi.mocked(commands.listCreationIntegratedPendingMedia)
+    .mockReset()
+    .mockResolvedValue({ status: 'ok', data: [] })
+})
+
+it('marks each integrated resource and clears only the marked batch from the header', async () => {
+  const originals: CreationPendingMedia[] = ['D', 'E', 'F', 'Unused'].map(
+    name => ({
+      name: name + '.aif',
+      id: name,
+      version: name + '-sha',
+      size: 128,
+      mime: 'audio/aiff',
+      durationMs: 2000,
+    })
+  )
+  const sources = originals.slice(0, 3).map(({ id, version, name }) => ({
+    id,
+    version,
+    path: 'supercollider/samples/' + name,
+  }))
+  useCreationStore.setState({
+    workspace: {
+      ...workspace,
+      files: sources.map(({ path }) => ({
+        path,
+        size: 128,
+        kind: 'binary',
+        category: 'audio',
+      })),
+    },
+  })
+  vi.mocked(commands.listCreationPendingMedia).mockResolvedValue({
+    status: 'ok',
+    data: originals,
+  })
+  vi.mocked(commands.listCreationIntegratedPendingMedia).mockResolvedValue({
+    status: 'ok',
+    data: sources,
+  })
+  vi.mocked(commands.clearCreationIntegratedPendingMedia).mockResolvedValue({
+    status: 'ok',
+    data: 3,
+  })
+  const success = vi.spyOn(toast, 'success')
+  try {
+    const user = userEvent.setup()
+    render(<CreationMaterials identity="material-project" disabled={false} />)
+    await waitFor(() =>
+      expect(screen.getAllByText('Integrated')).toHaveLength(3)
+    )
+    expect(
+      screen.getByRole('button', { name: 'D.aif' })
+    ).toHaveAccessibleDescription('Integrated')
+    expect(
+      screen.getByRole('button', { name: 'Unused.aif' })
+    ).not.toHaveAccessibleDescription()
+    const add = screen.getByRole('button', { name: 'Add resource' })
+    const clear = screen.getByRole('button', {
+      name: 'Clear 3 integrated resources',
+    })
+    expect(clear.nextElementSibling).toBe(add)
+    expect(commands.clearCreationIntegratedPendingMedia).not.toHaveBeenCalled()
+
+    vi.mocked(
+      commands.listCreationIntegratedPendingMedia
+    ).mockResolvedValueOnce({
+      status: 'ok',
+      data: sources.slice(1),
+    })
+    act(() => useCreationFilesStore.getState().changed(['audio/controller.js']))
+    expect(
+      await screen.findByRole('button', {
+        name: 'Clear 2 integrated resources',
+      })
+    ).toBeEnabled()
+    act(() => useCreationFilesStore.getState().changed(['audio/controller.js']))
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Clear 3 integrated resources',
+      })
+    )
+    expect(
+      commands.clearCreationIntegratedPendingMedia
+    ).toHaveBeenCalledExactlyOnceWith('material-project', sources)
+    await waitFor(() => expect(add).toHaveFocus())
+    expect(success).toHaveBeenCalledWith('Cleared 3 resources')
+    expect(
+      screen.queryByRole('button', { name: 'D.aif' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Unused.aif' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Clear integrated resources' })
+    ).toBeDisabled()
+  } finally {
+    success.mockRestore()
+  }
+})
+
+it('keeps Agent media pending on failure and marks the row on successful retry', async () => {
+  let submission: MediaIntegrationSubmission | null = {
+    id: 'agent-request',
+    error: null,
+    checking: false,
+  }
+  const audio: CreationPendingMedia = {
+    id: 'take',
+    name: 'Take.wav',
+    version: 'saved-sha',
+    size: 128,
+    mime: 'audio/wav',
+  }
+  const path = 'public/Take.wav'
+  useCreationStore.setState({
+    workspace: {
+      ...workspace,
+      files: [{ path, kind: 'binary', category: 'pages', size: 128 }],
+    },
+  })
+  vi.mocked(commands.getCreationMediaIntegrationSubmission).mockImplementation(
+    async () => ({ status: 'ok', data: submission })
+  )
+  vi.mocked(commands.listCreationPendingMedia).mockResolvedValue({
+    status: 'ok',
+    data: [audio],
+  })
+  vi.mocked(commands.listCreationIntegratedPendingMedia).mockImplementation(
+    async () => ({
+      status: 'ok',
+      data: submission ? [] : [{ id: audio.id, version: audio.version, path }],
+    })
+  )
+  vi.mocked(commands.startCreationMediaIntegrationCheck)
+    .mockImplementationOnce(async () => {
+      submission = {
+        id: 'agent-request',
+        error: 'Take.wav did not load',
+        checking: false,
+      }
+      return { status: 'ok', data: 'check-1' }
+    })
+    .mockImplementationOnce(async () => {
+      submission = null
+      return { status: 'ok', data: 'check-2' }
+    })
+  const user = userEvent.setup()
+  render(<CreationMaterials identity="material-project" disabled={false} />)
+  expect(
+    await screen.findByRole('alert', {}, { timeout: 1800 })
+  ).toHaveTextContent('Take.wav did not load')
+  expect(
+    screen.getByRole('button', { name: 'Take.wav' })
+  ).not.toHaveAccessibleDescription()
+  expect(
+    screen.getByRole('button', { name: 'Clear integrated resources' })
+  ).toBeDisabled()
+  expect(commands.startCreationMediaIntegrationCheck).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: 'Retry check' }))
+  expect(
+    await screen.findByRole(
+      'button',
+      { name: 'Clear 1 integrated resource' },
+      { timeout: 3000 }
+    )
+  ).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: 'Take.wav' })
+  ).toHaveAccessibleDescription('Integrated')
+  expect(commands.startCreationMediaIntegrationCheck).toHaveBeenCalledTimes(2)
+  expect(commands.clearCreationIntegratedPendingMedia).not.toHaveBeenCalled()
 })
 
 it('offers the two resource actions from one button and dismisses without acting', async () => {
@@ -54,7 +238,11 @@ it('offers the two resource actions from one button and dismisses without acting
   })
   const resources = within(region)
   const trigger = resources.getByRole('button', { name: 'Add resource' })
-  expect(resources.getAllByRole('button')).toEqual([trigger])
+  const clear = resources.getByRole('button', {
+    name: 'Clear integrated resources',
+  })
+  expect(resources.getAllByRole('button')).toEqual([clear, trigger])
+  expect(clear).toBeDisabled()
   expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
   await user.click(resources.getByText('Drop resource files here'))
   expect(open).not.toHaveBeenCalled()

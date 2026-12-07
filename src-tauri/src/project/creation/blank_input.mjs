@@ -16,7 +16,7 @@ manifest.scoreServer.monitorPort = monitorPort
 await writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest))
 const origin = `http://127.0.0.1:${performerPort}`
 const monitorOrigin = `http://127.0.0.1:${monitorPort}`
-const child = spawn(process.execPath, ['server.js', '--audio-mode', 'none'], {
+const child = spawn(process.execPath, ['server.js', '--preview-score'], {
   cwd: root,
   env: process.env,
   stdio: ['ignore', 'pipe', 'pipe'],

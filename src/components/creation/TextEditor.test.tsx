@@ -38,6 +38,35 @@ describe('reusable text editing surface', () => {
     expect(buffer.text).toBe('const wave = "波浪"\n// 波浪')
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves Enter and Escape to the input method while finding text (%j)',
+    composition => {
+      const buffer = new TextBuffer('one two one', 'notes.txt')
+      render(<Draft buffer={buffer} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Find and replace' }))
+      const search = screen.getByRole('searchbox', {
+        name: 'Find in current file',
+      })
+      fireEvent.change(search, { target: { value: 'one' } })
+      const selection = buffer.selection
+
+      expect(fireEvent.keyDown(search, { key: 'Enter', ...composition })).toBe(
+        true
+      )
+      expect(buffer.selection).toEqual(selection)
+      expect(fireEvent.keyDown(search, { key: 'Escape', ...composition })).toBe(
+        true
+      )
+      expect(search).toHaveFocus()
+
+      fireEvent.keyDown(search, { key: 'Enter' })
+      expect(buffer.selectedText).toBe('one')
+      fireEvent.keyDown(search, { key: 'Escape' })
+      expect(search).not.toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'notes.txt' })).toHaveFocus()
+    }
+  )
+
   it('navigates lines and changes indentation from the compact tools menu without losing the selection', async () => {
     const user = userEvent.setup()
     const buffer = new TextBuffer('first\nsecond\nthird', 'unknown.xyz')

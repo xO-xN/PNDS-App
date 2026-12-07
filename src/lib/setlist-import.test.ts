@@ -127,6 +127,28 @@ describe('importSetlistDirectory (issue #63)', () => {
           ? { status: 'ok', data: '/bundles/proj-b-2.0.0' }
           : { status: 'ok', data: '/bundles/proj-a-1.0.0' }
     )
+    const installedIdentities = [
+      {
+        path: '/bundles/proj-a-1.0.0',
+        id: 'proj-a',
+        name: 'Project A',
+        version: '1.0.0',
+      },
+      {
+        path: '/bundles/proj-b-2.0.0',
+        id: 'proj-b',
+        name: 'Project B',
+        version: '2.0.0',
+      },
+    ]
+    vi.mocked(commands.listInstalledBundleIdentities).mockImplementation(
+      async paths => ({
+        status: 'ok',
+        data: installedIdentities.filter(identity =>
+          paths.includes(identity.path)
+        ),
+      })
+    )
     vi.mocked(commands.loadPreferences).mockResolvedValue({
       status: 'ok',
       data: { theme: 'system', oscTargets: {} } as never,
@@ -138,12 +160,16 @@ describe('importSetlistDirectory (issue #63)', () => {
     expect(handled).toBe(true)
 
     // Install order = set order, through the existing install command.
-    const installCalls = vi
-      .mocked(commands.installBundle)
-      .mock.calls.map(call => call[0])
+    const installCalls = vi.mocked(commands.installBundle).mock.calls
     expect(installCalls).toEqual([
-      `${EXPORT_DIR}/Project B-2.0.0.pnds`,
-      `${EXPORT_DIR}/Project A-1.0.0.pnds`,
+      [
+        `${EXPORT_DIR}/Project B-2.0.0.pnds`,
+        { id: 'proj-b', version: '2.0.0' },
+      ],
+      [
+        `${EXPORT_DIR}/Project A-1.0.0.pnds`,
+        { id: 'proj-a', version: '1.0.0' },
+      ],
     ])
 
     const state = useProjectStore.getState()
@@ -407,6 +433,22 @@ describe('importSetlistDirectory (issue #63)', () => {
       'proj-b 2.0.0'
     )
     expect(commands.installBundle).not.toHaveBeenCalled()
+  })
+
+  it('preserves the library when an installed package cannot be verified', async () => {
+    vi.mocked(commands.listInstalledBundleIdentities).mockResolvedValueOnce({
+      status: 'ok',
+      data: [],
+    })
+    expect(await importSetlistDirectory(EXPORT_DIR)).toBe(true)
+    expect(notifications.flow.fail).toHaveBeenCalledWith(
+      `setlist-import:${EXPORT_DIR}`,
+      'Setlist import failed',
+      expect.stringContaining('identity differs')
+    )
+    expect(useProjectStore.getState().recentProjectPaths).toEqual([
+      '/Users/me/Own Project',
+    ])
   })
 
   it('a failed install aborts before the index rebuild', async () => {

@@ -5,7 +5,7 @@ import {
   useWindowStore,
 } from '@/store/window-store'
 import { stopAndReset } from '@/lib/open-project'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSessionStore, shouldConfirmClose } from '@/store/session-store'
 import { useCreationFilesStore } from '@/store/creation-files-store'
 import { useCreationHandoffStore } from '@/store/creation-handoff-store'
@@ -14,7 +14,13 @@ import {
   blockCreationTerminalOpen,
   useCreationTerminalStore,
 } from '@/store/creation-terminal-store'
-import { endCreationTerminalForLeave } from '@/lib/creation-terminal-leave'
+import {
+  endReviewedCreationTerminal,
+  isTerminalEndReviewCurrent,
+  returnToCreationTerminal,
+  terminalActivityWarning,
+  type TerminalEndReview,
+} from '@/lib/creation-terminal-leave'
 import {
   captureCreationDrafts,
   creationUnsavedCount,
@@ -51,13 +57,32 @@ export function QuitConfirmDialog() {
   const count = creationUnsavedCount()
   const live = shouldConfirmClose(sessionStatus)
   const terminal = useCreationTerminalStore(state => state.hasSession)
-  const [busy, setBusy] = useState(false)
+  const terminalIdentity = useCreationTerminalStore(state => state.identity)
+  const terminalSessionId = useCreationTerminalStore(state => state.sessionId)
+  const terminalGeneration = useCreationTerminalStore(state => state.generation)
+  const activity = useCreationTerminalStore(state => state.activity)
+  const shown: TerminalEndReview = {
+    hasSession: terminal,
+    identity: terminalIdentity,
+    sessionId: terminalSessionId,
+    generation: terminalGeneration,
+    activity,
+  }
+  const warning = terminal ? terminalActivityWarning(activity) : null
+  const cancel = useRef<HTMLButtonElement>(null)
+  const returnOwner = useRef<TerminalEndReview | null>(null)
+  const [quitting, setQuitting] = useState<'save' | 'discard' | null>(null)
+  const busy = quitting !== null
   const [error, setError] = useState<string | null>(null)
   const [detail, setDetail] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (open && warning && !busy) cancel.current?.focus()
+  }, [open, warning, busy])
+
   const confirmQuit = async (save: boolean) => {
-    if (busy) return
-    setBusy(true)
+    if (busy || !isTerminalEndReviewCurrent(shown)) return
+    setQuitting(save ? 'save' : 'discard')
     setError(null)
     setDetail(null)
     const releaseTerminal = blockCreationTerminalOpen()
@@ -73,10 +98,14 @@ export function QuitConfirmDialog() {
       const pending = prepareTerminalQuitConfirmation()
       const approval = pending ? await pending : null
       if ((pending && !approval) || !current() || !draftsUnchanged()) return
-      if (useCreationTerminalStore.getState().hasSession)
-        await endCreationTerminalForLeave(
-          useCreationTerminalStore.getState().identity ?? ''
+      if (useCreationTerminalStore.getState().hasSession) {
+        const result = await endReviewedCreationTerminal(
+          shown,
+          () => current() && draftsUnchanged()
         )
+        if (result.status === 'failed') throw new Error(result.detail)
+        if (result.status !== 'ended') return
+      }
       failure = 'quit.saveFailed'
       if (!current() || !draftsUnchanged()) {
         setError(failure)
@@ -105,12 +134,12 @@ export function QuitConfirmDialog() {
         return
       }
       failure = 'quit.saveFailed'
-      if (
-        !current() ||
-        (!save && !draftsUnchanged()) ||
-        !(await quitNow(!save && count > 0, approval))
-      ) {
+      if (!current() || (!save && !draftsUnchanged())) {
         setError(failure)
+        return
+      }
+      if (!(await quitNow(!save && count > 0, approval))) {
+        if (!useCreationTerminalStore.getState().hasSession) setError(failure)
         return
       }
       useWindowStore.getState().setQuitConfirmOpen(false)
@@ -118,7 +147,7 @@ export function QuitConfirmDialog() {
       setError(failure)
       setDetail(String(cause))
     } finally {
-      setBusy(false)
+      setQuitting(null)
       releaseTerminal()
     }
   }
@@ -130,7 +159,13 @@ export function QuitConfirmDialog() {
         if (!next && !busy) useWindowStore.getState().setQuitConfirmOpen(false)
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        onCloseAutoFocus={event => {
+          const owner = returnOwner.current
+          returnOwner.current = null
+          if (owner && returnToCreationTerminal(owner)) event.preventDefault()
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t(
@@ -141,19 +176,32 @@ export function QuitConfirmDialog() {
                   : 'quit.confirmTitle'
             )}
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            {t(
-              count
-                ? 'quit.draftsMessage'
-                : terminal && !live
-                  ? 'creation.terminal.quitMessage'
-                  : 'quit.confirmMessage',
-              { appName: t('app.name'), count }
-            )}
+          <AlertDialogDescription asChild>
+            <div className="space-y-2">
+              {warning && <p>{t(warning)}</p>}
+              <p>
+                {t(
+                  count
+                    ? 'quit.draftsMessage'
+                    : terminal && !live
+                      ? activity === 'idle'
+                        ? 'creation.terminal.quitIdle'
+                        : 'creation.terminal.quitMessage'
+                      : 'quit.confirmMessage',
+                  { appName: t('app.name'), count }
+                )}
+              </p>
+              {terminal && (count > 0 || live) && (
+                <p>
+                  {t(
+                    activity === 'idle'
+                      ? 'creation.terminal.quitIdleConsequence'
+                      : 'creation.terminal.quitConsequence'
+                  )}
+                </p>
+              )}
+            </div>
           </AlertDialogDescription>
-          {terminal && (count > 0 || live) && (
-            <p className="text-sm">{t('creation.terminal.quitConsequence')}</p>
-          )}
         </AlertDialogHeader>
         {count > 0 && !creationDraftsCanSave() && (
           <p>{t('quit.handoffDrafts')}</p>
@@ -167,37 +215,44 @@ export function QuitConfirmDialog() {
           </p>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>
-            {t('quit.cancel')}
+          <AlertDialogCancel
+            disabled={busy}
+            ref={cancel}
+            onClick={() => {
+              if (warning) returnOwner.current = shown
+            }}
+          >
+            {t(warning ? 'creation.terminal.return' : 'quit.cancel')}
           </AlertDialogCancel>
-          {/* autoFocus makes the primary (filled) action the Enter
-              default — Radix would otherwise focus the first tabbable,
-              which is Cancel. */}
           <AlertDialogAction
-            autoFocus={!count}
+            autoFocus={!count && !warning}
             disabled={busy || pending}
+            aria-busy={quitting === 'discard' || undefined}
             onClick={event => {
               event.preventDefault()
               void confirmQuit(false)
             }}
           >
             {t(
-              count
-                ? 'quit.discardAndQuit'
-                : terminal && !live
-                  ? 'creation.terminal.endQuit'
-                  : 'quit.stopAndQuit'
+              quitting === 'discard'
+                ? 'quit.exiting'
+                : count
+                  ? 'quit.discardAndQuit'
+                  : terminal && !live
+                    ? 'creation.terminal.endQuit'
+                    : 'quit.stopAndQuit'
             )}
           </AlertDialogAction>
-          {count > 0 && (
+          {(count > 0 || quitting === 'save') && (
             <AlertDialogAction
               disabled={busy || pending || !creationDraftsCanSave()}
+              aria-busy={quitting === 'save' || undefined}
               onClick={event => {
                 event.preventDefault()
                 void confirmQuit(true)
               }}
             >
-              {t('quit.saveAndQuit')}
+              {t(quitting === 'save' ? 'quit.exiting' : 'quit.saveAndQuit')}
             </AlertDialogAction>
           )}
         </AlertDialogFooter>

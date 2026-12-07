@@ -29,11 +29,6 @@
   background: var(--pnds-performance-inset);
 }
 
-.performance-shell-frame .desktop-folder-drop-panel {
-  background: var(--pnds-performance-nav);
-  border-color: var(--pnds-performance-line);
-}
-
 .desktop-frame.performance-shell-frame [data-selection-pill] {
   background: var(--pnds-performance-raised);
   border-color: var(--pnds-performance-line);

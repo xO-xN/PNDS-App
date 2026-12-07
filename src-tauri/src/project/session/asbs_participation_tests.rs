@@ -5,11 +5,7 @@ mod source;
 
 #[test]
 #[ignore = "opens an owned WK browser and requires built PNDS_ASBS_SOURCE"]
-fn plain_browser_actual_asbs_prepares_before_handoff_and_scrolls_after_host_stop() {
-    let a = tempfile::tempdir().unwrap();
-    let _ports = browser_project(a.path());
-    let c = tempfile::tempdir().unwrap();
-    let _c_ports = browser_project(c.path());
+fn plain_browser_actual_asbs_plays_directly_and_scrolls_after_host_stop() {
     let projects = tempfile::tempdir().unwrap();
     let asbs = source::project(projects.path());
     let data = tempfile::tempdir().unwrap();
@@ -39,22 +35,11 @@ fn plain_browser_actual_asbs_prepares_before_handoff_and_scrolls_after_host_stop
         assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
         snapshot
     };
-    let first = start(a.path());
+    start(&asbs);
+    let url = manager.public_entry_snapshot().url.unwrap();
     let driver = include_str!("asbs-browser-driver.js");
-    let mut browser =
-        start_browser_with_visibility(&evidence, &first.client_entry_url.unwrap(), driver, true);
-    wait_browser_phase(&mut browser, &evidence, "first");
-    start(&asbs);
-    source::hide_middle(&asbs);
-    wait_browser_phase(&mut browser, &evidence, "failed");
-    source::restore_middle(&asbs);
-    wait_browser_phase(&mut browser, &evidence, "pending");
-    start(c.path());
-    wait_browser_phase(&mut browser, &evidence, "race");
-    start(&asbs);
+    let mut browser = start_browser_with_visibility(&evidence, &url, driver, true);
     wait_browser_phase(&mut browser, &evidence, "prepared");
-    start(c.path());
-    wait_browser_phase(&mut browser, &evidence, "active-candidate");
     manager.stop(&app).unwrap();
     // The real full-part render deliberately advances thousands of frames.
     // This fixture deadline is separate from the unchanged 20s entry contract.

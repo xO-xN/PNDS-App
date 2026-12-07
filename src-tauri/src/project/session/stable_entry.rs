@@ -1,15 +1,10 @@
-//! The public listener belongs to the online App, independently of a local run.
+//! Stable LAN identity plus the address of the current, ready performer.
 use super::*;
 use crate::lan_discovery::{LanDiscovery, LanIdentity, LanNodeRole, LanRun};
-use crate::participation_host::HostEntryProbeError;
+use crate::participation_host::HostRun;
 use std::net::Ipv4Addr;
 
-const PUBLIC_ENTRY_FAILURE_THRESHOLD: u8 = 3;
-
-pub(super) enum PublicEntryCheck {
-    Starting,
-    Running { probe_due: bool },
-}
+const VENUE_PATH: &str = "/__pnds/venue";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -29,48 +24,116 @@ pub struct PublicEntrySnapshot {
     pub error: Option<String>,
     pub port_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub project_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_participation: Option<u32>,
+    #[specta(optional)]
+    pub generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub control_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub native_performer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub venue_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub control_error: Option<String>,
 }
 
 impl SessionInner {
+    pub(super) fn local_projection_venue(&self) -> Option<ProjectionVenue> {
+        if self.status != SessionStatus::Ready || !self.supports_client_projection {
+            return None;
+        }
+        let [performer, _] = self.applied_score_ports?;
+        Some(ProjectionVenue {
+            url: format!("http://127.0.0.1:{performer}{VENUE_PATH}"),
+            performance_id: self.participation_run_id.clone()?,
+        })
+    }
+
     fn public_entry_snapshot(&self) -> PublicEntrySnapshot {
         let entry = self.participation_host.as_ref();
-        let error = self
+        let host = self.participation_role == Some(LanNodeRole::Host);
+        let ready = host && self.status == SessionStatus::Ready;
+        let url = if ready { self.performer_url() } else { None };
+        let status = if host && self.https_entry.status == HttpsEntryStatus::Error {
+            PublicEntryStatus::Error
+        } else if url.is_some() {
+            PublicEntryStatus::Ready
+        } else if host
+            && (self.status == SessionStatus::Starting
+                || (ready && self.https_entry.status == HttpsEntryStatus::Preparing))
+        {
+            PublicEntryStatus::Preparing
+        } else if entry.is_some() || host {
+            PublicEntryStatus::Waiting
+        } else {
+            PublicEntryStatus::Unbound
+        };
+        let run = entry
+            .filter(|_| ready)
+            .and_then(|entry| entry.info().performance);
+        let control_error = self
             .host_entry_error
             .clone()
             .or_else(|| entry.and_then(|entry| entry.failure()))
             .or_else(|| self.client_entry_error.clone());
-        let status = if error.is_some() {
-            PublicEntryStatus::Error
-        } else if let Some(entry) = entry {
-            if self.participation_role == Some(LanNodeRole::Host)
-                && self.status == SessionStatus::Starting
-            {
-                PublicEntryStatus::Preparing
-            } else if self.participation_role == Some(LanNodeRole::Host)
-                && self.status == SessionStatus::Ready
-                && entry.info().performance.is_some()
-            {
-                PublicEntryStatus::Ready
-            } else {
-                PublicEntryStatus::Waiting
-            }
-        } else {
-            PublicEntryStatus::Unbound
-        };
-        let performance = entry
-            .filter(|_| self.participation_role == Some(LanNodeRole::Host))
-            .and_then(|entry| entry.info().performance);
         PublicEntrySnapshot {
-            project_name: performance.as_ref().map(|run| run.project_name.clone()),
-            browser_participation: performance.and_then(|run| run.browser_participation),
             status,
-            url: entry.map(|entry| entry.url()),
-            error,
+            url,
+            error: if host {
+                self.https_entry.error.clone()
+            } else {
+                None
+            },
             port_changed: entry.is_some_and(|entry| entry.port_changed()),
+            control_url: entry
+                .filter(|_| control_error.is_none())
+                .map(|entry| entry.url()),
+            control_error,
+            project_name: if ready {
+                self.project_name.clone()
+            } else {
+                None
+            },
+            generation: ready.then(|| self.generation.to_string()),
+            native_performer_url: run
+                .as_ref()
+                .and_then(|run| run.native_performer_url.clone()),
+            venue_url: run.and_then(|run| run.venue_url),
         }
+    }
+
+    pub(super) fn publish_host_run(&mut self) {
+        let (Some(role), Some(entry), Some(root), Some(name), Some(id), Some(ports)) = (
+            self.participation_role,
+            &self.participation_host,
+            &self.project_path,
+            &self.project_name,
+            &self.participation_run_id,
+            self.applied_score_ports,
+        ) else {
+            return;
+        };
+        if !matches!(role, LanNodeRole::Host | LanNodeRole::Creation) {
+            return;
+        }
+        let origin = format!("http://{}:{}", entry.local_addr().ip(), ports[0]);
+        let run = HostRun {
+            project_root: Path::new(root),
+            project_name: name,
+            performance_id: id,
+            performer_url: self.performer_url(),
+            native_performer_url: self.supports_client_entry.then(|| format!("{origin}/")),
+            venue_url: self
+                .supports_client_projection
+                .then(|| format!("{origin}{VENUE_PATH}")),
+        };
+        self.client_entry_error = entry.begin_for_role(run, role).err();
     }
 
     pub(super) fn lan_run(&self) -> LanRun {
@@ -90,174 +153,67 @@ impl SessionInner {
     }
 
     fn prepare_host_entry(&mut self, app_data: &Path, node_name: &str, bind_ip: Ipv4Addr) {
-        if self.participation_host.is_some() || node_name.trim().is_empty() {
+        if node_name.trim().is_empty() {
             return;
+        }
+        if let Some(entry) = &self.participation_host {
+            if (entry.local_addr().ip() == bind_ip && entry.failure().is_none())
+                || Arc::strong_count(entry) != 1
+                || !matches!(
+                    self.status,
+                    SessionStatus::Idle | SessionStatus::Error | SessionStatus::Starting
+                )
+                || (self.status == SessionStatus::Starting
+                    && self.lan_ip.as_deref() != Some(&bind_ip.to_string()))
+            {
+                return;
+            }
         }
         match crate::participation_host::HostEntry::bind(app_data, node_name, bind_ip) {
             Ok(entry) => {
                 self.participation_host = Some(Arc::new(entry));
                 self.host_entry_error = None;
             }
-            Err(error) => self.host_entry_error = Some(error),
+            Err(error) => {
+                if matches!(self.status, SessionStatus::Idle | SessionStatus::Error)
+                    && self
+                        .participation_host
+                        .as_ref()
+                        .is_some_and(|entry| entry.failure().is_none())
+                {
+                    log::warn!(
+                        "Retaining the current Host control listener after a bind failure: {error}"
+                    );
+                } else {
+                    self.participation_host = None;
+                    self.host_entry_error = Some(error);
+                }
+            }
         }
     }
 }
 
 impl SessionManager {
-    /// Capture the current run under its lock, observe HTTP without the lock,
-    /// then recheck ownership before revoking anything. The listener's Arc is
-    /// reused across runs, so it never substitutes for the generation check.
-    pub(super) fn check_public_entry<R: tauri::Runtime>(
-        app: &AppHandle<R>,
-        inner: &Arc<Mutex<SessionInner>>,
-        generation: u64,
-        check: PublicEntryCheck,
-    ) -> bool {
-        let status = match check {
-            PublicEntryCheck::Starting => SessionStatus::Starting,
-            PublicEntryCheck::Running { .. } => SessionStatus::Ready,
-        };
-        let (entry, expected_health, admission) = {
-            let guard = inner.lock().unwrap_or_else(|error| error.into_inner());
-            if guard.generation != generation || guard.status != status {
-                return false;
-            }
-            let Some(role) = guard.participation_role else {
-                return true;
-            };
-            if status == SessionStatus::Ready
-                && (guard.client_entry_error.is_some()
-                    || guard.applied_score_process.is_none()
-                    || guard.health.is_none())
-            {
-                return true;
-            }
-            let Some(entry) = guard.participation_host.clone() else {
-                return true;
-            };
-            let admission = match (
-                &check,
-                &guard.project_path,
-                &guard.project_name,
-                guard.applied_score_ports,
-            ) {
-                (PublicEntryCheck::Starting, Some(root), Some(name), Some(ports)) => entry
-                    .begin_for_role(
-                        crate::participation_host::HostRun {
-                            project_root: Path::new(root),
-                            project_name: name,
-                            performer_port: ports[0],
-                            supports_performer_url: guard.supports_client_entry,
-                            browser_participation: guard.browser_participation,
-                        },
-                        role,
-                    ),
-                _ => Ok(()),
-            };
-            (entry, guard.health.clone(), admission)
-        };
-        let result = if let Some(error) = admission.err().or_else(|| entry.failure()) {
-            Err(HostEntryProbeError::Fatal(error))
-        } else {
-            let Some(expected) = expected_health else {
-                return true;
-            };
-            if matches!(check, PublicEntryCheck::Running { probe_due: false }) {
-                return true;
-            }
-            entry.probe().and_then(|actual| {
-                if actual == expected {
-                    return Ok(());
-                }
-                let detail = match check {
-                    PublicEntryCheck::Starting => {
-                        "forwarded health did not match this ready project"
-                    }
-                    PublicEntryCheck::Running { .. } => {
-                        "forwarded health no longer matches this performance"
-                    }
-                };
-                Err(HostEntryProbeError::Fatal(format!(
-                    "participation.errors.hostEntryRuntime: {detail}"
-                )))
-            })
-        };
-        Self::apply_public_entry_probe(app, inner, generation, status, &entry, result)
-    }
-
-    pub(super) fn apply_public_entry_probe<R: tauri::Runtime>(
-        app: &AppHandle<R>,
-        inner: &Arc<Mutex<SessionInner>>,
-        generation: u64,
-        status: SessionStatus,
-        entry: &Arc<crate::participation_host::HostEntry>,
-        result: Result<(), HostEntryProbeError>,
-    ) -> bool {
-        let mut guard = inner.lock().unwrap_or_else(|poison| poison.into_inner());
-        if guard.generation != generation || guard.status != status {
-            return false;
-        }
-        if guard.client_entry_error.is_some()
-            || !guard
-                .participation_host
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, entry))
-        {
-            return true;
-        }
-        let error = match result {
-            Ok(()) => {
-                if guard.public_entry_probe_failures != 0 {
-                    guard.public_entry_probe_failures = 0;
-                    log::info!("Public entry probe recovered");
-                }
-                return true;
-            }
-            Err(HostEntryProbeError::Transient(error)) if status == SessionStatus::Ready => {
-                guard.public_entry_probe_failures += 1;
-                let failures = guard.public_entry_probe_failures;
-                if failures < PUBLIC_ENTRY_FAILURE_THRESHOLD {
-                    log::warn!("Public entry probe failed ({failures}/{PUBLIC_ENTRY_FAILURE_THRESHOLD}): {error}");
-                    return true;
-                }
-                error
-            }
-            Err(HostEntryProbeError::Transient(error) | HostEntryProbeError::Fatal(error)) => error,
-        };
-        log::warn!("Public entry suspended: {error}");
-        let cleanup = entry.suspend(&error);
-        guard.client_entry_error = Some(cleanup.err().unwrap_or(error));
-        drop(guard);
-        if status == SessionStatus::Ready {
-            Self::emit_static(app, inner);
-        }
-        true
-    }
-
-    /// Read-only; inspecting controls never allocates or repairs a listener.
     pub fn public_entry_snapshot(&self) -> PublicEntrySnapshot {
         self.lock().public_entry_snapshot()
     }
 
-    /// Check the held listener before and after encoding; never allocates a listener.
-    pub fn public_entry_qr_url(&self, expected_url: &str) -> Result<String, String> {
+    /// Check the exact ready generation before and after encoding.
+    pub fn public_entry_qr_url(
+        &self,
+        expected_url: &str,
+        generation: &str,
+    ) -> Result<String, String> {
         let snapshot = self.public_entry_snapshot();
-        if matches!(
-            snapshot.status,
-            PublicEntryStatus::Unbound | PublicEntryStatus::Error
-        ) || snapshot.url.as_deref() != Some(expected_url)
-        {
-            return Err(
-                "participation.errors.hostEntryRuntime: public entry changed or unavailable".into(),
-            );
+        if snapshot.generation.as_deref() != Some(generation) {
+            return Err("participation.errors.changed".into());
         }
         snapshot
             .url
-            .ok_or_else(|| "participation.errors.hostEntryRuntime".into())
+            .filter(|url| url == expected_url)
+            .ok_or_else(|| "participation.errors.changed".into())
     }
 
-    /// Node/LAN preparation binds the real entry without starting a runtime or
-    /// acquiring the Host/Client activity gate. An existing live address wins.
     pub(crate) fn prepare_host_entry(
         &self,
         app_data: &Path,
@@ -265,8 +221,6 @@ impl SessionManager {
         bind_ip: Ipv4Addr,
     ) -> PublicEntrySnapshot {
         let mut inner = self.lock();
-        // Configuration edits are next-start preferences. Once published, the
-        // actual App-owned listener is never replaced by a panel or role change.
         inner.prepare_host_entry(app_data, node_name, bind_ip);
         inner.public_entry_snapshot()
     }
@@ -288,16 +242,6 @@ impl SessionManager {
         };
         let mut inner = self.lock();
         if let Some(ip) = selected.filter(|ip| interface_for_ip(*ip).is_some()) {
-            if inner.status == SessionStatus::Idle
-                && inner.participation_host.as_ref().is_some_and(|entry| {
-                    Arc::strong_count(entry) == 1 && interface_for_entry(entry).is_none()
-                })
-            {
-                // An address the machine no longer owns cannot preserve its
-                // origin. Retry the saved port on the new interface only
-                // after the old idle listener has released its socket.
-                inner.participation_host = None;
-            }
             inner.prepare_host_entry(app_data, node_name, ip);
         }
         let identity = inner

@@ -502,3 +502,29 @@ describe.each(COLOR_THEME_OPTIONS)('$value color palette', option => {
     }
   })
 })
+
+it('uses the same Brutal gold for both sidebars and the desktop bar', () => {
+  const brutal = blocks.brutal
+  expect(brutal['--pnds-performance-nav']).toBe('#ffc21c')
+  expect(brutal['--pnds-creation-nav']).toBe('var(--pnds-performance-nav)')
+  expect(brutal['--pnds-desktop-bar']).toBe('var(--pnds-performance-nav)')
+})
+
+it('uses the Stage palette colors in its settings miniature', () => {
+  const settingsCSS = readFileSync(
+    'src/components/settings/settings.css',
+    'utf8'
+  )
+  const miniature = settingsCSS.match(
+    /\.desktop-settings-theme-preview\[data-theme='stage'\]\s*\{([^}]+)\}/
+  )?.[1]
+  for (const [preview, palette] of [
+    ['bg', 'bg'],
+    ['card', 'card'],
+    ['line', 'border'],
+  ]) {
+    expect(miniature).toContain(
+      `--theme-preview-${preview}: ${blocks.stage[`--pnds-${palette}`]};`
+    )
+  }
+})

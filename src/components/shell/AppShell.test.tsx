@@ -3,7 +3,14 @@ import { readFileSync } from 'node:fs'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useUpdaterStore } from '@/store/updater-store'
-import { render, screen, act, fireEvent, waitFor } from '@/test/test-utils'
+import {
+  folderTab,
+  render,
+  screen,
+  act,
+  fireEvent,
+  waitFor,
+} from '@/test/test-utils'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -183,6 +190,28 @@ describe('AppShell', () => {
     })
   })
 
+  it('keeps the idle Host sidebar open when clicking the folder preview or Home', async () => {
+    const user = userEvent.setup()
+    useProjectStore.setState({
+      projectFolders: [{ id: 'gig', name: 'Gig', projectPaths: [] }],
+    })
+    render(<AppShell />)
+    const panel = screen.getByTestId('sidebar-popover')
+    expect(
+      screen.queryByRole('button', { name: 'Project sidebar' })
+    ).not.toBeInTheDocument()
+
+    await user.click(folderTab('Gig'))
+    await user.click(screen.getByTestId('folder-readme'))
+    expect(panel).not.toHaveAttribute('inert')
+
+    await user.click(folderTab('Home'))
+    await user.click(
+      screen.getByRole('heading', { name: 'Hi! Welcome to PNDS' })
+    )
+    expect(panel).not.toHaveAttribute('inert')
+  })
+
   it('enters creation from the idle sidebar with confirmation and returns to the idle home', async () => {
     render(<AppShell />)
     const entry = screen.getByRole('button', {
@@ -211,7 +240,7 @@ describe('AppShell', () => {
       'data-tauri-drag-region'
     )
     expect(
-      screen.getByRole('button', { name: 'Open folder project' })
+      screen.getByRole('button', { name: 'Open project folder or bundle' })
     ).toBeInTheDocument()
     const back = screen.getByRole('button', {
       name: 'Return to performance mode',
@@ -229,6 +258,67 @@ describe('AppShell', () => {
     expect(document.querySelector('[data-creation-topbar]')).toBeNull()
     expect(commands.startProject).not.toHaveBeenCalled()
     expect(commands.stopProject).not.toHaveBeenCalled()
+  })
+
+  it('fades only the destination workspace after a mode change and honors reduced motion', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'animate'
+    )
+    const animate = vi.fn(() => ({ cancel: vi.fn() }))
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      value: animate,
+    })
+    try {
+      await act(async () => {
+        render(<AppShell />)
+      })
+      const button = screen.getByRole('button', {
+        name: 'Switch to creation mode',
+      })
+      fireEvent.click(button)
+      await waitFor(() =>
+        expect(useCreationStore.getState().modePhase).toBe('armed')
+      )
+      expect(animate.mock.contexts).not.toContain(
+        document.querySelector('.desktop-performance-main')
+      )
+      animate.mockClear()
+      fireEvent.click(button)
+      await screen.findByRole('heading', { name: 'Creation workspace' })
+      expect(animate.mock.contexts).toEqual([
+        document.querySelector('[data-creation-topbar]'),
+        document.querySelector('[data-creation-view]'),
+      ])
+      animate.mockClear()
+      act(() => useCreationStore.setState({ active: false }))
+      act(() => usePerformanceRoleStore.getState().selectRole('host'))
+      expect(animate.mock.contexts).toContain(
+        document.querySelector('.desktop-performance-main')
+      )
+      expect(animate.mock.contexts).toContain(screen.getByTestId('sidebar'))
+      expect(animate.mock.contexts).not.toContain(button.closest('footer'))
+
+      const matchMedia = window.matchMedia
+      vi.stubGlobal('matchMedia', (query: string) => {
+        const media = matchMedia(query)
+        return query === '(prefers-reduced-motion: reduce)'
+          ? { ...media, matches: true }
+          : media
+      })
+      try {
+        animate.mockClear()
+        act(() => useCreationStore.setState({ active: true }))
+        expect(animate).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    } finally {
+      if (descriptor)
+        Object.defineProperty(Element.prototype, 'animate', descriptor)
+      else Reflect.deleteProperty(Element.prototype, 'animate')
+    }
   })
 
   it('releases Client participation before entering the local creation home', async () => {
@@ -1223,8 +1313,7 @@ describe('AppShell', () => {
   })
 
   /// §9.3: Retry must open a NEW loading session, not resume the failed
-  /// one. The loading screen is keyed by `runId`, so the logo canvas
-  /// remounts and replays from its first stage with fresh colours.
+  /// one. The new run gets a fresh loading indicator.
   it('remounts the loading screen on a Retry out of error (§9.3, §10.3)', () => {
     render(<AppShell />)
 
@@ -1232,8 +1321,7 @@ describe('AppShell', () => {
       sessionHandler?.({ payload: { ...readySnapshot, status: 'starting' } })
     })
     const firstRunId = useSessionStore.getState().runId
-    const firstCanvas = document.querySelector('canvas')
-    expect(firstCanvas).not.toBeNull()
+    const firstIndicator = screen.getByRole('progressbar')
 
     act(() => {
       sessionHandler?.({
@@ -1260,9 +1348,7 @@ describe('AppShell', () => {
       })
     })
     expect(useSessionStore.getState().runId).toBe(firstRunId + 1)
-    const secondCanvas = document.querySelector('canvas')
-    expect(secondCanvas).not.toBeNull()
-    expect(secondCanvas).not.toBe(firstCanvas)
+    expect(screen.getByRole('progressbar')).not.toBe(firstIndicator)
     expect(screen.getByText(/cancel/i)).toBeInTheDocument()
   })
 
@@ -1465,7 +1551,7 @@ describe('AppShell', () => {
         ])
       )
     )
-    expect(screen.getByRole('tab', { name: 'Utilities' })).toBeInTheDocument()
+    expect(folderTab('Utilities')).toBeInTheDocument()
     // Both tools are folder members, so the Home segment stays empty.
     expect(screen.queryByTestId('project-entry')).not.toBeInTheDocument()
     expect(useProjectStore.getState().recentProjectPaths).toEqual(TOOLS)
@@ -1583,63 +1669,13 @@ describe('AppShell', () => {
     })
   })
 
-  /** v1.3.0 (#50): the loading→monitor reveal gate, end to end at the
-   * shell level. The splash must survive session-ready (it overlaps the
-   * already-mounting monitor iframe), hold its final logo frame until
-   * the iframe's OWN load event releases the gate, then cross-fade away
-   * — never flipping an unloaded iframe on screen. */
   describe('AppShell reveal gate (#50)', () => {
-    /** Minimal Canvas2D stub — enough for the logo animation loop to run
-     * and redraw inside jsdom (which has no canvas implementation). */
-    const canvasCtxStub = () =>
-      ({
-        canvas: { width: 600 },
-        clearRect: vi.fn(),
-        beginPath: vi.fn(),
-        arc: vi.fn(),
-        fill: vi.fn(),
-        fillText: vi.fn(),
-        fillStyle: '',
-        globalAlpha: 1,
-        font: '',
-        textAlign: '',
-        textBaseline: '',
-      }) as unknown as CanvasRenderingContext2D
-
-    /** Drive rAF one frame at a time, flushing the ready snapshot and
-     * closure callback's React updates before advancing the next frame. */
-    const driveFrames = async (frames: number) => {
-      for (let i = 0; i < frames; i++) {
-        await act(async () => {
-          vi.advanceTimersByTime(16)
-        })
-      }
-    }
-
     beforeEach(() => {
-      // These scenarios inject their snapshots through sessionHandler.
-      // Pin the short entrance they assert and prevent another test's
-      // command mock from asynchronously restoring a different lifecycle.
-      // Leave it pending: these tests exercise events, not restore failures.
-      useSessionStore.setState({ audioMode: 'none' })
+      // Lifecycle changes in these tests come from the simulated native events.
       vi.mocked(commands.getSessionState).mockReturnValue(
         new Promise(() => undefined)
       )
-      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
-        canvasCtxStub()
-      )
-      // raf + performance must be faked for the animation's frame math.
-      vi.useFakeTimers({
-        toFake: [
-          'setTimeout',
-          'clearTimeout',
-          'setInterval',
-          'clearInterval',
-          'requestAnimationFrame',
-          'performance',
-          'Date',
-        ],
-      })
+      vi.useFakeTimers()
     })
     afterEach(() => {
       vi.useRealTimers()
@@ -1661,10 +1697,7 @@ describe('AppShell', () => {
       // Ready ≠ released: the splash is still up…
       expect(screen.getByText(/cancel/i)).toBeInTheDocument()
 
-      // …and stays up through the whole entrance + closure animation
-      // (~50 + ~90 frames), holding its final frame: with the iframe not
-      // yet loaded, nothing may flip the monitor in.
-      await driveFrames(220)
+      await act(async () => vi.advanceTimersByTime(3000))
       expect(screen.getByText(/cancel/i)).toBeInTheDocument()
 
       // The iframe's load event releases the gate; the 400ms cross-fade
@@ -1673,23 +1706,23 @@ describe('AppShell', () => {
         fireEvent.load(monitor)
       })
       await act(async () => {
-        vi.advanceTimersByTime(400)
+        vi.advanceTimersByTime(2000)
       })
 
-      expect(screen.queryByText(/cancel/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
       expect(screen.getByTitle('Project monitor')).toBeInTheDocument()
       expect(useSessionStore.getState().monitorLoaded).toBe(true)
     })
 
-    it('holds even a completed closure when the iframe stalls, until the timeout backstop releases', async () => {
+    it('holds the loading surface when the iframe stalls, until the timeout backstop releases', async () => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined)
       render(<AppShell />)
       act(() => {
         sessionHandler?.({ payload: readySnapshot })
       })
 
-      // Animation completes; the iframe never loads.
-      await driveFrames(220)
+      // The iframe never loads.
+      await act(async () => vi.advanceTimersByTime(3000))
       expect(screen.getByText(/cancel/i)).toBeInTheDocument()
 
       // The backstop fires (MONITOR_REVEAL_TIMEOUT_MS from the mount),
@@ -1699,42 +1732,35 @@ describe('AppShell', () => {
         vi.advanceTimersByTime(10_000)
       })
       await act(async () => {
-        vi.advanceTimersByTime(400)
+        vi.advanceTimersByTime(2000)
       })
 
       expect(useSessionStore.getState().monitorLoadTimedOut).toBe(true)
       expect(warn).toHaveBeenCalledTimes(1)
-      expect(screen.queryByText(/cancel/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     })
 
     it('keeps the splash instance across the starting→ready handover (no entrance replay)', async () => {
       render(<AppShell />)
 
-      // The normal open path: starting first…
+      // Flush the initial idle reset before the first native start event.
+      await act(() => Promise.resolve())
       act(() => {
         sessionHandler?.({ payload: { ...readySnapshot, status: 'starting' } })
       })
-      // …the entrance plays out and the composition HOLDS while waiting.
-      await driveFrames(60)
-
+      const indicator = screen.getByRole('progressbar')
       act(() => {
         sessionHandler?.({ payload: readySnapshot })
       })
-
-      // If the splash remounted at the handover (branch switch), the
-      // entrance would replay (~53 frames) BEFORE the ~94-frame closure —
-      // 100 frames cannot reach closureDone then, and the release below
-      // would never dissolve the splash. The preserved instance closes
-      // directly from the held composition, so 100 frames suffice.
-      await driveFrames(100)
+      expect(screen.getByRole('progressbar')).toBe(indicator)
       act(() => {
         fireEvent.load(screen.getByTitle('Project monitor'))
       })
       await act(async () => {
-        vi.advanceTimersByTime(400)
+        vi.advanceTimersByTime(2000)
       })
 
-      expect(screen.queryByText(/cancel/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
       expect(screen.getByTitle('Project monitor')).toBeInTheDocument()
     })
   })

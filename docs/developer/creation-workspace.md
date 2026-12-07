@@ -17,7 +17,7 @@ and saved-file `.pnds` buttons remain on the right.
 The packaging button is available only for a writable folder source and opens
 the existing packaging dialog, retaining destination/overwrite and draft/test
 warning behavior. Project switching uses an anchored DropdownMenu with recent
-projects, Open folder and New project. Menu dismissal preserves the current
+projects, Open project folder or bundle and New project. Menu dismissal preserves the current
 workspace; selection still uses the existing draft/discard and switch boundaries.
 The trigger remains visible,
 but disabled, when the editing surface hides for expanded Monitor mode.
@@ -56,10 +56,10 @@ Changes to the Node server itself still require a project restart.
 ## Creation home
 
 When no project is open, the creation home fills the area between the titlebar
-and bottom bar. Its centered content presents **Open folder project**, **New
+and bottom bar. Its centered content presents **Open project folder or bundle**, **New
 project**, **Clone from GitHub…**, and **Recent creations**. The file sidebar
 appears when a project opens in the existing reading workspace. The three home
-actions share the titlebar project menu's folder picker, Blank form and GitHub
+actions share the titlebar project menu's native project picker, Blank form and GitHub
 clone flow. Opening from history starts the same workspace flow as choosing a
 local folder.
 
@@ -213,23 +213,31 @@ an empty existing target. Failed staging is cleaned, and publication/opening
 failures are reported separately. Generation prepares a new identity while
 leaving the old active capability valid until the frontend commits the switch.
 
-The generator embeds `resources/blank-project/` at compile time. Its ESM server
-uses Express, Socket.IO and osc-min with the existing manifest/health/lifecycle contract;
-both HTTP roots serve responsive static pages and tolerate bridge/cache query
-parameters. The default is Internal, with External and None also declared.
-Internal loads the shipped mono `pndsBlank`, creates its group before readiness,
-and instantiates one zero-signal synth per injected private output bus. It waits
-for `/done` and `/synced`, releases its own group on stop and never quits the
-Host's scsynth. External sends no piece messages; None opens no audio socket.
-Blank declares schema 2 with the exact shared production references Express
-5.3.0, Socket.IO 4.8.4 and osc-min 2.1.2. The creation command supplies the shipped
-resource root and validates all three before publication. Missing/corrupt resources preserve the active
-workspace and leave no new folder. There is no install or version fallback.
-Express owns the HTTP role routes while the restricted canonical-path resolver
-continues serving only approved MIME types with no-store caching. The ESM server
-uses createRequire with the injected absolute Express and Socket.IO entries;
-the audio controller imports osc-min by file URL and converts its DataView
-using the actual offset/length, preserving OSC acknowledgments and cleanup.
+The generator embeds `resources/blank-project/` at compile time. The Blank
+form passes the chosen audio mode to the generator, with Internal preselected.
+The manifest sets that mode as its default and sole supported value. Each
+generation writes its audio resources and corresponding instructions in
+`AGENTS.md` and `docs/implementation.md`. The initial version records
+`audioMode` in `docs/template-source.json`.
+
+`pnds init` uses the same Blank generation, staged validation and exclusive
+directory publication. It returns the written project path and ID for terminal
+workflows. [CLI contract](./static-diagnostics.md#initialize-and-package-projects)
+
+- Internal loads the shipped mono `pndsBlank` for each injected private output
+  bus. It waits for `/done` and `/synced` before readiness and releases its own
+  group on stop.
+- External provides a typed OSC sender for `PNDS_OSC_TARGET`. Its guide reserves
+  `/pnds/v1/master/gain` on the same UDP receiver and describes the device test.
+- None generates the pages and interaction services and reports disabled audio.
+
+The common ESM server serves the two page roles with Express and Socket.IO.
+Internal and External declare the exact shared osc-min 2.1.2 dependency. The
+App validates the declared shared entries before publishing the folder.
+The shared OSC encoder uses the actual DataView offset and length.
+The server validates App startup arguments against the saved manifest.
+`npm run preview:score` opens the pages with audio disabled in a standalone
+terminal or Codespaces.
 The original preview script snapshot routing stays on the same server.
 
 standalone local npm resolution is used only without the Host environment.
@@ -309,7 +317,7 @@ App compiler can rebuild it after the creator changes the source.
 Tests exercise UI cancellation/creation, temporary-directory publication and
 no-clobber conflicts, and generated artifacts through the fixed bundled Node,
 real HTTP and controlled OSC replies. The mode matrix starts and restarts each
-mode, checks private-bus routing/absence of External messages and graceful process
+generated project and checks private bus routing, External startup, and process
 and port cleanup. These are protocol evidence; native App/device acceptance
 remains with the user-started development App.
 
@@ -317,13 +325,13 @@ remains with the user-started development App.
 
 The first bottom-button click prepares a target from the authoritative runtime. A running
 project takes precedence over another selected card. Without a live runtime,
-the selected folder is used without starting it. Backend-prepared workspace
+the selected folder or exact bundle version is prepared for reading. Backend-prepared workspace
 identities leave the current identity valid until explicit commit; cancellation
 releases only the preparation. Folder, bundle and utility origins still come
 from backend protection, not frontend classification.
 
-The performance card context menu's **Start creating** is an explicit-target
-entry: `prepareModeSwitch(path)` prepares that card even when another project
+The performance card context menu offers **Start creating** for a source folder
+and **View in Creation mode** for the selected bundle version. Both actions use an explicit target: `prepareModeSwitch(path)` prepares that card even when another project
 is running, then commits directly to its creation workspace without another
 bottom-button activation. No runtime is started. The same canonical folder keeps
 its existing performance; a different live runtime first asks for explicit stop
@@ -332,10 +340,8 @@ window blur cannot cancel its prepared identity. Declining releases only that
 identity, without stopping the performance or closing projection. An accepted
 confirmation rechecks the captured runtime generation before either effect.
 The card path is captured before asynchronous focus and preparation; stale
-selection or mode replies are rejected. Explicit targets must
-be backend-classified editable folders. Bundle, utility and read-only origins
-show the existing source error and release the prepared identity without stopping
-the running performance. The parameterless bottom-button flow keeps its
+selection or mode replies are rejected. Explicit targets use backend-classified editable folders and bundles. Utility
+and read-only folder targets release the prepared identity before any runtime stop. The parameterless bottom-button flow keeps its
 running-project precedence, two-click confirmation and creation-home fallback.
 Both entries share cancellation, generation checks and canonical-folder runtime
 preservation.
@@ -349,7 +355,7 @@ is restored to the new control. Brutal keeps the same fill and name transitions;
 only the system reduced-motion preference completes directly.
 The focused mode control owns native Enter/Space activation even when a selected
 project can Load; the global Enter session alias yields to `data-mode-switch`.
-Confirmation exposes its target in the accessible name. Only actual unsaved-content loss adds a consequence note and `aria-describedby`. A failed keyboard submission restores focus
+Confirmation exposes its target in the accessible name. Unsaved-content loss and ending a live bundle performance add a consequence note and `aria-describedby`. A failed keyboard submission restores focus
 to the same control so the error can be reviewed and the switch retried.
 
 Confirmation checks the runtime generation/status again before effects. An
@@ -360,7 +366,9 @@ chrome change. Ready/stopping creation frames retain the same grid placement.
 The applied audio/LAN/External target and device come from runtime facts, rather
 than the selected card's pending settings.
 
-Bundle/tool/noneditable targets end the old runtime and enter the creation home.
+For a bundle, the confirmed mode switch stops the reviewed runtime generation
+and opens its prepared bundle identity read-only. Tools and read-only folders
+end the old runtime and enter creation home.
 Returning to performance ends testing and clears selection/temporary creation
 state, with no auto-load. Both directions close only the projection through the
 fixed-label `closeCreationProjection` backend command. It needs no broad frontend
@@ -396,11 +404,11 @@ do not erase that fact record. Start/replace actions share the mode-phase gate.
 
 ## Opening and trusted scope
 
-`commands/creation.rs` derives protected roots from the App bundle-install path
+`commands/creation.rs` derives protected roots from the App bundle-install and preview paths
 and every staging candidate in the embedded utility registry. The frontend
 cannot supply a source flag. Canonical folder roots inside protected roots, or
 containing them, retain their bundle/utility source, including symlink access.
-An unwritable folder has a separate read-only reason. No editable copy is made.
+An unwritable folder has a separate read-only reason.
 
 File commands are asynchronous adapters using `spawn_blocking`; filesystem
 latency must not block native input or an async runtime worker. The backend
@@ -423,6 +431,25 @@ then produces the bounded file list before replacing the active identity. It
 does not require available ports, installed dependencies, compiled SynthDefs,
 successful startup or sound. Runtime, compile and pack retain their existing
 independent validation. A failed open leaves the previous identity usable.
+
+## Bundle reading and development copy
+
+The native picker, workspace drop and Finder events in Creation route a
+`.pnds` path through the shared bundle validator. The prepared identity owns
+a private extraction in the App's bundle previews directory. Commit keeps
+the snapshot available to file and media readers. Closing or replacing
+the identity releases it. Viewing a package leaves the performance Library
+alone. Reading a previously installed version holds that directory against
+package publication and reclamation until the workspace is closed.
+
+**Create project from bundle** chooses a parent and generates a folder named
+from the project title. The native generator copies the held bundle's
+project files, retains the manifest ID and version, and uses the Blank
+staging and no-clobber publication path. Local Git records **Initial
+project** with the configured author or the standard fallbacks. The
+generated folder has its own private creation data and Git repository.
+The creator can edit and test the new folder and bump its manifest version
+when distributing another bundle.
 
 ## Bounded reading
 
@@ -596,9 +623,13 @@ it is not a valid UTI. Saved pending documents use an in-app-only drag with a
 single-use token encoded as a file URL that does not resolve to an actual path,
 so Tauri's automatic filesystem scope for dropped files cannot expose the
 pending document. Both drop targets and the picker retain the existing
-project identity and saved-version checks. Dropping a saved file from the
-current project elsewhere in the App ignores it instead of attempting to open
-it as a project or duplicating it in the resource inbox.
+project identity and saved-version checks. The built-in terminal also accepts
+native file drops, inserting quoted absolute paths into its current running
+session without Return; it does not import a reference or read file contents.
+See [terminal file drops](./project-terminal.md#文件拖入终端) for lifecycle and
+quoting boundaries. Dropping a saved file from the current project elsewhere in
+the App ignores it instead of attempting to open it as a project or duplicating
+it in the resource inbox.
 
 Finder and the physical same-window drag gesture are macOS manual checks.
 Contained-path and obsolete-identity refusals have native tests.
@@ -846,6 +877,12 @@ snapshot's mode and OSC target, while later snapshots never replace the pending
 choice. External targets use the existing per-project preferences queue, never
 `standaloneTarget`. Device/rate settings remain global; the device warning reads
 the creation manifest's channel requirement while this mode is active.
+
+External project messages and App master gain share this applied OSC target.
+Direct the author or agent to register the reserved `/pnds/v1/master/gain`
+address on the work's receiver and smooth gain on the whole mix bus. Verify
+work messages and App volume on the same port during the saved project test.
+[Authoring guide](../en/template-guide.md#wire-external-master-volume)
 
 The bottom-bar restart button uses the neutral glass appearance after a ready
 test with no pending saved page/source or test configuration changes. Saved
@@ -1494,8 +1531,9 @@ must record actual downstream integration separately from this verified seam.
 
 ## Reviewed workspace navigation and real directory tree (2026-10-19)
 
-The middle workspace offers **Version history** next to **PNDS creation
-assistant**, alongside one closable current-file tab. Opening
+The middle workspace shows **PNDS creation assistant**, **Terminal** and
+**Version history** in that order. An open file gets a closable tab after them.
+Opening
 `docs/creator-handoff.md` from the file list uses the ordinary file tab and safe
 Markdown preview/source editing with version-checked Save and `⌘S`. Existing
 explicit handoff-document links normalize their old reading-view request into
@@ -1538,7 +1576,10 @@ failures; there is no duplicate manual rescan action. Add resources opens one pi
 local-module/shared-package categories and each category's existing native policy.
 The picker keeps a stable height and position between the desktop bars while
 loading, browsing and switching categories. Its body scrolls independently, so
-the header and footer actions stay visible.
+the header and footer actions stay visible. Left and Right switch categories and
+move focus to the selected tab. Each visited category keeps its selection, draft
+version and scroll position for the life of the dialog. Adoption refreshes the
+other visited catalog when project files change.
 
 `CreationWorkspace.directories` and `CreationChanges.directories` are optional for
 older fixtures/readers but issued by the native inventory. Directory-only changes
@@ -1604,11 +1645,13 @@ replies. Native geometry and actual App interaction remain device acceptance.
 
 ## Pending document editor (#260)
 
-The **Creation resources** group for editable folder projects has two toolbar
-icons. **New text file** creates a stable document ID and an in-memory draft.
-Inline naming and the main CodeMirror editor share `creation-pending-store`.
-The first explicit Save publishes a private independent UTF-8 file. **Inbox**
-offers a multi-file picker and shows a drop hint. The picker and Finder drops
+The **Creation resources** group for editable folder projects offers **Clear
+integrated resources** and **Add resource** in its header. **Add resource**
+opens the **New text file** and **Import files** actions. A new text file gets a
+stable ID and an in-memory draft. Inline naming and the main CodeMirror
+editor share `creation-pending-store`. The first explicit Save publishes a private
+independent UTF-8 file. **Import files** opens the multi-file picker. The Inbox
+also shows a drop hint. The picker and Finder drops
 use the same native text import command. The resulting copies appear in the
 group and open when selected. Existing material source links enter the same
 editor. Historical chat excerpts retain their own saved text, name and version.

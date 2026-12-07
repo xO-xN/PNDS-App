@@ -46,10 +46,12 @@ text or hash bytes are read, so a FIFO replacement cannot wait for a writer.
 Non-regular and unreadable text inputs are explained, and oversized
 inputs cannot silently pass. Limits are 1 MiB per manifest/package text, 32 MiB
 per shared catalog, 64 MiB per shared resource and 512 MiB per shared report.
-Shared resource inventories are deduplicated and verified against the captured
-catalog with the existing integrity resolver. Results are deterministic for
-unchanged observed inputs and do not execute sources or inspect arbitrary dynamic
-resource references.
+Within one report the integrity resolver verifies each shared path, byte length
+and expected SHA-256 combination once. It checks that the file still has the
+identity and timestamps recorded during inventory inspection. Every package
+gets its own result, including failures on resources it shares with other
+packages. Results are deterministic for unchanged observed inputs, and the
+checker reads only the declared inventories.
 
 Diagnostic inputs exclude unsaved drafts. Saved disk revisions captured before
 dispatch fence changes during a check; later disk changes invalidate the report.
@@ -60,11 +62,9 @@ rejection on workspace replacement or closure, and explicit error retry.
 
 ## CLI (#204)
 
-The App and `pnds check` call the same public `diagnose_project` service. The CLI
-does not initialize Tauri, load a project, inspect occupied ports, execute author
-code, install dependencies, clean up processes or write into the project. It can
-read a candidate project while a performance remains active. Reports describe
-observed inputs; run the check again after changing a file or shared resource.
+The App and `pnds check` call the same public `diagnose_project` service. A static
+check reads saved inputs and can run while a performance remains active. Run the
+check again after changing a file or shared resource.
 
 The JSON stdout is the complete `DiagnosticReport`, with no logging mixed in.
 It includes the report schema, checker version, project identity, observed input
@@ -92,7 +92,7 @@ runtime, pages, network, audio devices and sound still require actual acceptance
 共享包固定从此命令旁的 `../Resources/shared-libraries` 读取；移动整个 App 后
 仍按新位置读取。不需要全局 Node、开发服务器、网络或隐含依赖安装。文件夹工程没有
 共享引用时不要求共享资源。缺资源、损坏或不匹配会报告阻断问题，不回落维护者路径。
-命令不读取编辑器里未保存的草稿，不生成 `.pnds`，也不改变正在进行的演出。
+静态检查只读取保存版，可以在演出期间运行。
 
 若单独复制命令文件，须显式指定同一 App 版本的共享包目录：
 
@@ -119,14 +119,53 @@ beside itself, including after moving the complete App. No global Node, develope
 server, network or implicit dependency installation is needed. Projects without
 shared references do not need this directory. Missing, damaged or incompatible
 resources remain explicit report failures. No maintainer checkout is searched.
-The command reads saved files, does not generate a `.pnds` bundle and preserves
-the current performance.
+A static check reads saved files and can run during a performance.
 
 When copying the binary separately, pass `--resources-root` pointing to the
 matching App version's shared-library directory containing `catalog.json`, as in
 the example above. Put options before `--` when checking a leading-dash path.
 Exit 0 only confirms static checks; actual pages, devices and sound remain
 unverified.
+
+### Initialize and package projects
+
+```sh
+PNDS_CLI="/Applications/PNDS.app/Contents/MacOS/pnds"
+"$PNDS_CLI" init ./my-score --name "My Score" --audio-mode none --json
+"$PNDS_CLI" check ./my-score --json
+"$PNDS_CLI" pack ./my-score --output ./dist/my-score.pnds --json
+```
+
+`init` runs the App's Blank generator and validates the staged project against
+the selected App resources before publishing its directory. Use an existing
+parent and a new folder name of up to 64 lowercase Unicode letters, numbers and
+hyphens. A hyphen can only appear inside the name. Blank is the default template,
+Internal is the default audio mode, and `en` is the default locale. Use
+`--audio-mode internal|external|none`, `--locale en|zh-CN`, and optional
+`--author` and `--description` to supply the project metadata. CLI initialization
+creates source files with an independent ID and Blank provenance. The App
+adapter handles workspace adoption, chat and Git initialization.
+
+`pack` invokes the App's bundle service on saved files. It defaults to a sibling
+`<name>-<version>.pnds` and also accepts a relative or absolute `--output` path
+outside the source tree. Replacing an existing bundle requires `--overwrite`.
+Shared references are verified against the selected catalog and stay in the
+manifest. The archive includes the project's runtime assets according to the
+bundle contract. Use the target App's executable, or pass `--resources-root`
+with its shared catalog when running a matching standalone binary.
+[Bundle exclusions](../en/reference/pnds-bundle.md#packing)
+
+With `--json`, `init` and `pack` write one schema-1 report to stdout. It includes
+`cliVersion`, `command`, the supplied `projectPath` and `status`. Exit 0 gives
+`status: passed` and a `result`. For `init` the result includes the absolute
+`projectPath`, `projectId`, `templateVersion` and `audioMode`. For `pack` the
+result includes the absolute `outputPath` and `sha256`. Exit 1 gives
+`status: failed` and `error.code` with human-readable `error.detail`. Pack errors
+use `invalidProject`, `invalidOutput`, `targetExists` or `packFailed`.
+Init failures use the creation service's codes, including `targetExists` for an
+occupied target and `invalidProject` for invalid metadata or project validation
+failure. Invalid invocations and output failures use exit 2 and stderr. Use
+the static and controlled check reports for diagnostics and runtime evidence.
 
 ### Build and distribution
 
@@ -151,3 +190,8 @@ moved App-like resource layout, deterministic JSON equality against the public
 App service, exit status, fixed-resource failures, unchanged project bytes,
 occupied ports and an independently running process. They do not claim native
 installer, App, physical device or sound acceptance.
+
+The project CLI integration tests initialize all three audio modes, exercise an
+existing target and a missing catalog, and verify output paths, overwrite
+behavior and archive SHA-256. They check preservation of shared references and
+the startup of a Blank-based project extracted from its archive.

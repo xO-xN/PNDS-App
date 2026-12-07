@@ -1,6 +1,6 @@
 # Page Interaction: Keyboard, Pointer and Touch
 
-Monitor and performer pages receive standard web input events.
+Monitor and performer pages receive standard web input events. Projects that declare `clientProjection: 1` provide a passive [audience view](./browser-participation.md#client-projection) with App-owned window input and zoom. Page input rules for projection apply to the compatibility monitor copy.
 
 ## Ground rules: the embed model and the two keyboard layers
 

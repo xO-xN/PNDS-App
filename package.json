@@ -1,7 +1,7 @@
 {
   "name": "pnds-app",
   "private": true,
-  "version": "1.7.0-beta.4",
+  "version": "1.7.0-beta.6",
   "type": "module",
   "description": "PNDS App — 在演出现场运行 PNDS 数字乐谱工程的 macOS 桌面 Host 应用",
   "author": "xO-xN",
@@ -29,6 +29,7 @@
     "prototype:locales": "node scripts/sync-prototype-locales.mjs",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:timing": "node scripts/test-timing.mjs",
     "native:selection:verify": "node scripts/verify-native-selection.mjs",
     "native:client:verify": "node scripts/verify-native-client-view.mjs",
     "test:ui": "vitest --ui",

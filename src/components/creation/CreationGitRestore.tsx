@@ -17,11 +17,7 @@ import {
 import { useSessionStore } from '@/store/session-store'
 import { useAssistantStore } from '@/store/assistant-store'
 import { CreationErrorNotice } from './CreationErrorNotice'
-import {
-  blockCreationTerminalOpen,
-  confirmCreationTerminalLeave,
-  endCreationTerminalForLeave,
-} from '@/lib/creation-terminal-leave'
+import { withCreationTerminalLeave } from '@/lib/creation-terminal-leave'
 
 export function CreationGitRestore({
   identity,
@@ -52,7 +48,8 @@ export function CreationGitRestore({
     state => state.workspace?.project.source === 'folder'
   )
   const revision = useCreationFilesStore(state => state.revision)
-  const [previewRevision, setPreviewRevision] = useState(revision)
+  const [previewRevision, setPreviewRevision] = useState<number | null>(null)
+  const stale = preview !== null && revision !== previewRevision
   const blocked = Boolean(dirty || running || assistantBusy || !editable)
   useEffect(() => {
     live.current = true
@@ -66,15 +63,79 @@ export function CreationGitRestore({
   const run = async (confirm: boolean) => {
     if (
       pending.current ||
-      (!saved && (blocked || (confirm && revision !== previewRevision)))
+      (!saved &&
+        (blocked ||
+          (confirm &&
+            useCreationFilesStore.getState().revision !== previewRevision)))
     )
       return
     pending.current = true
     setBusy(true)
     onBusyChange?.(true)
     setError(null)
-    let releaseTerminal: (() => void) | undefined
-    try {
+    const runRestoreAction = async (action: () => Promise<void>) => {
+      try {
+        await action()
+      } catch (cause) {
+        if (owns()) setError(creationTransportError(cause))
+      } finally {
+        pending.current = false
+        onBusyChange?.(false)
+        if (owns()) setBusy(false)
+      }
+    }
+    if (!saved && confirm && preview) {
+      await withCreationTerminalLeave(applyLeave =>
+        runRestoreAction(async () => {
+          const project = useCreationStore.getState().workspace?.project
+          const runId = useSessionStore.getState().runId
+          const isCurrent = () => {
+            const session = useSessionStore.getState()
+            return (
+              owns() &&
+              useCreationStore.getState().workspace?.project === project &&
+              useCreationFilesStore.getState().revision === previewRevision &&
+              !selectDirtyPathKey(useCreationFilesStore.getState()) &&
+              session.runId === runId &&
+              !session.commandPending &&
+              !['starting', 'ready', 'stopping'].includes(
+                session.sessionStatus
+              ) &&
+              useAssistantStore.getState().phase === 'idle'
+            )
+          }
+          await applyLeave({
+            isCurrent,
+            apply: async () => {
+              const result = await commands.confirmCreationGitRestore(
+                identity,
+                preview.token
+              )
+              if (!owns()) return
+              if (result.status === 'error') {
+                setError(result.error)
+                if (result.error.code === 'versionConflict')
+                  setPreviewRevision(null)
+                else setPreview(null)
+              } else {
+                setSaved(true)
+                setPreview(null)
+                const synchronized = await useCreationFilesStore
+                  .getState()
+                  .synchronizeSaved(identity)
+                if (!owns()) return
+                if (synchronized) {
+                  setSaved(false)
+                  onRestored()
+                } else setError(useCreationFilesStore.getState().error)
+              }
+            },
+          })
+        })
+      )
+      return
+    }
+    await runRestoreAction(async () => {
       if (saved) {
         const synchronized = await useCreationFilesStore
           .getState()
@@ -84,49 +145,6 @@ export function CreationGitRestore({
           setSaved(false)
           onRestored()
         } else setError(useCreationFilesStore.getState().error)
-      } else if (confirm && preview) {
-        releaseTerminal = blockCreationTerminalOpen()
-        const project = useCreationStore.getState().workspace?.project
-        const runId = useSessionStore.getState().runId
-        const current = () => {
-          const session = useSessionStore.getState()
-          return (
-            owns() &&
-            useCreationStore.getState().workspace?.project === project &&
-            useCreationFilesStore.getState().revision === previewRevision &&
-            !selectDirtyPathKey(useCreationFilesStore.getState()) &&
-            session.runId === runId &&
-            !session.commandPending &&
-            !['starting', 'ready', 'stopping'].includes(
-              session.sessionStatus
-            ) &&
-            useAssistantStore.getState().phase === 'idle'
-          )
-        }
-        if (!(await confirmCreationTerminalLeave(identity)) || !current())
-          return
-        await endCreationTerminalForLeave(identity)
-        if (!current()) return
-        const result = await commands.confirmCreationGitRestore(
-          identity,
-          preview.token
-        )
-        if (!owns()) return
-        if (result.status === 'error') {
-          setError(result.error)
-          setPreview(null)
-        } else {
-          setSaved(true)
-          setPreview(null)
-          const synchronized = await useCreationFilesStore
-            .getState()
-            .synchronizeSaved(identity)
-          if (!owns()) return
-          if (synchronized) {
-            setSaved(false)
-            onRestored()
-          } else setError(useCreationFilesStore.getState().error)
-        }
       } else {
         const captured = useCreationFilesStore.getState().revision
         const result = await commands.previewCreationGitRestore(
@@ -140,14 +158,7 @@ export function CreationGitRestore({
           setPreviewRevision(captured)
         }
       }
-    } catch (cause) {
-      if (owns()) setError(creationTransportError(cause))
-    } finally {
-      pending.current = false
-      onBusyChange?.(false)
-      if (owns()) setBusy(false)
-      releaseTerminal?.()
-    }
+    })
   }
   return (
     <section
@@ -167,9 +178,7 @@ export function CreationGitRestore({
               <li key={path}>{path}</li>
             ))}
           </ul>
-          {revision !== previewRevision && (
-            <p role="alert">{t('creation.git.stale')}</p>
-          )}
+          {stale && <p role="alert">{t('creation.history.restoreStale')}</p>}
         </>
       )}
       {error && (
@@ -182,19 +191,17 @@ export function CreationGitRestore({
         <Button
           size="sm"
           variant="outline"
-          disabled={
-            busy ||
-            (!saved &&
-              (blocked || (preview !== null && revision !== previewRevision)))
-          }
-          onClick={() => void run(preview !== null)}
+          disabled={busy || (!saved && blocked)}
+          onClick={() => void run(preview !== null && !stale)}
         >
           {t(
             saved
               ? 'creation.files.retrySync'
-              : preview
-                ? 'creation.history.restoreConfirm'
-                : 'creation.history.restore'
+              : stale
+                ? 'creation.history.restoreReviewAgain'
+                : preview
+                  ? 'creation.history.restoreConfirm'
+                  : 'creation.history.restore'
           )}
         </Button>
         {preview && (

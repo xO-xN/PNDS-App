@@ -121,13 +121,7 @@ it('keeps the Client role menu reachable with Cmd and releases its sidebar hold 
     error: null,
   }
   useClientParticipationStore.setState({ snapshot, error: null })
-  render(
-    <>
-      <HoverSidebar />
-      <button type="button">Score surface</button>
-    </>
-  )
-  const outside = screen.getByRole('button', { name: 'Score surface' })
+  render(<HoverSidebar />)
   const panel = screen.getByTestId('sidebar-popover')
   expect(panel).toHaveClass('opacity-0')
   act(() => useKeyboardStore.setState({ commandKeyPressed: true }))
@@ -150,15 +144,6 @@ it('keeps the Client role menu reachable with Cmd and releases its sidebar hold 
   await waitFor(() =>
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   )
-  await waitFor(() =>
-    expect(
-      screen.getByRole('button', {
-        name: 'Switch performance role: PNDS Client',
-      })
-    ).toHaveFocus()
-  )
-  expect(panel).toHaveClass('opacity-100')
-  await user.click(outside)
   await waitFor(() => expect(panel).toHaveClass('opacity-0'))
   expect(commands.leaveClientPerformance).not.toHaveBeenCalled()
 })

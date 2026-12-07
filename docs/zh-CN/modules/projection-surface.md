@@ -1,6 +1,6 @@
 # 投影面
 
-主窗口与投影窗口是独立 monitor 副本。投影副本带 `?surface=venue`，工程据此选择场地画面；协议边界见[运行契约](../reference/runtime-contract.md) §14。
+声明 `clientProjection: 1` 时，池主与池客共用工程的只读投影面。准备好画面后向 App 报告就绪，见[投影面协议](../reference/browser-participation.md#池客投影)。以下示例适用于未声明该能力的池主兼容投影。App 为投影打开独立的 monitor 副本并附带 `?surface=venue`。 [运行契约 §14](../reference/runtime-contract.md#14-投影面协议surfacevenue-与缩放归属握手)
 
 ## 未适配 = 镜像 monitor
 

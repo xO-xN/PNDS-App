@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { commands } from '@/lib/tauri-bindings'
+import {
+  commands,
+  type AudioInputDevice,
+  type AudioOutputDevice,
+} from '@/lib/tauri-bindings'
 import {
   FALLBACK_SAMPLE_RATES,
   SYSTEM_DEFAULT_DEVICE,
@@ -37,6 +41,20 @@ function formatSampleRate(rate: number): string {
 /** #58: the once-per-launch guard for the missing-saved-device toast — a
  * panel that reopens must not re-warn about the same absence. */
 let missingDeviceWarned = false
+const INPUT_OFF = 'off'
+const INPUT_UID_PREFIX = 'uid:'
+
+function deviceLabel(
+  device: { name: string; uid?: string | null },
+  devices: readonly { name: string }[]
+): string {
+  const hasDuplicate = devices.some(
+    candidate => candidate !== device && candidate.name === device.name
+  )
+  return device.uid && hasDuplicate
+    ? `${device.name} · ${device.uid}`
+    : device.name
+}
 
 /**
  * Issue #21: the settings Audio section — the App's global sample rate
@@ -71,6 +89,8 @@ export function AudioSection({
 }) {
   const { t } = useTranslation()
   const sampleRateSetting = useSettingsStore(state => state.sampleRateSetting)
+  const inputDeviceUid = useSettingsStore(state => state.inputDeviceUid)
+  const outputDeviceUid = useSettingsStore(state => state.outputDeviceUid)
   const sessionStatus = useSessionStore(state => state.sessionStatus)
   const applied = useSessionStore(state =>
     state.sessionStatus === 'ready' && state.latestSnapshot?.status === 'ready'
@@ -90,12 +110,13 @@ export function AudioSection({
     ? (creationChannels ?? 2)
     : performanceChannels
   const [rates, setRates] = useState<number[] | null>(null)
-  const [devices, setDevices] = useState<
-    { name: string; isDefault: boolean; maxOutputChannels: number }[]
-  >([])
+  const [devices, setDevices] = useState<AudioOutputDevice[]>([])
+  const [inputDevices, setInputDevices] = useState<AudioInputDevice[]>([])
+  const [savingInput, setSavingInput] = useState(false)
 
   const prefix = compact ? 'quick' : 'settings'
   const deviceId = `${prefix}-output-device`
+  const inputId = `${prefix}-input-device`
   const rateId = `${prefix}-sample-rate`
 
   useEffect(() => {
@@ -132,19 +153,40 @@ export function AudioSection({
       // system default — once per launch, with a toast (the sidebar row
       // this replaces warned the same way).
       const saved = useSessionStore.getState().outputDevice
+      const savedUid = useSettingsStore.getState().outputDeviceUid
       if (
         saved !== SYSTEM_DEFAULT_DEVICE &&
-        !result.data.devices.some(device => device.name === saved) &&
+        !useSettingsStore.getState().inputDeviceUid &&
+        !result.data.devices.some(device =>
+          savedUid ? device.uid === savedUid : device.name === saved
+        ) &&
         !missingDeviceWarned
       ) {
         missingDeviceWarned = true
         useSessionStore.getState().setOutputDevice(SYSTEM_DEFAULT_DEVICE)
-        void updatePreferences({ outputDevice: null })
+        useSettingsStore.getState().setOutputDeviceUid(null)
+        void updatePreferences({ outputDevice: null, outputDeviceUid: null })
         toast.warning(t('settings.deviceMissingTitle'), {
           description: t('settings.deviceMissingToast', { device: saved }),
         })
       }
     })
+    void commands.listInputDevices(sampleRateSetting).then(
+      result => {
+        if (stale) return
+        if (result.status === 'ok') {
+          setInputDevices(result.data)
+          return
+        }
+        logger.warn('Failed to list input devices', { error: result.error })
+        setInputDevices([])
+      },
+      error => {
+        if (stale) return
+        logger.warn('Failed to list input devices', { error })
+        setInputDevices([])
+      }
+    )
     return () => {
       stale = true
     }
@@ -163,29 +205,58 @@ export function AudioSection({
   // §7.6: capability of the currently selected entry — the system default
   // row reflects the real default device's channels.
   const defaultDevice = devices.find(device => device.isDefault)
-  const selectedDefaultChannels = defaultDevice?.maxOutputChannels
-  const selectedChannels =
+  const namedOutputs = devices.filter(device => device.name === outputDevice)
+  const selectedOutput =
     outputDevice === SYSTEM_DEFAULT_DEVICE
-      ? selectedDefaultChannels
-      : devices.find(device => device.name === outputDevice)?.maxOutputChannels
+      ? defaultDevice
+      : outputDeviceUid
+        ? devices.find(device => device.uid === outputDeviceUid)
+        : namedOutputs.length === 1
+          ? namedOutputs[0]
+          : undefined
+  const outputSelection =
+    outputDevice === SYSTEM_DEFAULT_DEVICE
+      ? SYSTEM_DEFAULT_DEVICE
+      : (outputDeviceUid ?? selectedOutput?.uid ?? outputDevice)
+  const selectedInput = inputDevices.find(
+    device => device.uid === inputDeviceUid
+  )
+  const selectedDefaultChannels = defaultDevice?.maxOutputChannels
+  const selectedChannels = selectedOutput?.maxOutputChannels
   const insufficient =
     selectedChannels !== undefined && selectedChannels < projectChannels
   const internal = applied?.audioMode === 'internal' ? applied : null
   // The snapshot names the device resolved at spawn; the preference may still
   // mean "system default". Wait for enumeration before comparing that policy.
-  const resolvedDevice =
-    outputDevice === SYSTEM_DEFAULT_DEVICE ? defaultDevice?.name : outputDevice
   const outputLabel =
     outputDevice === SYSTEM_DEFAULT_DEVICE
       ? `${t('sidebar.systemDefault')}${defaultDevice ? ` · ${defaultDevice.name}` : ''}`
-      : outputDevice
+      : selectedOutput
+        ? deviceLabel(selectedOutput, devices)
+        : outputDevice
+  const inputLabel = selectedInput
+    ? deviceLabel(selectedInput, inputDevices)
+    : t(
+        inputDeviceUid
+          ? 'settings.inputDeviceUnavailable'
+          : 'settings.inputDisabled'
+      )
   const deviceChanged =
     !!internal?.outputDevice &&
-    !!resolvedDevice &&
-    internal.outputDevice !== resolvedDevice
+    !!selectedOutput &&
+    (internal.outputDeviceUid && selectedOutput.uid
+      ? internal.outputDeviceUid !== selectedOutput.uid
+      : internal.outputDevice !== selectedOutput.name)
+  const inputChanged =
+    internal != null &&
+    (internal.requestedAudioInputChannels ?? 0) > 0 &&
+    (internal.audioInput?.uid ?? null) !== inputDeviceUid
   const rateChanged =
     internal?.appliedSampleRate != null &&
     internal.appliedSampleRate !== sampleRateSetting
+  const restartPending =
+    compact && (deviceChanged || inputChanged || rateChanged)
+  const restartHintId = `${deviceId}-restart`
 
   const audioFields = (
     <>
@@ -202,24 +273,48 @@ export function AudioSection({
         </Label>
         <div className="settings-field-control">
           <Select
-            value={outputDevice}
-            onValueChange={device => {
-              useSessionStore.getState().setOutputDevice(device)
-              flagSessionConfigChange()
+            value={outputSelection}
+            onValueChange={value => {
+              const selected =
+                value === SYSTEM_DEFAULT_DEVICE
+                  ? undefined
+                  : devices.find(
+                      device => (device.uid ?? device.name) === value
+                    )
+              const name =
+                value === SYSTEM_DEFAULT_DEVICE
+                  ? null
+                  : (selected?.name ?? value)
+              const uid = selected?.uid ?? null
+              useSessionStore
+                .getState()
+                .setOutputDevice(name ?? SYSTEM_DEFAULT_DEVICE)
+              useSettingsStore.getState().setOutputDeviceUid(uid)
               void updatePreferences({
-                outputDevice: device === SYSTEM_DEFAULT_DEVICE ? null : device,
+                outputDevice: name,
+                outputDeviceUid: uid,
               })
+              flagSessionConfigChange()
             }}
           >
             <SelectTrigger
               id={deviceId}
               aria-label={t('settings.outputDevice')}
               aria-describedby={
-                !compact && deviceChanged ? `${deviceId}-current` : undefined
+                restartPending
+                  ? restartHintId
+                  : !compact && deviceChanged
+                    ? `${deviceId}-current`
+                    : undefined
               }
               className="w-full min-w-0"
             >
-              <span className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-start">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-start">
+                {restartPending && (
+                  <span id={restartHintId} className="settings-audio-restart">
+                    {t('settings.audioPendingRestart')}
+                  </span>
+                )}
                 <span className="truncate" title={outputLabel}>
                   {outputLabel}
                 </span>
@@ -230,7 +325,7 @@ export function AudioSection({
                       projectChannels,
                       deviceChannels: selectedChannels,
                     })}
-                    className="flex shrink-0 items-center"
+                    className="ms-auto flex shrink-0 items-center"
                   >
                     <span
                       aria-hidden="true"
@@ -265,17 +360,20 @@ export function AudioSection({
               {devices.map(device => {
                 const deviceInsufficient =
                   device.maxOutputChannels < projectChannels
+                const label = deviceLabel(device, devices)
                 return (
                   <SelectItem
-                    key={device.name}
-                    value={device.name}
+                    key={device.uid ?? device.name}
+                    value={device.uid ?? device.name}
                     className={cn(
                       'pe-9',
                       deviceInsufficient && 'opacity-40 hover:opacity-60'
                     )}
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span className="truncate">{device.name}</span>
+                      <span className="truncate" title={label}>
+                        {label}
+                      </span>
                       <span
                         className={cn(
                           'shrink-0',
@@ -318,6 +416,93 @@ export function AudioSection({
         </div>
       </div>
       <div className="settings-field">
+        <Label htmlFor={inputId} className="settings-field-label">
+          {t('settings.inputDevice')}
+        </Label>
+        <div className="settings-field-control">
+          <Select
+            value={
+              inputDeviceUid
+                ? `${INPUT_UID_PREFIX}${inputDeviceUid}`
+                : INPUT_OFF
+            }
+            disabled={savingInput}
+            onValueChange={value => {
+              const uid =
+                value === INPUT_OFF
+                  ? null
+                  : value.slice(INPUT_UID_PREFIX.length)
+              setSavingInput(true)
+              void updatePreferences({ inputDeviceUid: uid }).then(saved => {
+                setSavingInput(false)
+                if (saved) {
+                  useSettingsStore.getState().setInputDeviceUid(uid)
+                  const snapshot = useSessionStore.getState().latestSnapshot
+                  if ((snapshot?.requestedAudioInputChannels ?? 0) > 0)
+                    flagSessionConfigChange()
+                } else {
+                  toast.error(t('settings.inputDeviceSaveFailed'))
+                }
+              })
+            }}
+          >
+            <SelectTrigger
+              id={inputId}
+              aria-label={t('settings.inputDevice')}
+              aria-describedby={compact ? undefined : `${inputId}-hint`}
+              className="w-full min-w-0"
+            >
+              <span className="truncate" title={inputLabel}>
+                {inputLabel}
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={INPUT_OFF}>
+                {t('settings.inputDisabled')}
+              </SelectItem>
+              {inputDevices.map(device => {
+                const label = deviceLabel(device, inputDevices)
+                return (
+                  <SelectItem
+                    key={device.uid}
+                    value={`${INPUT_UID_PREFIX}${device.uid}`}
+                    disabled={device.maxInputChannels === 0}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="truncate" title={label}>
+                        {label}
+                      </span>
+                      <span className="shrink-0 text-(--pnds-text-secondary)">
+                        {t('sidebar.deviceChannelCount', {
+                          channels: device.maxInputChannels,
+                        })}
+                      </span>
+                    </span>
+                  </SelectItem>
+                )
+              })}
+            </SelectContent>
+          </Select>
+          {!compact && (
+            <p id={`${inputId}-hint`} className="settings-field-difference">
+              {selectedInput?.maxInputChannels === 0
+                ? t('settings.inputDeviceRateUnavailable', {
+                    rate: formatSampleRate(sampleRateSetting),
+                  })
+                : t('settings.inputDeviceHint')}
+            </p>
+          )}
+          {!compact && inputChanged && (
+            <p className="settings-field-difference">
+              {t('settings.presentation.currentValue', {
+                value:
+                  internal?.audioInput?.name ?? t('settings.inputDisabled'),
+              })}
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="settings-field">
         <Label htmlFor={rateId} className="settings-field-label">
           {t('settings.sampleRate')}
         </Label>
@@ -334,7 +519,11 @@ export function AudioSection({
             <SelectTrigger
               id={rateId}
               aria-describedby={
-                !compact && rateChanged ? `${rateId}-current` : undefined
+                restartPending
+                  ? restartHintId
+                  : !compact && rateChanged
+                    ? `${rateId}-current`
+                    : undefined
               }
               className="w-full min-w-0"
             >
@@ -422,31 +611,6 @@ export function AudioSection({
           {audioFields}
         </SettingsGroup>
       )}
-      {compact &&
-        internal &&
-        (internal.outputDevice || internal.appliedSampleRate != null) && (
-          <div className="settings-notice">
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
-              {internal.outputDevice && (
-                <>
-                  <dt>{t('runtimeHealth.outputDevice')}</dt>
-                  <dd className="wrap-anywhere text-(--pnds-text)">
-                    {internal.outputDevice}
-                  </dd>
-                </>
-              )}
-              {internal.appliedSampleRate != null && (
-                <>
-                  <dt>{t('runtimeHealth.sampleRate')}</dt>
-                  <dd className="text-(--pnds-text)">
-                    {formatSampleRate(internal.appliedSampleRate)}
-                  </dd>
-                </>
-              )}
-            </dl>
-            <p className="mt-1">{t('settings.presentation.nextStart')}</p>
-          </div>
-        )}
     </section>
   )
 }

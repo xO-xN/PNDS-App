@@ -1,5 +1,6 @@
 //! Confirmed GitHub creation intents survive the gap before template backup can pin its merge.
 use super::*;
+use crate::types::AudioMode;
 use template_backup::{access_target, finish, persist_pending};
 
 const DATABASE: &str = "creator-github-uploads.json";
@@ -34,6 +35,8 @@ pub(super) struct InitialUpload {
     pub(super) head: String,
     #[serde(default)]
     scope: UploadScope,
+    #[serde(default)]
+    audio_mode: Option<AudioMode>,
     pub(super) repository: Option<GithubRepository>,
     #[serde(default)]
     pub(super) request_started: bool,
@@ -71,6 +74,10 @@ pub(super) struct PreparedInitialUpload {
 }
 
 impl InitialUpload {
+    fn mode(&self) -> AudioMode {
+        self.audio_mode.unwrap_or(AudioMode::Internal)
+    }
+
     pub(super) fn account_id(&self) -> &str {
         &self.target.account_id
     }
@@ -237,20 +244,25 @@ async fn upload_confirmed_version(
         return Err(GithubError::Conflict);
     }
     let confirmed_head = head.clone();
-    let project = blocking(move || {
-        let eligible = match scope {
-            UploadScope::InitialVersion => project.git.can_upload_initial_version(&confirmed_head),
-            UploadScope::SavedRoute => project.git.can_verify_template(&confirmed_head),
-        }
-        .map_err(git_error)?;
-        if !eligible {
+    let (project, mode) = blocking(move || {
+        if scope == UploadScope::InitialVersion
+            && !project
+                .git
+                .can_upload_initial_version(&confirmed_head)
+                .map_err(git_error)?
+        {
             return Err(GithubError::Unsupported);
         }
+        let mode = project
+            .git
+            .blank_template_mode(&confirmed_head)
+            .map_err(git_error)?
+            .ok_or(GithubError::Unsupported)?;
         project
             .git
             .require_shareable_route_history(&confirmed_head)
             .map_err(git_error)?;
-        Ok(project)
+        Ok((project, mode))
     })
     .await?;
 
@@ -261,6 +273,7 @@ async fn upload_confirmed_version(
         branch,
         head,
         scope,
+        audio_mode: Some(mode),
         repository: None,
         request_started: false,
     };
@@ -272,6 +285,7 @@ async fn upload_confirmed_version(
             | GithubError::Disconnected
             | GithubError::NotConfigured
             | GithubError::Authentication
+            | GithubError::RepositoryUnavailable
             | GithubError::TemplateBranchMismatch),
         ) => {
             sync.release_upload(app, &project.key)?;
@@ -295,8 +309,8 @@ async fn creation_access(app: &AppHandle, intent: &InitialUpload) -> Result<()> 
     {
         return Err(GithubError::AccessDenied);
     }
-    if intent.scope == UploadScope::SavedRoute {
-        auth.require_official_template_branch(&intent.branch)
+    if intent.scope == UploadScope::SavedRoute || intent.mode() != AudioMode::Internal {
+        auth.require_official_template_branch(intent.mode(), &intent.branch)
             .await?;
     }
     Ok(())
@@ -326,7 +340,13 @@ async fn create_repository(
     )
     .await?;
     let target = intent.target.clone();
-    let send = auth.generate_template(&access, &target.owner, &target.name, target.private);
+    let send = auth.generate_template(
+        &access,
+        intent.mode(),
+        &target.owner,
+        &target.name,
+        target.private,
+    );
     let repository = match dispatch_repository_creation(
         &mut intent,
         |before, started| {
@@ -659,6 +679,7 @@ mod tests {
             branch: "main".into(),
             head: "confirmed-commit".into(),
             scope: UploadScope::InitialVersion,
+            audio_mode: None,
             repository: None,
             request_started: false,
         };

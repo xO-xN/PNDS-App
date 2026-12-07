@@ -81,6 +81,9 @@ it('opens history with a collapsed search button and supports keyboard navigatio
   expect(
     within(history).queryByRole('button', { name: 'Close chat history' })
   ).not.toBeInTheDocument()
+  await user.hover(searchButton)
+  expect(searchButton).toHaveFocus()
+  expect(searchButton).toHaveAttribute('aria-expanded', 'true')
   await user.keyboard('{Enter}')
   const search = within(history).getByRole('searchbox', {
     name: 'Search chats',
@@ -120,7 +123,7 @@ it('opens history with a collapsed search button and supports keyboard navigatio
   expect(trigger).toHaveFocus()
 })
 
-it('expands and focuses search on mouse hover before any click', async () => {
+it('previews search on hover without interrupting row navigation and focuses it on click', async () => {
   const user = userEvent.setup()
   render(<AssistantChats identity="project" />)
   await user.click(screen.getByRole('button', { name: 'Chats' }))
@@ -128,12 +131,28 @@ it('expands and focuses search on mouse hover before any click', async () => {
   const searchButton = within(history).getByRole('button', {
     name: 'Search chats',
   })
+  const firstRow = within(history).getByRole('button', {
+    name: 'First question',
+  })
+  const secondRow = within(history).getByRole('button', {
+    name: 'Second question',
+  })
+  act(() => secondRow.focus())
   expect(searchButton).toHaveAttribute('aria-expanded', 'false')
   await user.hover(searchButton)
   expect(searchButton).toHaveAttribute('aria-expanded', 'true')
-  expect(
-    within(history).getByRole('searchbox', { name: 'Search chats' })
-  ).toHaveFocus()
+  expect(secondRow).toHaveFocus()
+  await user.keyboard('{ArrowDown}')
+  expect(firstRow).toHaveFocus()
+
+  await user.hover(firstRow)
+  expect(searchButton).toHaveAttribute('aria-expanded', 'false')
+  await user.hover(searchButton)
+  const search = within(history).getByRole('searchbox', {
+    name: 'Search chats',
+  })
+  await user.click(search)
+  expect(search).toHaveFocus()
   expect(useAssistantStore.getState().activeConversationId).toBe('second-chat')
 })
 
@@ -213,7 +232,9 @@ it('collapses empty search on blur and keeps a nonempty filter expanded', async 
   expect(searchButton).toHaveAttribute('aria-expanded', 'false')
   expect(within(history).queryByRole('searchbox')).not.toBeInTheDocument()
   await user.hover(searchButton)
+  expect(search).not.toHaveAccessibleDescription()
   await user.type(search, 'question')
+  expect(search).toHaveAccessibleDescription('2 chats')
   act(() =>
     within(history).getByRole('button', { name: 'First question' }).focus()
   )
@@ -225,6 +246,7 @@ it('collapses empty search on blur and keeps a nonempty filter expanded', async 
   )
   expect(search).toHaveFocus()
   expect(search).toHaveValue('')
+  expect(search).not.toHaveAccessibleDescription()
   expect(searchButton).toHaveAttribute('aria-expanded', 'true')
   await user.tab()
   expect(searchButton).toHaveAttribute('aria-expanded', 'false')
@@ -258,6 +280,27 @@ it('keeps IME Escape in search and closes history with a normal Escape', async (
   expect(screen.getByRole('searchbox')).toHaveValue('')
 })
 
+it('matches renamed chats across extra spaces and case while preserving the title', async () => {
+  const title = 'Score  Notes'
+  useAssistantStore.setState({ conversationTitles: { original: title } })
+  const user = userEvent.setup()
+  render(<AssistantChats identity="project" />)
+  await user.click(screen.getByRole('button', { name: 'Chats' }))
+  const history = screen.getByRole('dialog', { name: 'Chats' })
+  await user.hover(
+    within(history).getByRole('button', { name: 'Search chats' })
+  )
+  const search = within(history).getByRole('searchbox', {
+    name: 'Search chats',
+  })
+  fireEvent.change(search, { target: { value: ' score   NOTES ' } })
+
+  expect(search).toHaveAccessibleDescription('1 chat')
+  expect(
+    within(history).getByRole('button', { name: /^Score +Notes$/ })
+  ).toHaveAttribute('aria-label', title)
+})
+
 it('searches the full first question and selects a result without losing drafts', async () => {
   const longTitle =
     'A long first question with enough words to fill the whole visible title, ending in Obsidian'
@@ -279,6 +322,7 @@ it('searches the full first question and selects a result without losing drafts'
     name: 'Search chats',
   })
   await user.type(search, 'no match here')
+  expect(search).toHaveAccessibleDescription('0 chats')
   expect(
     within(history).queryAllByRole('button', { name: /^Delete chat / })
   ).toHaveLength(0)
@@ -287,6 +331,7 @@ it('searches the full first question and selects a result without losing drafts'
   expect(useAssistantStore.getState().activeConversationId).toBe('second-chat')
   await user.clear(search)
   await user.type(search, 'OBSIDIAN')
+  expect(search).toHaveAccessibleDescription('1 chat')
   expect(
     within(history).queryByRole('button', { name: 'Second question' })
   ).not.toBeInTheDocument()

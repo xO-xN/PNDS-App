@@ -45,7 +45,7 @@ export function TextEditor({
   onChange?: (text: string) => void
   readOnly?: boolean
   resetKey?: number
-  location?: { line: number } | null
+  location?: { line: number; column?: number } | null
   selectionAction?: { label: string; onSelect: () => void }
   statusContent?: ReactNode
 }) {
@@ -264,26 +264,28 @@ export function TextEditor({
         <div
           className="creation-editor-tools"
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === 'Escape') {
               event.preventDefault()
               setFindOpen(false)
               host.current?.querySelector<HTMLElement>('.cm-content')?.focus()
+            } else if (
+              event.key === 'Enter' &&
+              event.target === findInput.current
+            ) {
+              event.preventDefault()
+              next()
             }
           }}
         >
           <SearchField
             ref={findInput}
-            variant="secondary"
+            variant="inset"
+            size="sm"
             placeholder={t('creation.findText')}
             aria-label={t('creation.findText')}
             value={query}
             onValueChange={value => updateSearch(value, replacement)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                next()
-              }
-            }}
           />
           <Button size="sm" variant="outline" disabled={!query} onClick={next}>
             {t('creation.nextMatch')}

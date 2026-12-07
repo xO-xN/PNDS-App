@@ -66,7 +66,7 @@ pub fn describe(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{output_uid, output_uid_alive};
+pub(crate) use macos::{device_object, device_object_checked, output_uid, output_uid_alive};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -88,9 +88,17 @@ mod macos {
 
     fn word(
         object: u32,
-        mut property: AudioObjectPropertyAddress,
+        property: AudioObjectPropertyAddress,
         qualifier: Option<&*const CFString>,
     ) -> Option<u32> {
+        read_word(object, property, qualifier).ok()
+    }
+
+    fn read_word(
+        object: u32,
+        mut property: AudioObjectPropertyAddress,
+        qualifier: Option<&*const CFString>,
+    ) -> Result<u32, String> {
         let mut value = 0_u32;
         let mut size = 4_u32;
         let qualifier_size = qualifier.map_or(0, |_| std::mem::size_of::<*const CFString>() as u32);
@@ -108,7 +116,13 @@ mod macos {
                 NonNull::from(&mut value).cast(),
             )
         };
-        (status == 0 && size == 4).then_some(value)
+        if status == 0 && size == 4 {
+            Ok(value)
+        } else {
+            Err(format!(
+                "CoreAudio could not read the device property (OSStatus {status})"
+            ))
+        }
     }
 
     fn streams(object: u32) -> Option<Vec<u32>> {
@@ -167,10 +181,14 @@ mod macos {
         Some(device.id().ok()?.id().to_owned())
     }
 
-    fn output_object(uid: &str) -> Option<u32> {
+    pub(crate) fn device_object(uid: &str) -> Option<u32> {
+        device_object_checked(uid).ok().flatten()
+    }
+
+    pub(crate) fn device_object_checked(uid: &str) -> Result<Option<u32>, String> {
         let uid = CFString::from_str(uid);
         let uid_ptr: *const CFString = &*uid;
-        let object = word(
+        let object = read_word(
             kAudioObjectSystemObject as u32,
             address(
                 kAudioHardwarePropertyTranslateUIDToDevice,
@@ -178,11 +196,11 @@ mod macos {
             ),
             Some(&uid_ptr),
         )?;
-        (object != kAudioObjectUnknown).then_some(object)
+        Ok((object != kAudioObjectUnknown).then_some(object))
     }
 
     pub(crate) fn output_uid_alive(uid: &str) -> bool {
-        output_object(uid).is_some_and(|object| {
+        device_object(uid).is_some_and(|object| {
             word(
                 object,
                 address(
@@ -195,7 +213,7 @@ mod macos {
     }
 
     pub(super) fn audio_kind(name: Option<&str>) -> Option<AudioDeviceKind> {
-        let object = output_object(&output_uid(name)?)?;
+        let object = device_object(&output_uid(name)?)?;
         let transport = word(
             object,
             address(

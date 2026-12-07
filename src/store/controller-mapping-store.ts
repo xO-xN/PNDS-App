@@ -5,7 +5,9 @@ import { logger } from '@/lib/logger'
 import { updatePreferences } from '@/lib/preferences'
 import {
   commands,
+  type ControllerMappingRange,
   type ControllerMappingSnapshot,
+  type ControllerOscSettings,
   type Result,
 } from '@/lib/tauri-bindings'
 
@@ -20,6 +22,7 @@ export const useControllerMappingStore = create<ControllerMappingState>(() => ({
 }))
 
 let lastQueuedSave = 0
+let configurationUpdate = Promise.resolve(false)
 
 function persist(snapshot: ControllerMappingSnapshot) {
   lastQueuedSave = snapshot.saveRevision
@@ -58,6 +61,36 @@ export async function updateControllerMapping(
     logger.warn('Controller mapping command failed', { error: String(error) })
   }
   return false
+}
+
+export function configureControllerOsc(change: Partial<ControllerOscSettings>) {
+  // Each native call replaces the full settings, so merge after the preceding call.
+  configurationUpdate = configurationUpdate.then(() => {
+    const osc = useControllerMappingStore.getState().snapshot?.preferences.osc
+    if (!osc) return false
+    return updateControllerMapping(
+      commands.configureControllerOsc({
+        ...osc,
+        lanEnabled: osc.lanEnabled ?? false,
+        lanSenders: osc.lanSenders ?? [],
+        ...change,
+      })
+    )
+  })
+  return configurationUpdate
+}
+
+export function configureControllerMappingRange(
+  scope: string,
+  target: string,
+  range: ControllerMappingRange
+) {
+  configurationUpdate = configurationUpdate.then(() =>
+    updateControllerMapping(
+      commands.configureControllerMappingRange(scope, target, range)
+    )
+  )
+  return configurationUpdate
 }
 
 export function attachControllerMapping() {

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { onWindowFocus } from '@/lib/events'
 import type { NativeProjectTransport } from '@/lib/native-project-page'
-import { useKeyboardStore } from '@/store/keyboard-store'
+import { releaseCommandKey, useKeyboardStore } from '@/store/keyboard-store'
 import { isGuestFocusPayload } from './use-guest-focus-gate'
 
 /** The native document keeps the same meaningful-input and pointer-area gates
@@ -33,6 +33,9 @@ export function useNativeProjectFocus(
     if (typeof data.interacting === 'boolean')
       state.current.interacting = data.interacting
     if (typeof data.command === 'boolean') state.current.command = data.command
+    // The focus gate can also suppress the peek while Command is still down.
+    // Only a release reported by AppKit retires the native selection reveal.
+    if (data.command === false) releaseCommandKey()
     if (typeof data.pointerInside === 'boolean') {
       if (leave.current !== null) window.clearTimeout(leave.current)
       leave.current = null

@@ -1,23 +1,34 @@
 # 浏览器参与与演奏入口
 
-## 浏览器演奏接入协议 1
+## 工程直连
 
-池主的公共 LAN 入口与工程实际 performer 端口分开。`GET /` 显示当前工程和演出，空闲时显示等待。`GET /__pnds/participation` 提供 `protocolVersion: 1`，兼容演出附带 `browserParticipation: 1`。未适配工程显示提示。
+池主在底栏分享本次就绪演出的完整工程演奏地址。创作模式在测试就绪后分享同一类地址。复制和扫码使用同一个 URL，设备直接打开工程的 performer 页。演奏者按工程自己的加入、席位和恢复规则进入。地址使用实际监听端口。可信 HTTPS 生效时沿用配置生效的完整地址。
 
-App 使用所选 LAN IPv4，排除已识别的 VPN 接口。只有一个可用地址时自动选择，有多个且无有效选择时由用户选择。公共入口优先使用上次端口，冲突时重新分配并公布完整地址。Host 核验 health 转发后开放接入。故障通过 `clientEntryError` 报告，关闭 HTTP／WS 转发，本地工程和音频继续运行。关闭后重新启动入口可恢复。停止工程撤销转发，仍在线的入口可报告 `performance: null`。
+从 beta.6 起，现场池主和池客须一起升级。旧公共等待页、共享代理及原公共链接已退役。已有可用直连地址的旧工程仍可供浏览器演奏。
 
-1. 用户确认后，入口发送 `POST /__pnds/enter/<hostId>/<projectId>/<performanceId>`。当前兼容演出返回 303 到 `/__pnds/run/<opaque-grant>/`，过期确认返回 409。grant 只用于该次演出，Stop 或换演出即撤销 grant 和活动隧道。
-2. 工程先加载 `./__pnds/context.js`，从 `globalThis.PNDS_PARTICIPATION` 读取 `protocolVersion`、`hostId`、`projectId`、`performanceId`、`basePath`、`storagePrefix`、`resource(relative)`、`storageKey(key)` 和 `socketOptions`。用 `io(location.origin, {...context.socketOptions})` 连接。
-3. 页面、资源、Worker 的加载与 fetch、Socket.IO polling 与 WebSocket 均使用确认前缀。工程用 `resource(relative)` 解析资源，Worker 按自身脚本 URL 解析。Host 核验后移除前缀再转发。已确认的原生页使用同一上下文，base 为 `/`。独立运行的 Blank 没有 Host 上下文。
-4. 长期浏览器键使用 `pnds:<hostId>:<projectId>:`，跨演出复用。该命名空间仅区分工程数据。存储是否共享取决于 origin、浏览器配置和图标实例。
+## 原生池客直连
 
-必需资源和初始化完成后调用 `reportPrepared()`。它保存 `preparation`，触发 `pnds:prepared` 并向同源 parent 发送 `{type:'pnds:prepared',protocolVersion:1,hostId,projectId,performanceId,resourceScope:'page'}`。Blank 在演奏者获接纳且 claim 保存后报告。
+Bonjour 广告及手动核验使用池主地址。该地址的 `GET /__pnds/participation` 提供协议版本 `2`，包括池主身份、角色和当前演出。空闲节点返回 `performance: null`。演出描述包含工程身份、演出身份、工程名和邀请 URL。支持原生接入或池客投影时另提供 `nativePerformerUrl` 或 `venueUrl`。演出身份在每次运行生成。池客明确确认后才打开谱面。
 
-必需资源或初始化失败时调用 `reportPreparationFailed()`。它保存 `preparationFailure`，发送同样身份字段的 `pnds:preparation-failed`。准备前的缺失脚本、致命初始化错误和未处理的初始化拒绝会自动报告。Host 核验候选窗口、三项身份和最新演出后替换页面。失败或取消保留当前页，重试创建新候选。Stop、失联或发现新演出时保留已打开文档。
+`scoreServer.directParticipation: 1` 声明工程支持原生池客。App 通过环境变量 `PNDS_PARTICIPATION_RUN_ID` 注入本次演出身份。工程的实际 performer 监听器只在就绪时于 `GET /__pnds/performance` 返回 JSON `{"performanceId":"<当前演出身份>"}`。携带 `X-PNDS-Performance-Id` 的页面、资源、polling 和 WebSocket 请求须匹配当前演出。发生冲突时拒绝请求。普通浏览器请求可省略该头。
+
+原生池客保留本机私有 WebView 来源，再直达已核验的工程。工程可在演奏页加载 `./__pnds/context.js`，读取 `globalThis.PNDS_PARTICIPATION` 中的 `hostId`、`projectId`、`performanceId`、`storageKey(key)` 与 `socketOptions`，并按页面初始化结果调用 `reportPrepared()` 或 `reportPreparationFailed()`。原生页面的资源基路径为 `/`。浏览器页按没有此上下文的路径运行，工程可提供同一路由的空脚本。
+
+暂时无法查询状态时，原生池客保留现有页面及仍工作的连接。确认停演、换场或换池主后撤销旧场次接入。留在原页的自主演奏继续遵守工程规则。新场次需明确确认。缺少核验支持的工程显示「工程需要适配」。
+
+## 池客投影
+
+`scoreServer.clientProjection: 1` 声明工程为池主和池客提供同一个投影面。操作员点击「投影开演」后，App 从实际 performer 监听器加载 `/__pnds/venue?surface=venue&pndsPerformanceId=<演出身份>`。池主通过回环地址连接本机工程，池客通过已核验的池主地址连接。工程在提供页面和建立实时连接时均核对演出身份。
+
+投影面读取观众状态并自动绘制，App 处理窗口和输入，工程在 monitor 提供指挥、录制和媒体采集。投影无需加入演奏或占用席位。
+
+投影面准备好本场初始画面后，通过 `window.parent.postMessage()` 发送 `{type:'pnds:venue-ready', performanceId}`。有效的空场画面也可以报告就绪。App 核对当前页面、来源和演出身份后，从简介切换到投影面。十秒内未就绪时保留简介，主窗口显示「重试投影」。
+
+建立和丢失连接时通过 `window.parent.postMessage()` 报告 `{type:'pnds:venue-connection', performanceId, connected}`。连接状态用于跟踪实时连接。临时失联保留已展示的投影面，待连接恢复。池客二维码在查询失败且观众连接同时中断时撤下。确认停演或换选先回待机。
 
 ## 完整 performer URL 与可信 HTTPS
 
-证书、域名与端口配置见 [HTTPS](./https.md)。普通 LAN 演奏用上面的浏览器接入协议。
+证书、域名与端口配置见 [HTTPS](./https.md)。普通 LAN 演奏使用工程的实际 performer 监听器。
 
 ### 变量与能力声明
 
@@ -27,7 +38,7 @@ App 使用所选 LAN IPv4，排除已识别的 VPN 接口。只有一个可用�
 
 ### 工程身份与入口接入上下文
 
-入口绑定 `manifest.id` 和当前演出。页面角色由服务端确定。使用 `__config.js` 时由服务端提供 `role`，共享外部端口不可用于判断角色。monitor 使用工程内部监听器。工程管理演奏者[接纳与恢复](../modules/players.md)。
+池主核验使用根据实际工程目录生成的工程身份。工程 health 的 `projectId` 使用 `manifest.id`。页面角色由服务端确定。使用 `__config.js` 时由服务端提供 `role`。monitor 使用工程内部监听器。工程管理演奏者[接纳与恢复](../modules/players.md)。
 
 ### claim token 与 origin
 
@@ -35,7 +46,7 @@ claim token 按浏览器 origin 存在 localStorage。协议、域名或端口�
 
 ### 故障、重试与隔离
 
-绑定、材料校验或网关创建失败时，本次启动失败。工程就绪后 10 秒内未探测成功，或入口在运行中失效时，入口报错并保留 URL，本地服务与音频继续运行。手动重启演出恢复，配置改动在下次启动生效。结束演出关闭其入口，旧邀请无法进入新演出。
+绑定、材料校验或网关创建失败时，本次启动失败。工程就绪后 10 秒内未探测成功，或入口在运行中失效时，入口报错并保留 URL，本地服务与音频继续运行。手动重启演出恢复，配置改动在下次启动生效。结束演出关闭本次服务并撤销原生接入。复用同一浏览器地址时，设备按工程自己的加入规则处理。
 
 ## 演奏端连接名册
 

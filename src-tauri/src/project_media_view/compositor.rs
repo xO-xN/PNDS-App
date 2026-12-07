@@ -36,6 +36,18 @@ pub(crate) fn shell_frame(parent: &NSView, shell: &NSView, viewport: Option<(f64
     unsafe { msg_send![parent,convertRect:content,fromView:shell] }
 }
 
+pub(crate) fn paint_frame(mut frame: NSRect, flipped: bool) -> NSRect {
+    // WebKit truncates fractional view dimensions to whole points. Grow the
+    // trailing edges beneath the shell so the page fills its entire opening.
+    let height = frame.size.height.ceil();
+    if !flipped {
+        frame.origin.y -= height - frame.size.height;
+    }
+    frame.size.width = frame.size.width.ceil();
+    frame.size.height = height;
+    frame
+}
+
 pub(crate) fn place_below_shell(page: &NSView, shell: &NSView) -> Result<f64, String> {
     let page_layer: Option<Retained<AnyObject>> = unsafe { msg_send![page, layer] };
     let shell_layer: Option<Retained<AnyObject>> = unsafe { msg_send![shell, layer] };

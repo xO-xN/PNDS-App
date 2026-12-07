@@ -2,25 +2,19 @@
 
 The product decisions are in [the approved specification](../plans/v1.7.0-beta.2-performance-roles-spec.md) and [ADR-0014](../adr/0014-performance-roles.md). Creation continuation still follows [ADR-0007](../adr/0007-mode-switch-ends-performance.md).
 
-## Confirmed v1.7.0-beta.3 design (2026-11-09)
+## 演出工程侧栏（2026-12-04）
 
-[The v1.7.0-beta.3 specification](../plans/v1.7.0-beta.3-browser-participation-spec.md), published as [#294](https://github.com/xO-xN/PNDS-App/issues/294) with `ready-for-agent`, and [ADR-0017](../adr/0017-stable-browser-performance-entry.md) revise the intended lifecycle of loaded scores. Both browser performers and the native Client share one public URL, discover the same Host's new project and require one explicit entry action; the native view retains its private per-Host/project source. Loss of contact, an ended run or changed metadata must not destroy an already loaded score; network admission and the running document have separate ownership. A new entry confirmation never authorizes an old document to contact the replacement performance. Failed explicit project switches retain the original document instance until the replacement succeeds. The [discussion record](../plans/2026-11-09-browser-participation.md) retains source baselines and prior investigation.
+文件夹入口位于身份栏与工程列表之间。展开后，相邻名称间距为 20px，名称宽度上限为 132px；完整单词自身超宽时允许扩展。选中项按实际尺寸居中。池主工程卡与池客节点卡共用 56px 行高、12px 圆角、20px 水平外边距和 4px 行间距。节点名称与状态作为两行整体居中。同一列表内按工程 ID 合并已安装工程包，可编辑目录独立显示。卡面仅在有多个版本时常驻显示待加载版本与下拉箭头。右键指向的工程卡可直接移除，多版本卡通过「移除版本」子菜单选择具体版本。打开右键菜单保持原选择，只有明确打开工程时才需要预检。卡片共用移动选中面，运行标记跟随会话工程。文件夹管理、工程菜单和拖放仍通过相同的工程索引处理。池主可从左缘或按住 Cmd 呼出工程侧栏。[文件夹键盘操作](./keyboard-shortcuts.md#performance-folder-browser)
 
-Normal performance shows only project content, with no persistent Leave button or connection bar; native management remains in the App sidebar. ASBS part-resource prefetch is a companion adaptation to preserve complete local scrolling after Host loss. The public entry remains accessible while the App is in Creation or Client mode, but advertises no public performance and does not expose Creation tests. The native document and discovery revision is implemented by #300; its ownership and verification rules are described in [native-client-continuity.md](./native-client-continuity.md). Browser entry and switching are tracked separately.
+文件夹行与上方身份栏相隔 12px，与下方工程列表相隔 8px，收起和展开时使用同一组间距。文件夹标题和展开列表中的名称共用 13px 字号、550 字重和 20px 行高。工具标题使用扳手，主页和自建文件夹使用单文件夹图标。鼠标进入文件夹栏即展开选择器，键盘焦点保留在原控件。每个名称右侧留出 6px 显示该文件夹的工程卡数，空文件夹显示 0，同一工程包的多个版本按一张卡计。点击列表外确认时，所选名称从列表中的位置移回标题，点击目标保有焦点。开启减少动态效果后，名称直接就位。
 
-The public root document declares `viewport-fit=cover`; a project's own viewport
-meta cannot expand an outer Safari document that is still inset. Current,
-candidate and retiring score frames keep fixed zero-inset bounds with no safe-area
-padding. Only entry management content and its floating switch panel avoid the
-safe area, retaining keyboard focus, browser zoom and text selection. Project
-documents own their internal touch and long-press rules; entry chrome does not
-apply a global gesture or selection block. See WebKit's
-[edge-to-edge viewport guidance](https://webkit.org/blog/7929/designing-websites-for-iphone-x/).
-The public HTTP regression verifies the delivered meta, and the owned WebKit
-browser fixture measures the actual frame and child viewport. A desktop fixture
-does not certify an iPhone's landscape safe area; that remains a device check.
+展开后，主页、自建文件夹和工具首尾相接。点选相邻名称、拖动、横向滚动或按左右方向键都可以连续跨过首尾，只有主页和工具时也可以双向循环。每个文件夹只向辅助技术提供一个标签。
 
-The follow-up design also removes the Host sidebar's local-performance information card. Its public URL, copy action, QR, entry failure and applied-port diagnostics move to the bottom network control. Removing that presentation must not change listener ownership, activity admission or loaded-document lifetime, and entry faults must remain discoverable. The current `HostClientAddress` layout described below is retained as implementation history until this migration is implemented.
+文件夹列表两侧的名称用渐变遮罩和文字阴影虚化。验收时在 macOS 窗口中用鼠标依次切换主页、自建文件夹和工具，检查左右相邻名称的上沿。WKWebView 的网页快照可能漏掉系统窗口截图可见的紫线。
+
+## Beta.6 participation
+
+Phones and tablets open the actual performer URL from the network popover. Native Clients use Bonjour or a manual control address, verify the selected Host and confirm the performance before opening the score. The Client's share and projection selection is independent of its active document. The projection window keeps its native geometry when the operator changes performance roles. [Engineering contract](./browser-participation.md)
 
 ## Role ownership
 
@@ -50,17 +44,15 @@ describe the bottom Host button and the new-performance reveal.
 
 The idle Host welcome reuses `WelcomeScreen` inside `desktop-performance-main`, preserving its floating icon, three ripple rings, original first-use hints and `PreflightDock` update notice. An unnamed Host still shows this welcome while the sidebar retains the explicit naming gate; a named Host's project and folder selection continues through `ReadmePanel`. The Client welcome uses `participation-main--reading`, which reserves the sidebar through its own logical padding. The full-width Client score uses `participation-main--live`, reaching both inline edges and leaving only the 50px bottom bar.
 
-The shared Radix dropdown owns keyboard navigation, focus restoration and its Portal menu. The current role and its chevron open the menu. Each menu item shows the role, its responsibility and a check for the current choice. Selecting the current role closes the menu. The nonpersistent `roleMenuOpen` and `roleSwitchPending` facts keep the hover sidebar present while its Portal menu or Client cleanup owns the interaction; physical keyboard focus on the role trigger also keeps the hover sidebar visible after Escape restores the trigger; repeated native facts selecting the same role preserve those facts. Switching from Client still awaits native cleanup and rechecks activity before committing. Close, blur, unmount and role reset invalidate a pending switch, so a late cleanup reply cannot restore an obsolete role choice. The existing session Enter shortcut yields to the trigger and open menu, preventing keyboard selection from starting a project. Client pages support the same Cmd sidebar peek as a running local Host.
+Click the current role or its chevron to open the shared Radix dropdown. The menu supports arrow keys, Enter and Escape. The trigger is outside the Tab sequence. Clicking, dismissing the menu and changing roles leave focus off the trigger. Each menu item shows the role, its responsibility and a check for the current choice. Selecting the current role closes the menu. The nonpersistent `roleMenuOpen` and `roleSwitchPending` facts keep the hover sidebar present while its Portal menu or Client cleanup owns the interaction. Repeated native facts selecting the same role preserve those facts. Switching from Client awaits native cleanup and rechecks activity before committing. Close, blur, unmount and role reset invalidate a pending switch, so a late cleanup reply cannot restore an obsolete role choice. The session Enter shortcut yields to the open menu. Client pages support the same Cmd sidebar peek as a running local Host.
 
 The current role and chevron sit at the logical start of the 40px row, with the local node name immediately beside them. The role and node name use 18px type. The dropdown aligns with the start of the role trigger. The node name is read-only text with directional isolation, ellipsis and a complete title for clipped names. First-time naming and Settings provide the editing entry points.
 
-The role trigger resets the browser's native outline so pointer-driven focus restoration leaves no black frame. The shared `pnds-focus-ring:focus-visible` rule still provides the keyboard focus outline; actual focus restoration continues to keep keyboard navigation and the hover sidebar working.
-
 The role trigger and dropdown choices place a decorative 20px SVG before the role label. Host uses the App icon's disc and outer ring in the same blue. The ring shares the Welcome page's 4.2-second expanding fade, with a static ring when reduced motion is requested. Client uses the App icon's four dots in a diamond, following the theme text color for visibility on dark surfaces. These icons are hidden from assistive technology because the visible role labels already name each choice.
 
-The fixed Host folder header sits between the identity row and the project scroller. It displays a decorative Folder icon and the current `folderDisplayName` in 13px/550 type at the logical start. A long name truncates within its space and retains the complete title. Home and Utilities use localized names. The project scroller contains the 57px numbered project rows and the import action for folders that allow it. Local performance entry details are available in the bottom network control.
+The fixed Host folder header sits between the identity row and the project scroller. It displays a decorative Folder icon and the current `folderDisplayName` in 13px/550 type at the logical start. A long name truncates within its space and retains the complete title. Home and Utilities use localized names. The project scroller contains the 56px numbered project rows and the import action for folders that allow it. Local performance entry details are available in the bottom network control.
 
-The manual tab group sits at the logical end of the same header. It contains Home, the actual user folders and Utilities. Its width is capped so the current title and tabs share the row. Folder creation, renaming, export, deletion, ordering and persisted membership use the existing context menus and drag behavior. During a project drag, the temporary folder choices extend from the header toward the main area. Home and Utilities retain their protected behavior.
+The manual tab group sits at the logical end of the same header. It contains Home, the actual user folders and Utilities. Its width is capped so the current title and tabs share the row. Folder creation, renaming, export, deletion, ordering and persisted membership use the existing context menus and drag behavior. Dragging a project exposes Home and user folders as drop targets directly in this row. Holding the card at either edge scrolls through the folders while the source project list stays in place. Home and Utilities retain their protected behavior.
 
 The Host project list follows horizontal two-finger movement, including in empty folders. The adjacent folder appears from the opposite edge as the current list moves. Both lists share the same horizontal offset, including while settling after release. A displacement of at least one quarter of the list width (minimum 48 px) completes the switch. A shorter swipe restores the current list and moves the preview offscreen. The header stays in place and browsing preserves membership. Folder order wraps as it does with Cmd+Left/Right, with traversal mirrored in RTL.
 
@@ -87,11 +79,11 @@ over-160-byte UTF-8 and control-character values before installing an identity.
 
 The native role admission mutex covers the Host start admission and Client inspection's initial publication. It is released before network I/O. The Client uses only the complete HTTP LAN IP address and port advertised by the App-owned Host entry. It does not guess a port from a bare IP, follow metadata redirects, resolve arbitrary network targets or start a project/audio process.
 
-Inspection loads only bounded public metadata. Joining rechecks the same Host/project/performance before creating a page source. Every page, asset, polling request and WebSocket upgrade carries all three confirmed identity headers. The musical payload remains opaque. A changed performance is never adopted by an old confirmation.
+Inspection loads bounded control metadata. Joining rechecks the same Host, project and performance before verifying the actual performer listener. The Client-local transport sends the confirmed identity headers on pages, assets, polling and WebSocket upgrades. The musical payload remains opaque. Each new performance requires its own confirmation.
 
 Metadata inspection distinguishes temporary failure from a rejected response. Network errors, HTTP 408/429 and 5xx use `participation.errors.unavailable`; an already open score retains the same page and proxy while disconnected and can recover only when the same context is verified. Other non-200 statuses, malformed JSON, a missing/invalid version or invalid v1 fields use `participation.errors.invalidMetadata`. Only an explicit unsupported numeric `protocolVersion` uses `participation.errors.incompatible`; inspect that version before decoding v1 fields so a future schema is not misreported as corrupt v1 data. Metadata remains bounded to 64 KiB. Technical details retain the HTTP status/path, JSON error category/location or invalid field name without copying response bodies or field values. The two languages keep those diagnostics in the existing closed disclosure and Retry performs inspection, never automatic joining.
 
-Polling retains the loaded document and its source across unavailability, rejected metadata, verified Stop and candidate changes. Network admission is suspended and active HTTP/WebSocket connections are closed independently from the bound source and native document. Only an exact match for the separately stored confirmed Host/project/performance can resume after a transient or metadata failure; a verified Stop/change permanently retires that authorization. Discovery continues and publishes the latest candidate without loading or joining it. The original Host identity remains pinned when an address advertises another Host. Explicit Leave and deliberate two-click Refresh retain their cleanup ownership; automatic discovery never invokes either. See [native-client-continuity.md](./native-client-continuity.md). Optional acceptance feedback is not inferred from page load: the current Host protocol omits a correlatable participant roster, so the sidebar reports “score opened / connection status not provided.”
+Polling keeps a loaded document and healthy data connection across temporary unavailability or malformed control metadata. Once the Host confirms Stop or a replacement, the Client retires old admission and closes the associated connections. The document remains available for the project’s offline behavior until the operator leaves or confirms another performance. Explicit Leave and the two-click Refresh preserve their existing ownership. [Native Client continuity](./native-client-continuity.md)
 
 Refresh is one operation epoch across old-source release, metadata recheck and source recreation. Cancellation during any asynchronous part prevents recreation. Shutdown waits for the private proxy runtime to acknowledge destruction. A timeout retains the proxy and a `cleanupFailed` fact; role changes stay locked and Leave retries cleanup. Polling cannot turn an uncertain cleanup back into Open. The frontend also fences
 page-bearing event/poll facts while an explicit Leave or Refresh intent is pending:
@@ -100,50 +92,17 @@ revision comparison alone cannot authorize remounting the retired page. Only the
 owned final command reply can publish a refreshed page. A new main WebView still
 restores native facts normally.
 
-## Host entry and confirmed contexts
+## Host control and performance identity
 
-`SessionManager` owns a separate plain HTTP LAN participation entry. It reuses
-its durable preferred port when available, otherwise binds an actual alternative
-without stopping the other listener (see [port ownership](./ports.md)).
-`SessionSnapshot.clientEntryUrl` publishes the actual bound
-address. Phone performer URLs, HTTPS gateways and monitor routes retain their
-existing responsibilities. The listener survives a stopped run so
-`GET /__pnds/participation` can report an online Host with `performance: null`.
-No project path, log or administrative snapshot is exposed.
+`SessionManager` owns the LAN control endpoint and publishes its bound address for native discovery. It can report an idle Host between performances. The saved Host ID is independent of node name or IP. Project identity uses the Host ID and canonical project directory and filesystem identity. Every start has a distinct random performance ID. The active project receives the ID and checks it on its direct connections.
 
-The entry health probe first reads the public `/__pnds/participation` route,
-using the same bounded parser as a remote Client. It verifies the advertised
-Host, project and performance before checking the context-gated health route.
-Both requests bypass system proxies and refuse redirects. The public listener
-reserves bounded capacity for connections from the Host's own address.
-During a run, one transient probe failure keeps forwarding active. Three
-consecutive transient failures, a listener failure or an invalid or mismatched
-response suspend the entry and publish the failure details while the local
-performance continues. Explicit Stop and restart recover a suspended entry.
-See [run verification ownership](./stable-performance-entry.md#run-verification-ownership).
-
-The Host ID is a saved random identity, independent of node name or IP. Project
-identity hashes the Host ID, canonical directory and physical filesystem
-identity; equal manifest IDs and replacement copies do not share admission.
-Each ready run gets a new random performance ID. A saved node-name change
-updates metadata on the same listener when the LAN interface is unchanged.
-
-The Host checks `X-PNDS-Host-Id`, `X-PNDS-Project-Id` and
-`X-PNDS-Performance-Id` before any project page/resource/polling/upgrade request.
-Stop and replacement revoke the context and destroy the old forwarding runtime,
-including upgraded tunnels, before the score-server port can be reused. The
-shared forwarding implementation denies the reserved recording-management
-namespace; a remote Client cannot gain Host access merely because the proxy's
-upstream connection is loopback.
-
-Application startup and role selection do not prewarm scsynth. Only explicit
-local Internal runs boot it, with the existing CoreAudio settling delay and
-transient-crash retries. None, External and Client participation launch no
-App-managed audio engine. Device inspection remains read-only.
+The native Client joins after a fresh project proof and Host recheck. Temporary status failure keeps the healthy data connection. Stop and replacement revoke old admission before a different run can use it. The Client-local broker denies recording management. The Host continues to own its actual local monitor, conductor controls, recording and capture. [Control address lifecycle](./stable-performance-entry.md)
 
 ## Stable isolated page sources
 
 The proxy listens only on `127.0.0.1`. Its browser URL uses `pnds-<first 32 hex characters of SHA-256(hostId + newline + projectId)>.localhost` and a durable per-pair port. This derivation and `client-origins.json` are recovery interfaces. The hostname isolates ordinary host-only cookies; the full origin isolates localStorage/IndexedDB. Distinct Host/project pairs never intentionally share an origin. Project/Host identity fields reject control characters before deriving this key.
+
+Managed Classic grants conductor control to the App's native Monitor and Projection pages through their verified loopback source. The native source supplies the reserved monitor header. The ordinary Client and HTTPS transports drop incoming values for that header.
 
 Host identity installation stages and syncs the complete random ID, installs it
 without replacing a concurrent writer, then syncs the directory. First use records
@@ -243,7 +202,7 @@ The 2026-11-04 layout B and `lastPerformanceRole` integration passed the final `
 
 A temporary static browser harness rendered the real Sidebar with production CSS at 1280×720 across four themes, Chinese/English, RTL and long names. Computed role text was 16px/600 and node text 16px/300; baseline measurements aligned role text and card start at x=38, and node/card end at x=332. The bottom controls remained outside the independent scrolling region, `FolderSwitch` reported `data-side="top"`, and Escape restored trigger focus. This is component/browser evidence, not native window, network or media acceptance. See [the review record](../prototypes/performance-roles-1.7.1-review.md).
 
-The public coordinator tests connect its actual loopback origin through the actual Host entry to a real TCP project fixture, including HTTP and upgraded transport, context rejection, Stop/restart, delayed inspection/refresh cancellation and manual rejoin. UI coverage for the revised presentation must exercise dropdown role choice, focus and cancellation, activity and native menu guards, read-only node names, Portal sidebar retention and Client-to-Creation cleanup through the ordinary command bridge.
+The coordinator tests connect its actual loopback origin to a real TCP project after control verification, including HTTP and upgraded transport, context rejection, Stop/restart, delayed inspection/refresh cancellation and manual rejoin. UI coverage for the revised presentation must exercise dropdown role choice, focus and cancellation, activity and native menu guards, read-only node names, Portal sidebar retention and Client-to-Creation cleanup through the ordinary command bridge.
 
 The 2026-11-03 dropdown revision passed `npm run check:all`. Targeted component and sidebar regressions also cover the original folder dropdown: only role-trigger focus adds a new retention hold, so selecting a folder still retracts the sidebar. A trigger → Portal menu → outside pointer path verifies that React Portal event bubbling cannot latch the old hover state. The actual React role component and production CSS were checked in a temporary static browser harness across four themes, Chinese/English, RTL and long names; computed text is the same system family and 13px, with weights 600/300. That harness uses synthetic state and a command stub, and does not certify native App or media behavior.
 

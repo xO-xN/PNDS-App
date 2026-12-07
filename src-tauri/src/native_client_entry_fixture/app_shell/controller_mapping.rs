@@ -36,6 +36,30 @@ pub(super) async fn await_shell(app: &AppHandle, source: &str) {
     }
 }
 
+async fn edit_range_fields(app: &AppHandle, selector: &str, values: Value) {
+    await_shell(
+        app,
+        &format!("JSON.stringify(!!document.querySelector({selector:?}))"),
+    )
+    .await;
+    shell(
+        app,
+        &format!(
+            r#"(() => {{
+              const form = document.querySelector({selector:?});
+              form.elements.targetMax.focus();
+              const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+              for (const [name, value] of Object.entries({values})) {{
+                const field = form.elements[name];
+                setValue.call(field, String(value));
+                field.dispatchEvent(new Event('input', {{bubbles:true}}));
+              }}
+            }})();JSON.stringify(true)"#
+        ),
+    )
+    .await;
+}
+
 async fn await_score(app: &AppHandle, source: &str) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -115,7 +139,7 @@ pub(super) async fn enable_osc(app: &AppHandle) -> u16 {
     drop(probe_socket);
     await_shell(
         app,
-        "JSON.stringify(!!document.querySelector('.desktop-controller-mapping:not(:disabled)'))",
+        "JSON.stringify(!!document.querySelector('.desktop-controller-mapping .desktop-controller-label')?.getClientRects().length)",
     )
     .await;
     shell(
@@ -125,17 +149,28 @@ pub(super) async fn enable_osc(app: &AppHandle) -> u16 {
     .await;
     await_shell(
         app,
-        "JSON.stringify(!!document.querySelector('#controller-osc-port'))",
+        "JSON.stringify(!!document.querySelector('#controller-osc-port:enabled'))",
     )
     .await;
-    shell(app, &format!("(() => {{const input = document.querySelector('#controller-osc-port');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,{port:?});input.dispatchEvent(new Event('input', {{bubbles:true}}));document.querySelector('#controller-osc-enabled').click()}})();JSON.stringify(true)")).await;
-    await_shell(app, &format!("JSON.stringify(document.querySelector('#controller-osc-port').value==='{port}' && document.querySelector('#controller-osc-enabled').getAttribute('aria-checked')==='true')")).await;
-    shell(app, "document.querySelector('#controller-osc-settings button[type=submit]').click();JSON.stringify(true)").await;
+    shell(app, &format!("(() => {{const input = document.querySelector('#controller-osc-port');input.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,{port:?});input.dispatchEvent(new Event('input', {{bubbles:true}}))}})();JSON.stringify(true)")).await;
+    shell(
+        app,
+        "document.querySelector('#controller-osc-port').blur();JSON.stringify(true)",
+    )
+    .await;
     await_shell(
         app,
-        "JSON.stringify(globalThis.fixtureControllerSnapshot()?.preferences.osc.enabled === true)",
+        &format!(
+            "JSON.stringify(globalThis.fixtureControllerSnapshot()?.preferences.osc.port==={port})"
+        ),
     )
     .await;
+    shell(
+        app,
+        "document.querySelector('#controller-osc-enabled').click();JSON.stringify(true)",
+    )
+    .await;
+    await_shell(app, &format!("JSON.stringify(globalThis.fixtureControllerSnapshot()?.preferences.osc.enabled===true && globalThis.fixtureControllerSnapshot()?.preferences.osc.port==={port})")).await;
     send("/wire-test", port);
     await_shell(
         app,

@@ -192,6 +192,21 @@ async fn result(app: &AppHandle) -> Value {
     client_score(app, "JSON.stringify({actions:fixtureControllerActions, token:fixtureToken, timeOrigin:performance.timeOrigin})").await
 }
 
+async fn wait_for_score_input(app: &AppHandle) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = result(app).await;
+        if state["nativeVisibility"]["rightHitsScore"] == true {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Client input did not return: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
 async fn act(app: &AppHandle, port: u16, actions: u32) -> Value {
     send("/client-action", port);
     wait_score(
@@ -218,6 +233,7 @@ async fn learn_action(app: &AppHandle, port: u16) {
         "JSON.stringify(!!document.querySelector('[data-pnds-controller-layer]'))",
     )
     .await;
+    wait_for_score_input(app).await;
     client_score_view::fixture_click(app.clone(), 0.66)
         .await
         .unwrap();
@@ -313,6 +329,66 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     .await;
     inspect(&app, &relay.address).await;
     wait_join(&app).await;
+    client_score(
+        &app,
+        r#"(() => {
+        const backdrop = document.createElement('div');
+        backdrop.style = 'position:fixed;inset:0;background:#00ff80;pointer-events:none';
+        document.body.append(backdrop);
+        globalThis.fixtureBackdrop = backdrop;
+    })();JSON.stringify(true)"#,
+    )
+    .await;
+    // A half-point Client surface exposes WebKit's whole-point viewport
+    // rounding on Retina. Sample its last pixel before the footer.
+    let seam = shell(
+        &app,
+        r#"(() => {
+          const frame = document.querySelector('[data-app-frame]');
+          frame.style.setProperty('--desktop-bar-height', '50.5px');
+          const footer = document.querySelector('.desktop-bar');
+          return JSON.stringify([innerWidth / 2, footer.getBoundingClientRect().top, devicePixelRatio]);
+        })()"#,
+    )
+    .await;
+    let x = seam[0].as_f64().unwrap();
+    let top = seam[1].as_f64().unwrap();
+    let pixel = 1.0 / seam[2].as_f64().unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let paint = capture_shell(
+        app.clone(),
+        directory.join("client-footer-seam.png"),
+        vec![(x, top - 2.0 * pixel), (x, top - pixel)],
+    )
+    .await
+    .unwrap();
+    green(&paint);
+    shell(
+        &app,
+        "document.querySelector('[data-app-frame]').style.removeProperty('--desktop-bar-height');JSON.stringify(true)",
+    )
+    .await;
+    let settings_background = settings_background(&app, &directory).await;
+    let while_settings = result(&app).await;
+    let visibility = &while_settings["nativeVisibility"];
+    assert_eq!(visibility["viewHidden"], false, "{visibility}");
+    assert_eq!(visibility["rightHitsScore"], false, "{visibility}");
+    assert_eq!(visibility["scoreHasFocus"], false, "{visibility}");
+    client_score_view::fixture_click(app.clone(), 0.97)
+        .await
+        .unwrap();
+    await_shell(
+        &app,
+        "JSON.stringify(!document.querySelector('[data-settings-panel]'))",
+    )
+    .await;
+    let after_settings = wait_for_score_input(&app).await;
+    assert_eq!(after_settings["token"], while_settings["token"]);
+    client_score(
+        &app,
+        "globalThis.fixtureBackdrop.remove();JSON.stringify(true)",
+    )
+    .await;
 
     let port = enable_osc(&app).await;
     learn_action(&app, port).await;
@@ -419,6 +495,7 @@ pub(super) async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         "result": "passed",
         "role": "client",
         "source": "UDP loopback",
+        "settingsBackground": settings_background,
         "learned": learned,
         "disconnected": disconnected,
         "backgroundWhileDisconnected": background,

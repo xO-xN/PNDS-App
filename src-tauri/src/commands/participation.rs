@@ -50,6 +50,24 @@ pub async fn sync_client_score_view(
     }
     crate::client_score_view::sync(app, expected_page_url, request, bounds).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn post_client_score_theme(
+    app: AppHandle,
+    webview: tauri::Webview,
+    expected_page_url: String,
+    request: f64,
+    message: serde_json::Value,
+) -> Result<(), ClientError> {
+    if webview.label() != "main" {
+        return Err(ClientError::from(
+            "participation.errors.scoreView: Only the main App page controls the Client view",
+        ));
+    }
+    crate::client_score_view::post_theme(app, expected_page_url, request, message).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn inspect_client_host(

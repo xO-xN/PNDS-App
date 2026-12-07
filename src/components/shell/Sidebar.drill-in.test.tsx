@@ -1,6 +1,7 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
+  folderTab,
   render,
   selectFolderInPicker,
   screen,
@@ -62,7 +63,7 @@ const THIRD_PATH = '/Users/test/Another Score'
 /**
  * v1.1.2 T3 (issue #7), reworked for the v1.2.1 folder switch: the folder
  * view — segment navigation, the segment's "in use" dot, folder-aware
- * number badges and the new-import landing.
+ * card ordinals and the new-import landing.
  */
 describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
   beforeEach(() => {
@@ -104,11 +105,8 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
     // view, the folder segment names it, and the add-project "+" stays
     // reachable — inside a folder view it is the import entry that lands
     // projects in this folder.
-    expect(screen.getByRole('tab', { name: 'Home' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Set list' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    expect(folderTab('Home')).toBeInTheDocument()
+    expect(folderTab('Set list')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('add-project-button')).toBeInTheDocument()
   })
 
@@ -121,10 +119,7 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
 
     // Back at Home: one ungrouped entry, the switch intact.
     expect(screen.getAllByTestId('project-entry')).toHaveLength(1)
-    expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    expect(folderTab('Home')).toHaveAttribute('aria-selected', 'true')
     expect(useProjectStore.getState().activeFolderId).toBeNull()
   })
 
@@ -152,7 +147,7 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
 
     // v1.2.3 (#39): the dot follows the SESSION's project (SECOND, inside
     // the folder) even while another card is selected.
-    const segment = screen.getByRole('tab', { name: 'Set list' })
+    const segment = folderTab('Set list')
     expect(within(segment).getByTestId('folder-in-use-dot')).toBeInTheDocument()
 
     // A merely preflighted (idle) selection is not "in use".
@@ -163,9 +158,7 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
       })
     })
     expect(
-      within(screen.getByRole('tab', { name: 'Set list' })).queryByTestId(
-        'folder-in-use-dot'
-      )
+      within(folderTab('Set list')).queryByTestId('folder-in-use-dot')
     ).not.toBeInTheDocument()
   })
 
@@ -182,9 +175,7 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
     render(<Sidebar variant="static" />)
 
     expect(
-      within(screen.getByRole('tab', { name: 'Set list' })).queryByTestId(
-        'folder-in-use-dot'
-      )
+      within(folderTab('Set list')).queryByTestId('folder-in-use-dot')
     ).not.toBeInTheDocument()
   })
 
@@ -237,94 +228,56 @@ describe('Sidebar folder drill-in (v1.1.2 T3)', () => {
     })
   })
 
-  describe('folder-aware number badges and Cmd+number', () => {
-    function pressCmd() {
-      fireEvent.keyDown(window, { key: 'Meta' })
-    }
-
+  describe('folder ordinals and Cmd+number', () => {
     function pressCmdDigit(digit: string) {
       fireEvent.keyDown(window, { key: digit, metaKey: true })
     }
 
-    /** The visible entry order, as (path → text) pairs of the cards. */
-    function entryOrder() {
+    function numberedPaths() {
       return screen
         .getAllByTestId(/project-entry|current-project-card/)
-        .map(card => card.getAttribute('data-project-path'))
+        .map(card => [
+          card.getAttribute('data-project-path'),
+          within(card).getByTestId('project-order-number').textContent,
+        ])
     }
 
-    /** Path → badge number pairs for the visible project cards. */
-    function badgeNumbersByPath(): [string, string][] {
-      return screen
-        .getAllByTestId(/project-entry|current-project-card/)
-        .map(card => {
-          const badge = within(card).getByTestId('project-number-badge')
-          return [
-            card.getAttribute('data-project-path') ?? '',
-            (badge.textContent ?? '').trim(),
-          ] as [string, string]
-        })
-    }
-
-    it('badges number only the folder members, 1..9, while drilled in', async () => {
+    it('numbers the visible folder members and starts again at Home', async () => {
       seedFolder()
       render(<AppShell />)
-
       await selectFolderInPicker('Set list')
-      pressCmd()
-
-      const badges = screen.getAllByTestId('project-number-badge')
-      expect(badges.map(b => (b.textContent ?? '').trim())).toEqual(['1', '2'])
-      // The ungrouped project is not part of the folder view.
-      expect(entryOrder()).toEqual([SECOND_PATH, THIRD_PATH])
-
-      // Returning to Home restores the ungrouped numbering. fireEvent
-      // on purpose: userEvent's synthetic pointer sequence carries no
-      // modifier state, which would trip the #106 self-heal and drop
-      // the hold — a real click under a held ⌘ reports Meta down.
+      expect(numberedPaths()).toEqual([
+        [SECOND_PATH, '01'],
+        [THIRD_PATH, '02'],
+      ])
       await selectFolderInPicker('Home')
-      pressCmd()
-      expect(
-        screen
-          .getAllByTestId('project-number-badge')
-          .map(b => (b.textContent ?? '').trim())
-      ).toEqual(['1'])
+      expect(numberedPaths()).toEqual([[FIRST_PATH, '01']])
     })
 
-    it('a folder deeper than nine members still caps badges at nine', async () => {
+    it('numbers folder members beyond the nine digit shortcuts', () => {
       const paths = Array.from({ length: 10 }, (_, i) => `/Users/test/S${i}`)
       useProjectStore.setState({ recentProjectPaths: [FIRST_PATH, ...paths] })
       const id = createFolderOrFail('Big set')
-      for (const p of paths) {
-        useProjectStore.getState().moveProjectToFolder(id, p)
+      for (const path of paths) {
+        useProjectStore.getState().moveProjectToFolder(id, path)
       }
       useProjectStore.getState().setActiveFolderId(id)
       render(<AppShell />)
-
-      pressCmd()
-      expect(screen.getAllByTestId('project-number-badge')).toHaveLength(9)
+      expect(numberedPaths().at(-1)).toEqual([paths[9], '10'])
     })
 
-    it('reordering inside the folder re-numbers the badges in real time', async () => {
+    it('updates the left ordinals when a folder is reordered', async () => {
       seedFolder()
       render(<AppShell />)
-
       await selectFolderInPicker('Set list')
-      pressCmd()
-      expect(badgeNumbersByPath()).toEqual([
-        [SECOND_PATH, '1'],
-        [THIRD_PATH, '2'],
-      ])
-
-      // A reorder inside the folder view (what a drag commits).
       act(() => {
         useProjectStore
           .getState()
           .applyVisibleReorder([THIRD_PATH, SECOND_PATH])
       })
-      expect(badgeNumbersByPath()).toEqual([
-        [THIRD_PATH, '1'],
-        [SECOND_PATH, '2'],
+      expect(numberedPaths()).toEqual([
+        [THIRD_PATH, '01'],
+        [SECOND_PATH, '02'],
       ])
     })
 

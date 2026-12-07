@@ -13,7 +13,7 @@ pub struct PendingIntegrationSource {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PendingIntegrationTarget {
     pub path: String,
@@ -65,6 +65,8 @@ struct Recovery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     original_images: Vec<documents::CreationPendingMedia>,
     journal: Journal,
+    #[serde(default)]
+    retain_media_for_cleanup: bool,
     #[serde(default)]
     restore_task: Option<String>,
 }
@@ -157,8 +159,15 @@ fn finalize(
     collection: &documents::MaterialCollection,
 ) -> Result<(), CreationError> {
     let previous = read_recovery(directory, "pending-integration.json")?;
-    documents::update_pending_media_originals(directory, &recovery.original_images, false, true)
+    if !recovery.retain_media_for_cleanup {
+        documents::update_pending_media_originals(
+            directory,
+            &recovery.original_images,
+            false,
+            true,
+        )
         .map_err(failure)?;
+    }
     documents::publish(directory, collection).map_err(failure)?;
     persist(directory, "pending-integration.json", recovery)?;
     documents::unlink(directory, "pending-integration-next.json").map_err(failure)?;
@@ -346,20 +355,88 @@ fn sample_read_literal(prefix: &str) -> bool {
     })
 }
 
+pub(in crate::project::creation) fn media_reference_file(path: &str) -> bool {
+    matches!(
+        Path::new(path).extension().and_then(|value| value.to_str()),
+        Some("js" | "mjs" | "cjs" | "ts" | "html" | "htm" | "css" | "json" | "scd")
+    )
+}
+
+pub(in crate::project::creation) struct SavedMediaReferences<'a> {
+    parent: &'a Path,
+    literals: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> SavedMediaReferences<'a> {
+    pub(in crate::project::creation) fn new(path: &'a str, text: &'a str) -> Self {
+        Self {
+            parent: Path::new(path).parent().unwrap_or(Path::new("")),
+            literals: saved_media_literals(text),
+        }
+    }
+
+    pub(in crate::project::creation) fn contains(&self, path: &str) -> bool {
+        let public_route = path.strip_prefix("public/");
+        let sample = crate::project::controlled_checks::is_supercollider_sample(path);
+        let matches = |literal: &str| {
+            let literal = literal.strip_prefix('/').unwrap_or(literal);
+            literal == path
+                || public_route == Some(literal)
+                || relative_media_path(self.parent, literal).as_deref() == Some(path)
+        };
+        // A sample table may resolve a basename through a saved URL template.
+        let sample_name = Path::new(path).file_name().and_then(|name| name.to_str());
+        let sample_table = sample
+            && self
+                .literals
+                .iter()
+                .any(|(value, _)| Some(*value) == sample_name)
+            && self
+                .literals
+                .iter()
+                .any(|(value, _)| matches!(*value, "/b_allocRead" | "/b_allocReadChannel"));
+        self.literals.iter().any(|(literal, prefix)| {
+            if sample {
+                (sample_read_literal(prefix) && matches(literal))
+                    || (sample_table
+                        && prefix.trim_end().ends_with("new URL(")
+                        && literal
+                            .split_once("${")
+                            .is_some_and(|(parent, expression)| {
+                                parent.ends_with('/')
+                                    && expression.strip_suffix('}').is_some_and(|name| {
+                                        !name.is_empty()
+                                            && name.bytes().all(|byte| {
+                                                byte.is_ascii_alphanumeric() || byte == b'_'
+                                            })
+                                    })
+                                    && sample_name
+                                        .is_some_and(|name| matches(&format!("{parent}{name}")))
+                            }))
+            } else {
+                matches(literal)
+                    || (literal.contains('<')
+                        && saved_media_literals(literal)
+                            .iter()
+                            .any(|(nested, _)| matches(nested)))
+            }
+        })
+    }
+}
+
 impl CreationAccess {
-    pub(in crate::project::creation) fn pending_recovery_retains_media(
+    pub(in crate::project::creation) fn pending_recovery_media_ids(
         directory: &File,
-        id: &str,
-    ) -> Result<bool, MaterialError> {
-        let mut retains = false;
+    ) -> Result<std::collections::HashSet<String>, MaterialError> {
+        let mut ids = std::collections::HashSet::new();
         for record in ["pending-integration.json", "pending-integration-next.json"] {
             if let Some(recovery) =
                 read_recovery(directory, record).map_err(|_| MaterialError::InvalidRecord)?
             {
-                retains |= recovery.original_images.iter().any(|media| media.id == id);
+                ids.extend(recovery.original_images.into_iter().map(|media| media.id));
             }
         }
-        Ok(retains)
+        Ok(ids)
     }
 
     fn pending_integration_proof(
@@ -430,7 +507,7 @@ impl CreationAccess {
                     .as_ref()
                     .is_some_and(|samples| !samples.is_empty())
                 {
-                    "Saved inputs passed their controlled checks. The isolated scsynth probe read the adopted WAV buffer; the score's trigger and physical sound still require verification"
+                    "Saved inputs passed their controlled checks. The isolated scsynth probe read the adopted sample into a buffer. The score's trigger and physical sound still require verification"
                 } else {
                     "Saved inputs passed their controlled runtime check; physical sound and visuals remain unverified"
                 };
@@ -693,6 +770,7 @@ impl CreationAccess {
             originals,
             original_images,
             journal,
+            retain_media_for_cleanup: true,
             restore_task: None,
         };
         // Keep the previous successful receipt until the new sources are durably moved out.
@@ -715,52 +793,23 @@ impl CreationAccess {
         Ok(receipt)
     }
 
-    fn verify_saved_media_reference(
+    pub(in crate::project::creation) fn verify_saved_media_reference(
         &self,
         identity: &str,
         targets: &[PendingIntegrationTarget],
         path: &str,
         protection: &Protection,
     ) -> Result<(), CreationError> {
-        let public_route = path.strip_prefix("public/");
         for target in targets {
-            if image_mime(&target.path).is_some()
-                || target.version.is_none()
-                || !matches!(
-                    Path::new(&target.path)
-                        .extension()
-                        .and_then(|value| value.to_str()),
-                    Some("js" | "mjs" | "cjs" | "ts" | "html" | "htm" | "css" | "json" | "scd")
-                )
-            {
+            if target.version.is_none() || !media_reference_file(&target.path) {
                 continue;
             }
             if let Ok(CreationContent::Text { text, version, .. }) =
                 self.read(identity, &target.path, protection)
             {
-                if target.version.as_ref() != Some(&version) {
-                    continue;
-                }
-                let root = Path::new(&target.path).parent().unwrap_or(Path::new(""));
-                let literals = saved_media_literals(&text);
-                let sample = crate::project::controlled_checks::is_supercollider_sample(path);
-                let matches = |literal: &str| {
-                    let literal = literal.strip_prefix('/').unwrap_or(literal);
-                    literal == path
-                        || public_route == Some(literal)
-                        || relative_media_path(root, literal).as_deref() == Some(path)
-                };
-                if literals.iter().any(|(literal, prefix)| {
-                    if sample {
-                        sample_read_literal(prefix) && matches(literal)
-                    } else {
-                        matches(literal)
-                            || (literal.contains('<')
-                                && saved_media_literals(literal)
-                                    .iter()
-                                    .any(|(nested, _)| matches(nested)))
-                    }
-                }) {
+                if target.version.as_ref() == Some(&version)
+                    && SavedMediaReferences::new(&target.path, &text).contains(path)
+                {
                     return Ok(());
                 }
             }

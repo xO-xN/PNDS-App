@@ -11,6 +11,56 @@ npm run test:run       # TypeScript tests (single run)
 npm run rust:test      # Rust tests
 ```
 
+To verify the Nameless Nightmare performance entries in an isolated macOS
+AppShell with the real Host, supply the source project or an installable bundle.
+The fixture clicks the main monitor, opens the public QR and uses a fresh browser
+to change the same layer through the advertised entry.
+
+```sh
+PNDS_APP_SHELL_NAMELESS="/path/to/Nameless Nightmare-0.1.1.pnds" node scripts/verify-native-app-shell.mjs
+```
+
+## Test timing
+
+Run one timing command at a time from a fixed checkout. Keep the same machine,
+toolchain and test concurrency across samples. The baseline reuses Cargo build
+artifacts across three runs and uses four Rust test threads by default.
+Set `RUST_TEST_THREADS` explicitly to reproduce a different baseline.
+
+The Rust test profile optimizes the `sha2` package for the real file hashing in
+snapshot and shared library tests. Published application builds use the release
+profile.
+
+```sh
+npm run test:timing
+npm run test:timing -- --group process --runs 3
+npm run test:timing -- --group ports --runs 3
+npm run test:timing -- --group webkit --runs 3
+```
+
+The baseline runs the configured Vitest suite and the Rust workspace suite.
+The process group runs real controlled checks, the blank score runtime and
+the installed CLI tests. The ports group runs the existing reservation,
+handoff and conflicting-listener tests. The WebKit group runs the real macOS
+AppShell and Project Media verifiers. It needs an active desktop and runs
+separately from the normal checks.
+
+The command prints the path to a JSON report alongside the command logs and
+fixture events from Rust and Node. Cargo build time, Rust harness time and
+Vitest wall time are reported separately. Fixture timestamps use a monotonic
+clock within each process. Vitest worker totals and fixture spans can overlap.
+Use their counts, medians and longest observations to locate the slow paths,
+then compare wall time and test counts between runs. The blank Monitor fixture
+records assertion time and the time it takes Node to exit after its assertions.
+For WebKit, compare build time with the bootstrap, readiness, cleanup and event
+loop spans produced by the App process.
+
+The report records the checked-out commit, a working-tree status fingerprint,
+the Node and Cargo versions and the configured Rust thread count. Restricted
+loopback access or missing toolchain prerequisites show up as blocked runs.
+Only successful runs with test or native acceptance evidence contribute to
+the wall-time summary. Keep the raw logs when a sample fails.
+
 ## TypeScript Testing
 
 Uses **Vitest** + **@testing-library/react**. Configuration in `vitest.config.ts` (jsdom environment, tests colocated under `src/`).
@@ -111,6 +161,11 @@ test('restores projects from saved preferences', async () => {
 
 For load-modify-write flows, `src/lib/preferences.test.ts` swaps both preferences commands for a tiny in-memory disk via `mockImplementation`, so the save queue's cycles are observable through what survives on "disk".
 
+Successful audio-preview fixtures must also provide successful status replies.
+Await the first status request before asserting steady playback; otherwise a
+later poll can consume the default error stub and make the result depend on
+how quickly the test reaches its assertions.
+
 ### Test Wrapper for Providers
 
 `render` from `@/test/test-utils` wraps components in the i18n provider and a mock theme provider, and exposes geometry helpers like `mockBoundingClientRect` and `mockOffsets`. There is no query-client wrapper — the app has no query-cache layer; tests mock `@/lib/tauri-bindings` as described above.
@@ -124,6 +179,16 @@ test('component renders', () => {
   render(<MyComponent />)
 })
 ```
+
+### Query Scope and Input Events
+
+Scope role queries to the active artwork, dialog, or other known surface with
+`within(surface)`. Whole-workbench queries repeatedly compute jsdom styles;
+label queries are preferable for already-labelled inputs. Keep visibility and
+interaction assertions at their original seams. For workflows about switching
+or saving documents, `user.paste(text)` can enter a complete name through a real
+input event; keep individual keystrokes when keyboard delivery is the behavior
+under test.
 
 ### Testing Zustand Stores
 
@@ -175,6 +240,10 @@ an early probe can connect to that temporary listener and disturb the check.
 The fixture-only readiness marker in `src-tauri/tests/controlled_cli.rs` gates
 polling but never replaces the actual health response, process ownership or
 cleanup assertions. Transient socket errors remain under the original deadline.
+
+For a model probe timeout, let the local server read the actual HTTP request
+before pausing Tokio time. Keep the socket open and confirm the probe is pending
+before advancing to the deadline and asserting the typed timeout.
 
 ### Local Node integration fixtures
 

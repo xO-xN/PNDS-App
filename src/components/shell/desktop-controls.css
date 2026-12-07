@@ -629,6 +629,18 @@
 }
 :where([data-color-theme='brutal'])
   .desktop-bar
+  .desktop-performance-action[data-desktop-tone='primary']:not(:disabled) {
+  --glass-fill: var(--pnds-desktop-glass-action);
+}
+:where([data-color-theme='brutal'])
+  .desktop-bar
+  .desktop-performance-action[data-desktop-tone='primary']:hover:not(
+    :disabled
+  ) {
+  --glass-fill: var(--pnds-desktop-glass-action-hover);
+}
+:where([data-color-theme='brutal'])
+  .desktop-bar
   .creation-mode-switch[data-mode] {
   background: var(--pnds-desktop-glass-neutral);
 }

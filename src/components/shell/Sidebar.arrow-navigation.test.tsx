@@ -337,7 +337,7 @@ describe('Sidebar ↑/↓ project navigation and Escape ownership (v1.1.2 T7)', 
 
       act(requestPerformanceClose)
       expect(
-        screen.getByRole('button', { name: /press again to close/i })
+        screen.getByRole('button', { name: /confirm stop/i })
       ).toBeInTheDocument()
       expect(commands.stopProject).not.toHaveBeenCalled()
       act(requestPerformanceClose)

@@ -15,26 +15,28 @@ import babel from '@rolldown/plugin-babel'
 import tailwind from '@tailwindcss/vite'
 
 // Static assets only: this launcher never starts a Vite or Tauri dev server.
+const cases = [
+  'creation-terminal',
+  'close-shortcut',
+  'monitor-seam',
+  'controller-mapping',
+  'client-controller-mapping',
+]
+const allowedOptions = [
+  ...cases.map(name => `--${name}`),
+  '--interactive',
+  '--build-only',
+]
 const options = new Set(process.argv.slice(2))
 for (const option of options)
-  if (
-    ![
-      '--creation-terminal',
-      '--controller-mapping',
-      '--client-controller-mapping',
-      '--interactive',
-      '--build-only',
-    ].includes(option)
-  )
+  if (!allowedOptions.includes(option))
     throw new Error(`Unknown native AppShell option: ${option}`)
-const creationTerminal = options.has('--creation-terminal')
-const controllerMapping = options.has('--controller-mapping')
-const clientControllerMapping = options.has('--client-controller-mapping')
-if (
-  [creationTerminal, controllerMapping, clientControllerMapping].filter(Boolean)
-    .length > 1
-)
-  throw new Error('Select one native AppShell case')
+const selectedCases = cases.filter(name => options.has(`--${name}`))
+const nameless = Boolean(process.env.PNDS_APP_SHELL_NAMELESS)
+if (selectedCases.length + Number(nameless) > 1)
+  throw new Error('Choose one native AppShell case')
+const appShellCase = selectedCases[0] ?? 'score'
+const creationTerminal = appShellCase === 'creation-terminal'
 const interactive = options.has('--interactive')
 if (interactive && !creationTerminal)
   throw new Error('--interactive requires --creation-terminal')
@@ -112,13 +114,7 @@ const provenance = {
       encoding: 'utf8',
     }
   ).trim(),
-  case: clientControllerMapping
-    ? 'client-controller-mapping'
-    : controllerMapping
-      ? 'controller-mapping'
-      : creationTerminal
-        ? 'creation-terminal'
-        : 'score',
+  case: nameless ? 'nameless' : appShellCase,
   interactive,
 }
 await writeFile(
@@ -143,7 +139,7 @@ if (!options.has('--build-only')) {
       env: {
         ...process.env,
         PNDS_APP_SHELL_FIXTURE: join(frontend, 'dist'),
-        PNDS_APP_SHELL_CASE: provenance.case,
+        PNDS_APP_SHELL_CASE: appShellCase,
         ...(interactive ? { PNDS_APP_SHELL_INTERACTIVE: '1' } : {}),
       },
       stdio: ['inherit', 'pipe', 'pipe'],

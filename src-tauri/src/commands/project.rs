@@ -218,7 +218,7 @@ pub async fn hide_performer_qr(
 }
 
 /// §7.5: set the master volume (0-100, dB-linear; live via OSC in internal
-/// mode). External/none modes store the value but apply nothing.
+/// mode).
 #[tauri::command]
 #[specta::specta]
 pub async fn set_master_volume(
@@ -227,6 +227,25 @@ pub async fn set_master_volume(
     percent: f32,
 ) -> Result<(), String> {
     state.set_master_volume(&app, percent)
+}
+
+/// Sends one v1 gain message to this generation's applied project OSC target.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_external_master_volume(
+    app: AppHandle,
+    expected_generation: String,
+    percent: f32,
+) -> Result<SessionSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<SessionManager>().set_external_master_volume(
+            &app,
+            &expected_generation,
+            percent,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Usable LAN IPv4 addresses (§4). The user must choose when more than
@@ -282,6 +301,14 @@ pub async fn list_output_devices(
     sample_rate: u32,
 ) -> Result<crate::project::audio::AudioDeviceCapabilities, String> {
     crate::project::audio::refresh_output_devices(sample_rate)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_input_devices(
+    sample_rate: u32,
+) -> Result<Vec<crate::project::audio::capture::AudioInputDevice>, String> {
+    crate::project::audio::capture::list_input_devices(sample_rate)
 }
 
 /// Issue #21: the sample rates the Settings Audio section offers — the

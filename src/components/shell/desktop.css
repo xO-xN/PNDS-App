@@ -5,6 +5,10 @@
   --desktop-bar-height: 50px;
   --desktop-topbar-height: 32px;
   --desktop-creation-sidebar-width: 226px;
+  --performance-card-height: 56px;
+  --performance-card-radius: 12px;
+  --performance-card-margin: 20px;
+  --performance-card-padding: 8px;
   --desktop-line: var(--pnds-border);
 }
 .desktop-frame {
@@ -128,15 +132,16 @@
 }
 .desktop-bar {
   --desktop-action-width: 144px;
+  --desktop-detail-room: max(0px, calc(100vw - 1120px));
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
   z-index: 60;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: min(10px, calc(5px + var(--desktop-detail-room) / 24));
   block-size: var(--desktop-bar-height);
-  padding-inline: 14px;
+  padding-inline: min(14px, calc(10px + var(--desktop-detail-room) / 30));
   border-block-start: 1px solid var(--desktop-line);
   background: var(--pnds-bg);
   color: var(--pnds-text);
@@ -190,6 +195,27 @@
 .desktop-summary small {
   color: var(--pnds-text-secondary);
   font-size: 10px;
+}
+/* Grow optional text and its leading flex gap with the window, so adjacent
+ * icons keep their positions when a compact label first becomes visible. */
+.desktop-bar .desktop-optional-label {
+  max-inline-size: min(
+    var(--desktop-detail-room),
+    var(--desktop-detail-max, 100vw)
+  );
+  margin-inline-start: min(
+    0px,
+    calc(var(--desktop-detail-room) / 8 - var(--desktop-detail-gap, 8px))
+  );
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-bar :is(.desktop-device-name, .desktop-public-entry-url) {
+  --desktop-detail-max: 180px;
+}
+.desktop-entry-warning {
+  --desktop-detail-gap: 5px;
 }
 .desktop-bar[data-hide-detail-text]
   :is(.desktop-optional-label, .desktop-controller-label) {
@@ -275,6 +301,9 @@
   inset-inline: 344px 0;
   overflow: auto;
 }
+.desktop-performance-main[data-full-width] {
+  inset-inline-start: 0;
+}
 .desktop-performance-monitor {
   position: absolute;
   inset-block: 0 var(--desktop-bar-height);
@@ -288,7 +317,7 @@
   flex-shrink: 0;
 }
 :is([data-sidebar-surface], .host-setup-sidebar):not(
-  :has(> .desktop-sidebar-chrome)
+  :has(> .desktop-sidebar-chrome, > .creation-file-tree-surface:not([hidden]))
 ) {
   padding-block-start: 12px;
 }
@@ -305,14 +334,6 @@
   color: var(--pnds-text-secondary);
   border-block-start: 1px solid var(--desktop-line);
   font-size: 10px;
-}
-.desktop-folder-drop-panel {
-  position: absolute;
-  inset-inline-start: calc(100% + 8px);
-  inset-block-start: 0;
-  z-index: 50;
-  inline-size: 200px;
-  max-block-size: min(360px, calc(100vh - 160px));
 }
 .desktop-runtime-cover {
   inset-block-end: var(--desktop-bar-height);
@@ -550,6 +571,11 @@
   padding: 0;
   flex-wrap: nowrap;
 }
+.creation-test-controls[data-placement='bar'] .creation-run-control {
+  min-inline-size: var(--desktop-action-width);
+  justify-items: stretch;
+  text-align: center;
+}
 .creation-test-controls[data-placement='bar'] .creation-test-run {
   height: 30px;
 }
@@ -588,10 +614,6 @@
   border-radius: 0;
 }
 @media (max-width: 1120px) {
-  .desktop-bar {
-    gap: 5px;
-    padding-inline: 10px;
-  }
   .desktop-bar .desktop-optional-label {
     display: none;
   }
@@ -627,15 +649,18 @@
   }
 }
 
+.pnds-project-card {
+  block-size: var(--performance-card-height);
+  border-radius: var(--performance-card-radius);
+}
 .desktop-frame :is([data-project-path], [data-preview-project-card]) {
-  margin-inline: 12px;
-  padding-inline: 16px 10px;
+  margin-inline: var(--performance-card-margin);
+  padding-inline: var(--performance-card-padding);
   border: 1px solid transparent;
-  border-radius: 10px;
 }
 .desktop-project-index {
-  inline-size: 22px;
-  margin-inline-end: 8px;
+  inline-size: 17px;
+  margin-inline-end: 9px;
   flex-shrink: 0;
   color: var(--pnds-text-secondary);
   font-family: var(--pnds-font-ui);
@@ -655,6 +680,10 @@
   border-radius: 10px;
   inset-inline: 12px;
 }
+.desktop-frame [data-project-scroll] [data-selection-pill] {
+  inset-inline: var(--performance-card-margin);
+  border-radius: var(--performance-card-radius);
+}
 /* Project selection has one painted surface. Hover/press never covers it
    with a second tint while an indicator slides beneath the pointer. */
 [data-sidebar-surface]:not([data-project-dragging])
@@ -665,9 +694,6 @@
   pointer-events: none;
   /* Drop the hover fade immediately; yielding cards still animate. */
   transition-property: transform;
-}
-[data-project-dragging] .pnds-project-remove {
-  opacity: 0;
 }
 .pnds-project-card[data-selected-card] {
   color: var(--pnds-project-selection-foreground);

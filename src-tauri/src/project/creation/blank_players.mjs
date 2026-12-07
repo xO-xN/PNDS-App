@@ -25,7 +25,7 @@ const sockets = new Set()
 const pageSockets = new Set()
 let child, output, exited
 async function start() {
-  child = spawn(process.execPath, ['server.js', '--audio-mode', 'none'], {
+  child = spawn(process.execPath, ['server.js', '--preview-score'], {
     cwd: root,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],

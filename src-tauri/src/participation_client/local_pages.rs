@@ -32,6 +32,7 @@ async fn local_monitor_keeps_declared_cross_port_requests_on_their_own_listener(
         monitor,
         "local-monitor",
         &[monitor, performer],
+        true,
     )
     .unwrap();
     let client = reqwest::Client::builder()
@@ -105,6 +106,7 @@ async fn native_monitor_proxy_loads_the_actual_classic_client_and_joins_its_cros
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -133,7 +135,7 @@ async fn native_monitor_proxy_loads_the_actual_classic_client_and_joins_its_cros
         .start(
             app.handle().clone(),
             directory.path().join("runtime"),
-            StartRequest::new(workspace.project.root.clone(), AudioMode::None, lan, None).private(),
+            StartRequest::new(workspace.project.root.clone(), AudioMode::None, lan, None),
         )
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -154,6 +156,7 @@ async fn native_monitor_proxy_loads_the_actual_classic_client_and_joins_its_cros
         monitor,
         "actual-classic-monitor",
         &[performer, monitor],
+        true,
     )
     .unwrap();
     let client = reqwest::Client::builder()
@@ -201,22 +204,56 @@ async fn native_monitor_proxy_loads_the_actual_classic_client_and_joins_its_cros
         client
             .post(&transport)
             .header("Content-Type", "text/plain")
-            .body("40")
+            .body("40/monitor,")
             .send()
             .await
             .unwrap()
             .status(),
         hyper::StatusCode::OK
     );
-    assert!(client
+    let packet = client
         .get(&transport)
         .send()
         .await
         .unwrap()
         .text()
         .await
+        .unwrap();
+    assert!(packet.starts_with("40/monitor,{"), "{packet}");
+    assert!(packet.contains("monitor:state:snapshot"), "{packet}");
+
+    let browser = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let endpoint = format!("http://{performer}/socket.io/?EIO=4&transport=polling");
+    let packet = browser
+        .get(&endpoint)
+        .send()
+        .await
         .unwrap()
-        .starts_with("40{"));
+        .text()
+        .await
+        .unwrap();
+    let handshake: serde_json::Value = serde_json::from_str(&packet[1..]).unwrap();
+    let spectator = format!("{endpoint}&sid={}", handshake["sid"].as_str().unwrap());
+    browser
+        .post(&spectator)
+        .header("Content-Type", "text/plain")
+        .body("40/monitor,")
+        .send()
+        .await
+        .unwrap();
+    let packet = browser
+        .get(&spectator)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(packet.starts_with("44/monitor,"), "{packet}");
     source.shutdown().unwrap();
     manager.stop(app.handle()).unwrap();
 }

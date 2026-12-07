@@ -273,8 +273,7 @@ fn current_internal_stats_are_cached_without_publishing_a_session_event() {
         inner.status = SessionStatus::Ready;
         inner.generation = 7;
         inner.audio_mode = Some(AudioMode::Internal);
-        inner.scsynth_port = Some(32_768);
-        inner.master_synth_ready = true;
+        inner.scsynth = Some(ScsynthProcess::exited_fixture(7, 32_768, true));
     }
     assert!(manager.creation_audio_stats("7").unwrap().is_none());
     let received = Arc::new(AtomicUsize::new(0));

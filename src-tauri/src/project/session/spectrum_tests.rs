@@ -54,8 +54,7 @@ fn creation_spectrum_taps_two_private_buses_and_releases_nodes() {
         inner.status = SessionStatus::Ready;
         inner.generation = 7;
         inner.audio_mode = Some(AudioMode::Internal);
-        inner.scsynth_port = Some(port);
-        inner.master_synth_ready = true;
+        inner.scsynth = Some(ScsynthProcess::exited_fixture(7, port, true));
         inner.channel_plan = Some(crate::project::audio::channel_plan(8, 4));
         inner.applied_sample_rate = Some(48_000);
     }

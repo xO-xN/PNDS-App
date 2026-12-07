@@ -7,7 +7,6 @@ export type { PerformanceRole } from '@/lib/tauri-bindings'
 const roleMenuIdle = {
   roleMenuOpen: false,
   roleSwitchPending: false,
-  restoreRoleFocus: false,
 }
 
 /** Saved role is presentation preference; native activity owns the current role. */
@@ -17,7 +16,6 @@ export const usePerformanceRoleStore = create<{
   preferencesRestored: boolean
   roleMenuOpen: boolean
   roleSwitchPending: boolean
-  restoreRoleFocus: boolean
   restoreRolePreference: (saved: unknown, activate?: boolean) => void
   commitRole: (role: PerformanceRole) => Promise<boolean>
   selectRole: (role: PerformanceRole) => void
@@ -45,7 +43,6 @@ export const usePerformanceRoleStore = create<{
       lastRole: role,
       preferencesRestored: true,
       ...roleMenuIdle,
-      restoreRoleFocus: true,
     })
     return updatePreferences({ lastPerformanceRole: role })
   },

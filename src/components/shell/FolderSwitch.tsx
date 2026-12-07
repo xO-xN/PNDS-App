@@ -1,22 +1,26 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
+  type KeyboardEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft,
   ArrowRight,
   FolderPlus,
+  Folder,
+  Wrench,
   Package,
   Trash2,
 } from 'lucide-react'
 import i18n from '@/i18n/config'
 import {
   isProtectedFolder,
+  visibleProjectCards,
   UTILITIES_FOLDER_ID,
   useProjectStore,
 } from '@/store/project-store'
@@ -47,29 +51,37 @@ import {
 } from '@/components/ui/context-menu'
 import { InlineNameInput } from './InlineNameInput'
 import type { DragSource } from './sidebar-drag-adapter'
+import { startFolderRename } from '@/lib/project-rename'
+import { selectedFolderButton, useFolderRail } from './use-folder-rail'
 import './folder-stepper.css'
 
 export interface FolderSwitchProps {
+  projectIndex: Parameters<typeof visibleProjectCards>[0]
   dragController: CardDragController<DragSource>
   onPopupOpenChange?: (open: boolean) => void
   onDialogOpenChange?: (open: boolean) => void
+  visible: boolean
+  headingId: string
   panelId?: string
 }
 
 const HOME = '__home__'
 /** Manual folder tabs share the existing browse, management and drag boundaries. */
 export function FolderSwitch({
+  projectIndex,
   dragController,
   onPopupOpenChange,
   onDialogOpenChange,
   panelId,
+  headingId,
+  visible,
 }: FolderSwitchProps) {
   const { t } = useTranslation()
   const rtl = i18n.dir(i18n.language) === 'rtl'
   const folderActionsId = useId()
   const folderOrderId = useId()
   const folderRemovalId = useId()
-  const projectFolders = useProjectStore(state => state.projectFolders)
+  const { projectFolders } = projectIndex
   const activeFolderId = useProjectStore(state => state.activeFolderId)
   const sessionProjectPath = useSessionStore(state => state.sessionProjectPath)
   const sessionLive = isSessionLive(
@@ -79,10 +91,16 @@ export function FolderSwitch({
     folder => !isProtectedFolder(folder.id)
   )
   const tabs = [
-    { id: HOME, label: t('sidebar.unfiled'), inUse: false },
+    {
+      id: HOME,
+      label: t('sidebar.unfiled'),
+      count: visibleProjectCards(projectIndex, null).length,
+      inUse: false,
+    },
     ...userFolders.map(folder => ({
       id: folder.id,
       label: folderDisplayName(folder),
+      count: visibleProjectCards(projectIndex, folder.id).length,
       inUse:
         sessionLive &&
         sessionProjectPath !== null &&
@@ -91,6 +109,7 @@ export function FolderSwitch({
     {
       id: UTILITIES_FOLDER_ID,
       label: t('sidebar.utilitiesFolder'),
+      count: visibleProjectCards(projectIndex, UTILITIES_FOLDER_ID).length,
       inUse:
         sessionLive &&
         sessionProjectPath !== null &&
@@ -107,7 +126,17 @@ export function FolderSwitch({
   const lastFocusedTab = useRef<HTMLButtonElement | null>(null)
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
   const menuInteractedOutside = useRef(false)
-  const inUseId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const openTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const railId = useId()
+  const currentName =
+    tabs.find(tab => tab.id === selectedId)?.label ?? t('sidebar.unfiled')
+  const rename = useProjectStore(state => state.renameTarget)
+  const renaming = rename?.kind === 'folder' && rename.id === selectedId
+  const editable = userFolders.some(f => f.id === selectedId)
+  const descriptionId = useId()
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null)
   const [pendingDeleteFolderId, setPendingDeleteFolderId] = useState<
     string | null
@@ -127,7 +156,113 @@ export function FolderSwitch({
   )
   const pendingMenuActionRef = useRef<(() => void) | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [menuBottomPadding, setMenuBottomPadding] = useState(8)
+  const draggingProject = dragController.drag !== null
+  const browsing =
+    (expanded || draggingProject) && visible && !renaming && !editFolder
+  const drop = dragController.dropTarget
+  const dropId =
+    drop?.kind === 'folder'
+      ? projectFolders[drop.index]?.id
+      : drop?.kind === 'breadcrumb'
+        ? HOME
+        : undefined
+  const focusOnOpen = useRef(false)
+  const railRef = useRef<HTMLDivElement>(null)
+  const { consumeDragClick, selectButton } = useFolderRail(
+    railRef,
+    browsing,
+    selectedId,
+    selectFolder,
+    draggingProject
+  )
+  const repeats = Math.max(1, Math.ceil(6 / tabs.length))
+  const nameOrigin = useRef<number | null>(null)
+  const rememberPosition = (label: Element | null | undefined) => {
+    const rect = label?.getBoundingClientRect()
+    nameOrigin.current = rect ? rect.left + rect.width / 2 : null
+  }
+  const openBrowser = (focus = true) => {
+    focusOnOpen.current = focus || trigger.current === document.activeElement
+    rememberPosition(trigger.current?.querySelector('bdi'))
+    setExpanded(true)
+  }
+  useLayoutEffect(() => {
+    if (browsing && focusOnOpen.current)
+      tabRefs.current.get(selectedId)?.focus({ preventScroll: true })
+    focusOnOpen.current = false
+    const from = nameOrigin.current
+    nameOrigin.current = null
+    if (
+      from === null ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return
+    const label = browsing
+      ? tabRefs.current.get(selectedId)?.querySelector('.folder-label')
+      : trigger.current?.querySelector('bdi')
+    if (!label?.animate) return
+    const rect = label.getBoundingClientRect()
+    const dx = from - rect.left - rect.width / 2
+    label.animate(
+      [{ transform: `translateX(${dx}px)` }, { transform: 'none' }],
+      {
+        duration: 240,
+        easing: 'cubic-bezier(.22,.75,.28,1)',
+      }
+    )
+  }, [browsing, selectedId])
+  const closeBrowser = (focusHeading: boolean) => {
+    clearTimeout(openTimer.current)
+    const rail = railRef.current
+    if (rail)
+      rememberPosition(
+        selectedFolderButton(rail, true)?.querySelector('.folder-label')
+      )
+    setExpanded(false)
+    if (focusHeading)
+      requestAnimationFrame(() =>
+        trigger.current?.focus({ preventScroll: true })
+      )
+  }
+  const closeFromOutside = useEffectEvent(() => closeBrowser(false))
+  useEffect(() => {
+    if (!expanded) return
+    const outside = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        !root.current?.contains(event.target) &&
+        !event.target.closest(
+          '[role="menu"],[role="alertdialog"],[data-radix-popper-content-wrapper]'
+        )
+      )
+        closeFromOutside()
+    }
+    window.addEventListener('blur', closeFromOutside)
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    return () => {
+      window.removeEventListener('blur', closeFromOutside)
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [expanded])
+  if (expanded && !visible) setExpanded(false)
+  useEffect(() => () => clearTimeout(openTimer.current), [visible, selectedId])
+  const finishRename = (raw?: string) => {
+    const store = useProjectStore.getState()
+    if (
+      store.renameTarget?.kind !== 'folder' ||
+      store.renameTarget.id !== selectedId
+    )
+      return
+    store.setRenameTarget(null)
+    const name = raw?.trim()
+    if (name && !store.renameFolder(selectedId, name))
+      notifications.warning(i18n.t('sidebar.folderNameTaken', { name }))
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) trigger.current?.focus()
+    })
+  }
   useEffect(() => {
     onPopupOpenChange?.(menuOpen)
   }, [menuOpen, onPopupOpenChange])
@@ -139,18 +274,19 @@ export function FolderSwitch({
     previousSelected.current = selectedId
     if (previous !== selectedId)
       for (const [id, tab] of tabRefs.current) {
-        if (id === selectedId) tab.dataset.liquid = 'enter'
-        else if (id === previous) tab.dataset.liquid = 'exit'
-        else delete tab.dataset.liquid
+        if (id === selectedId) tab.setAttribute('data-liquid', 'enter')
+        else if (id === previous) tab.setAttribute('data-liquid', 'exit')
+        else tab.removeAttribute('data-liquid')
       }
     const selected = tabRefs.current.get(selectedId)
-    selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     const hasTabFocus = [...tabRefs.current.values()].some(
       tab => tab === document.activeElement
     )
     if (
       (previous !== selectedId && hasTabFocus) ||
-      (lastFocusedTab.current && !lastFocusedTab.current.isConnected)
+      (lastFocusedTab.current &&
+        !lastFocusedTab.current.isConnected &&
+        document.activeElement === document.body)
     )
       selected?.focus({ preventScroll: true })
   }, [selectedId, editingFolderId, projectFolders])
@@ -214,33 +350,40 @@ export function FolderSwitch({
       target?.focus({ preventScroll: true })
     }
   }
-  const selectFolder = (id: string) => {
+  function selectFolder(id: string) {
     const target = id === HOME ? null : id
     if (useProjectStore.getState().activeFolderId === target) return
     setActiveFolderView(target)
   }
-  const rememberMenuTarget = (
-    target: EventTarget,
-    viewport: HTMLDivElement
-  ) => {
+  const rememberMenuTarget = (target: EventTarget) => {
     const tab =
       target instanceof Element
         ? target.closest<HTMLButtonElement>('[data-folder-id]')
         : null
-    menuTrigger.current = tab ?? tabRefs.current.get(selectedId) ?? null
+    clearTimeout(openTimer.current)
+    menuTrigger.current =
+      tabRefs.current.get(tab?.dataset.folderId ?? selectedId) ??
+      trigger.current
     const id = menuTrigger.current?.dataset.folderId ?? selectedId
     setMenuFolderId(id === HOME ? null : id)
-    // Keep the whole menu above the bottom selector, including the desktop bar.
-    setMenuBottomPadding(
-      Math.max(8, window.innerHeight - viewport.getBoundingClientRect().top + 8)
+  }
+  const keyboardMenu = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey))
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    event.currentTarget.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.bottom,
+      })
     )
   }
-
   return (
-    <div
-      data-testid="folder-switch"
-      className="folder-switch flex shrink-0 justify-center"
-    >
+    <div ref={root} data-testid="folder-switch" className="folder-switch">
       <ContextMenu
         dir={i18n.dir(i18n.language)}
         onOpenChange={handleMenuOpenChange}
@@ -248,122 +391,259 @@ export function FolderSwitch({
         <ContextMenuTrigger asChild>
           <div
             className="folder-stepper-viewport"
-            onContextMenuCapture={event =>
-              rememberMenuTarget(event.target, event.currentTarget)
-            }
+            onPointerEnter={event => {
+              if (
+                event.pointerType === 'mouse' &&
+                !browsing &&
+                !menuOpen &&
+                !pendingDeleteFolder &&
+                visible &&
+                trigger.current
+              )
+                openBrowser(false)
+            }}
+            onContextMenuCapture={event => rememberMenuTarget(event.target)}
             onPointerDownCapture={event => {
               if (event.pointerType !== 'mouse' || event.button === 2)
-                rememberMenuTarget(event.target, event.currentTarget)
+                rememberMenuTarget(event.target)
             }}
           >
-            {editFolder ? (
-              <InlineNameInput
-                key={editFolder.id}
-                testId="folder-name-input"
-                value={editFolder.name}
-                className="performance-folder-name pnds-focus-ring h-8 w-full rounded-lg border border-(--pnds-input) bg-(--pnds-pill) px-2.5 text-start text-[13px] outline-none"
-                onCommit={commitFolderName}
-                onCancel={cancelFolderName}
-              />
-            ) : (
+            <h2
+              id={headingId}
+              className={
+                browsing ? 'sr-only' : 'performance-sidebar-project-heading'
+              }
+              aria-label={currentName}
+            >
+              {editFolder || renaming ? (
+                <InlineNameInput
+                  key={editFolder?.id ?? selectedId}
+                  testId="folder-name-input"
+                  value={editFolder?.name ?? currentName}
+                  className="performance-folder-name pnds-focus-ring h-8 w-full rounded-lg border border-(--pnds-input) bg-(--pnds-pill) px-2 text-start text-[13px]"
+                  onCommit={editFolder ? commitFolderName : finishRename}
+                  onCancel={
+                    editFolder ? cancelFolderName : () => finishRename()
+                  }
+                />
+              ) : !browsing ? (
+                <button
+                  ref={trigger}
+                  type="button"
+                  data-folder-browser-trigger=""
+                  className="folder-browser-trigger pnds-focus-ring"
+                  aria-expanded={false}
+                  aria-controls={railId}
+                  title={[
+                    t('sidebar.browseFolders'),
+                    editable && t('sidebar.folderRenameHint'),
+                    t('sidebar.folderSwitchManageHint'),
+                  ]
+                    .filter(Boolean)
+                    .join('\n')}
+                  onClick={e => {
+                    clearTimeout(openTimer.current)
+                    if (editable && e.detail > 0) {
+                      if (e.detail === 1)
+                        openTimer.current = setTimeout(openBrowser, 280)
+                    } else openBrowser()
+                  }}
+                  onBlur={() => clearTimeout(openTimer.current)}
+                  onDoubleClick={() => {
+                    clearTimeout(openTimer.current)
+                    if (editable) startFolderRename(selectedId)
+                  }}
+                  onKeyDown={e => {
+                    if (e.metaKey || e.ctrlKey || e.altKey) return
+                    keyboardMenu(e)
+                    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      openBrowser()
+                    }
+                    if (['F2', 'Enter', ' '].includes(e.key) && editable) {
+                      e.preventDefault()
+                      startFolderRename(selectedId)
+                    }
+                  }}
+                >
+                  {selectedId === UTILITIES_FOLDER_ID ? (
+                    <Wrench size={14} aria-hidden="true" />
+                  ) : (
+                    <Folder size={14} aria-hidden="true" />
+                  )}
+                  <bdi>{currentName}</bdi>
+                </button>
+              ) : (
+                currentName
+              )}
+            </h2>
+            {browsing && (
               <div
+                ref={railRef}
                 role="tablist"
+                data-folder-drop-choices={draggingProject ? '' : undefined}
+                data-native-overlay={draggingProject ? '' : undefined}
+                id={railId}
                 aria-label={t('sidebar.performanceFolder')}
                 aria-orientation="horizontal"
                 className="folder-stepper"
                 dir={i18n.dir(i18n.language)}
-                style={{ '--folder-count': tabs.length } as CSSProperties}
-                onKeyDown={event => {
-                  if (event.metaKey || event.ctrlKey || event.altKey) return
-                  const current = event.target as HTMLButtonElement
-                  const index = tabs.findIndex(
-                    tab => tab.id === current.dataset.folderId
-                  )
-                  if (index < 0) return
+                onKeyDown={e => {
+                  if (draggingProject || e.metaKey || e.ctrlKey || e.altKey)
+                    return
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    closeBrowser(true)
+                    return
+                  }
                   if (
-                    event.key === 'ContextMenu' ||
-                    (event.key === 'F10' && event.shiftKey)
+                    ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)
                   ) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    const rect = current.getBoundingClientRect()
-                    current.dispatchEvent(
-                      new MouseEvent('contextmenu', {
-                        bubbles: true,
-                        cancelable: true,
-                        clientX: rect.left + rect.width / 2,
-                        clientY: rect.top,
-                      })
-                    )
+                    e.preventDefault()
+                    e.stopPropagation()
+                    if (e.key === 'Home' || e.key === 'End') {
+                      selectFolder(
+                        e.key === 'Home' ? HOME : UTILITIES_FOLDER_ID
+                      )
+                    } else {
+                      const current = selectedFolderButton(
+                        e.currentTarget,
+                        true
+                      )
+                      const neighbor =
+                        (e.key === 'ArrowRight') !== rtl
+                          ? current?.nextElementSibling
+                          : current?.previousElementSibling
+                      if (neighbor instanceof HTMLButtonElement)
+                        selectButton(neighbor)
+                    }
                   } else if (
-                    ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(
-                      event.key
-                    )
+                    ['Enter', ' ', 'ArrowUp', 'ArrowDown'].includes(e.key)
                   ) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                  } else if (
-                    ['Enter', ' ', 'ArrowUp', 'ArrowDown'].includes(event.key)
-                  ) {
-                    event.stopPropagation()
-                    if (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-                      event.preventDefault()
+                    e.stopPropagation()
+                    if (e.key.startsWith('Arrow')) e.preventDefault()
+                  }
+                }}
+                onClickCapture={e => {
+                  if (e.detail !== 0 && consumeDragClick()) {
+                    e.preventDefault()
+                    e.stopPropagation()
                   }
                 }}
               >
-                {tabs.map(tab => (
-                  <button
-                    key={tab.id}
-                    ref={node => {
-                      if (node) tabRefs.current.set(tab.id, node)
-                      else tabRefs.current.delete(tab.id)
-                    }}
-                    type="button"
-                    role="tab"
-                    className="folder-step"
-                    data-folder-id={tab.id}
-                    aria-label={tab.label}
-                    title={[
-                      tab.label,
-                      ...(tab.inUse ? [t('sidebar.folderInUse')] : []),
-                      t('sidebar.folderSwitchManageHint'),
-                    ].join('\n')}
-                    aria-selected={tab.id === selectedId}
-                    aria-controls={panelId}
-                    aria-describedby={
-                      tab.inUse ? `${inUseId}-${tab.id}` : undefined
-                    }
-                    tabIndex={tab.id === selectedId ? 0 : -1}
-                    onClick={() => selectFolder(tab.id)}
-                    onFocus={event => {
-                      lastFocusedTab.current = event.currentTarget
-                      event.currentTarget.scrollIntoView({
-                        block: 'nearest',
-                        inline: 'nearest',
-                      })
-                    }}
-                    onTransitionEnd={event => {
-                      if (
-                        event.propertyName === 'width' &&
-                        tab.id === selectedId
-                      )
-                        event.currentTarget.scrollIntoView({
-                          block: 'nearest',
-                          inline: 'nearest',
-                        })
-                    }}
-                  >
-                    {tab.inUse && (
-                      <span
-                        id={`${inUseId}-${tab.id}`}
-                        data-testid="folder-in-use-dot"
-                        className="sr-only"
+                {Array.from({ length: 2 * repeats + 1 }, (_, copy) =>
+                  tabs.map(tab => {
+                    const original = copy === repeats
+                    return (
+                      <button
+                        key={copy + '-' + tab.id}
+                        ref={
+                          original
+                            ? node => {
+                                if (node) tabRefs.current.set(tab.id, node)
+                                else tabRefs.current.delete(tab.id)
+                              }
+                            : undefined
+                        }
+                        type="button"
+                        role="tab"
+                        className="folder-step"
+                        data-folder-id={tab.id}
+                        data-folder-drop-id={
+                          draggingProject &&
+                          tab.id !== HOME &&
+                          tab.id !== UTILITIES_FOLDER_ID &&
+                          tab.id !== selectedId
+                            ? tab.id
+                            : undefined
+                        }
+                        data-unfiled-drop={
+                          draggingProject &&
+                          tab.id === HOME &&
+                          tab.id !== selectedId
+                            ? ''
+                            : undefined
+                        }
+                        data-drop-active={
+                          draggingProject && dropId === tab.id
+                            ? 'true'
+                            : undefined
+                        }
+                        aria-hidden={!original || undefined}
+                        aria-label={tab.label}
+                        title={[
+                          tab.label,
+                          ...(tab.inUse ? [t('sidebar.folderInUse')] : []),
+                          t('sidebar.folderSwitchManageHint'),
+                        ].join('\n')}
+                        aria-selected={tab.id === selectedId}
+                        aria-controls={panelId}
+                        aria-describedby={
+                          original ? descriptionId + '-' + tab.id : undefined
+                        }
+                        tabIndex={original && tab.id === selectedId ? 0 : -1}
+                        onMouseDown={e => {
+                          if (!original) e.preventDefault()
+                        }}
+                        onKeyDown={keyboardMenu}
+                        onClick={event => {
+                          if (draggingProject) return
+                          clearTimeout(openTimer.current)
+                          if (tab.id !== selectedId)
+                            selectButton(event.currentTarget)
+                          else if (editable && event.detail > 0) {
+                            if (event.detail === 1)
+                              openTimer.current = setTimeout(
+                                () => closeBrowser(true),
+                                280
+                              )
+                          } else closeBrowser(true)
+                        }}
+                        onDoubleClick={() => {
+                          if (
+                            !draggingProject &&
+                            tab.id === selectedId &&
+                            editable
+                          ) {
+                            clearTimeout(openTimer.current)
+                            setExpanded(false)
+                            startFolderRename(tab.id)
+                          }
+                        }}
+                        onFocus={e => {
+                          lastFocusedTab.current = e.currentTarget
+                        }}
                       >
-                        {t('sidebar.folderInUse')}
-                      </span>
-                    )}
-                  </button>
-                ))}
+                        <span
+                          className="folder-label"
+                          aria-hidden="true"
+                          data-name={tab.label}
+                        >
+                          <bdi>{tab.label}</bdi>
+                        </span>
+                        <span className="folder-card-count" aria-hidden="true">
+                          {tab.count}
+                        </span>
+                        {original && (
+                          <span
+                            id={descriptionId + '-' + tab.id}
+                            className="sr-only"
+                          >
+                            {t('sidebar.folderCardCount', { count: tab.count })}
+                            {tab.inUse && (
+                              <span data-testid="folder-in-use-dot">
+                                {' '}
+                                {t('sidebar.folderInUse')}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })
+                )}
               </div>
             )}
           </div>
@@ -372,12 +652,7 @@ export function FolderSwitch({
           className="pnds-action-menu performance-surface-popover"
           data-testid="folder-context-menu"
           sticky="always"
-          collisionPadding={{
-            top: 8,
-            right: 8,
-            bottom: menuBottomPadding,
-            left: 8,
-          }}
+          collisionPadding={8}
           onCloseAutoFocus={handleMenuCloseAutoFocus}
           onInteractOutside={() => {
             menuInteractedOutside.current = true
@@ -490,44 +765,6 @@ export function FolderSwitch({
           )}
         </ContextMenuContent>
       </ContextMenu>
-      {dragController.drag?.kind === 'project' && (
-        <div
-          data-testid="folder-drop-choices"
-          data-folder-drop-choices=""
-          data-native-overlay=""
-          aria-label={t('sidebar.moveToFolder')}
-          className="desktop-folder-drop-panel overflow-y-auto rounded-lg border border-(--pnds-border) bg-(--pnds-sidebar-bg) p-1 shadow-lg"
-        >
-          <div
-            data-unfiled-drop=""
-            data-drop-active={
-              dragController.dropTarget?.kind === 'breadcrumb' &&
-              activeFolderId !== null
-                ? 'true'
-                : undefined
-            }
-            className="rounded-md px-2.5 py-2 text-[13px] data-[drop-active=true]:bg-(--pnds-selection)"
-          >
-            {t('sidebar.unfiled')}
-          </div>
-          {userFolders.map(folder => (
-            <div
-              key={folder.id}
-              data-folder-drop-id={folder.id}
-              data-drop-active={
-                dragController.dropTarget?.kind === 'folder' &&
-                dragController.dropTarget.index ===
-                  projectFolders.indexOf(folder)
-                  ? 'true'
-                  : undefined
-              }
-              className="truncate rounded-md px-2.5 py-2 text-[13px] data-[drop-active=true]:bg-(--pnds-selection)"
-            >
-              {folderDisplayName(folder)}
-            </div>
-          ))}
-        </div>
-      )}
       <AlertDialog
         open={pendingDeleteFolderId !== null}
         onOpenChange={openState => {
@@ -540,7 +777,7 @@ export function FolderSwitch({
             const selected = useProjectStore.getState().activeFolderId ?? HOME
             const target = menuTrigger.current?.isConnected
               ? menuTrigger.current
-              : (tabRefs.current.get(selected) ?? tabRefs.current.get(HOME))
+              : (tabRefs.current.get(selected) ?? trigger.current)
             target?.focus({ preventScroll: true })
           }}
         >

@@ -16,6 +16,7 @@ fn blank_public_input_reaches_real_work_state_after_identity_validation() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

@@ -96,7 +96,7 @@ fn adopt_piece(access: &mut CreationAccess, identity: &str) {
             .replace("  const performers = new Map()", "  const performers = new Map()\n  const piece = createPiece({ publish: () => publish({ ...snapshot(), piece: piece.snapshot() }) })")
             .replace("publish(snapshot())", "publish({ ...snapshot(), piece: piece.snapshot() })")
             .replace("    snapshot,", "    snapshot: () => ({ ...snapshot(), piece: piece.snapshot() }),")
-            .replace("    snapshotInput: snapshot,", "    snapshotInput: snapshot,\n restoreWork: (state, members, context) => piece.restore(state.piece, members, { liveIds: context.liveIds, current: context.currentState.piece }),\n applyWork: event => piece.apply(event), releaseWork: () => piece.release(), advanceWork: elapsed => piece.advance(elapsed),\n prepareConductor: payload => piece.prepareConductor(payload), prepareAction: payload => piece.prepareAction(payload), selectionFor: id => piece.selectionFor(id),")
+            .replace("    snapshotInput: snapshot,", "    snapshotInput: snapshot,\n restoreWork: (state, members, context) => piece.restore(state.piece, members, { liveIds: context.liveIds, current: context.currentState.piece }),\n applyWork: event => piece.apply(event), releaseWork: () => piece.release(), releasePlaybackWork: piece.releasePlayback, advanceWork: elapsed => piece.advance(elapsed),\n prepareConductor: payload => piece.prepareConductor(payload), prepareAction: payload => piece.prepareAction(payload), selectionFor: id => piece.selectionFor(id),")
     });
 }
 
@@ -114,6 +114,7 @@ async fn blank_recording_captures_held_input_and_replays_real_common_state() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -164,8 +165,9 @@ async fn blank_recording_captures_held_input_and_replays_real_common_state() {
         .arg("--import")
         .arg(preload)
         .current_dir(root)
-        .args(["server.js", "--audio-mode", "none"])
+        .args(["server.js", "--preview-score"])
         .env_clear()
+        .env("PNDS_PARTICIPATION_RUN_ID", "blank-recording-run")
         .env(
             "PNDS_SHARED_LIBRARIES",
             serde_json::to_string(&shared).unwrap(),
@@ -189,9 +191,22 @@ async fn blank_recording_captures_held_input_and_replays_real_common_state() {
         time.store(milliseconds, Ordering::SeqCst);
     };
     let mut inputs = Inputs::spawn(values, Path::new(&client.path));
+    let venue = inputs.command(json!({
+        "action":"venue",
+        "performanceId":"blank-recording-run"
+    }));
+    assert_eq!(venue["status"], 200);
+    assert_eq!(venue["hasPage"], true);
+    assert_eq!(venue["cannotConduct"], true);
+    assert!(venue["permissions"].as_str().unwrap().contains("camera=()"));
+    assert_eq!(venue["points"], json!([]));
     let joined = inputs.command(json!({"action":"join","name":"a"}));
     let source = joined["identity"]["id"].as_str().unwrap().to_string();
     inputs.command(json!({"action":"input","name":"a","payload":contact("held", "start", 10)}));
+    assert_eq!(
+        inputs.command(json!({"action":"venue-state","contacts":1})),
+        json!([{"x":0.1,"y":0.2}])
+    );
     manager
         .begin(&store, run.clone(), "recording", None, None, false, true)
         .unwrap();
@@ -278,29 +293,37 @@ async fn blank_recording_captures_held_input_and_replays_real_common_state() {
     manager.advance(Some("blank-recording-run")).unwrap();
     inputs.command(json!({"action":"state","contacts":2}));
     inputs.command(
-        json!({"action":"emit","name":"a-again","payload":contact("forbidden", "start", 99)}),
+        json!({"action":"input","name":"a-again","payload":contact("follow-along", "start", 99)}),
     );
     tick(1750);
     manager.advance(Some("blank-recording-run")).unwrap();
-    let replayed = inputs.command(json!({"action":"state","contacts":3}));
-    let positions: Vec<_> = replayed["performers"]
+    let replayed = inputs.command(json!({"action":"state","contacts":4}));
+    let mut positions: Vec<_> = replayed["performers"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|performer| performer["contacts"].as_array().unwrap())
         .map(|contact| contact["x"].as_u64().unwrap())
         .collect();
-    assert!(positions.contains(&30) && positions.contains(&50) && positions.contains(&70));
-    assert!(!positions.contains(&99));
+    positions.sort_unstable();
+    assert_eq!(positions, [30, 50, 70, 99]);
     tick(2500);
     manager.advance(Some("blank-recording-run")).unwrap();
+    let finished = inputs.command(json!({"action":"state","contacts":1}));
+    assert_eq!(finished["performers"][0]["id"], source);
+    assert_eq!(finished["performers"][0]["contacts"][0]["x"], 99);
     assert_eq!(
-        inputs.command(json!({"action":"state","contacts":0}))["performers"],
-        json!([])
+        serde_json::to_value(manager.list(&store).unwrap().remove(0)).unwrap(),
+        serde_json::to_value(&merged).unwrap(),
+        "playing along never changes the saved record or its passes"
+    );
+    inputs.command(
+        json!({"action":"input","name":"a-again","payload":contact("follow-along", "end", 99)}),
     );
     let page = inputs.command(json!({"action":"page"}));
     assert!(page["id"].is_string());
-    inputs.command(json!({"action":"page-input","phase":"mousedown","x":15}));
+    let started = inputs.command(json!({"action":"page-input","phase":"mousedown","x":15}));
+    let held = started["contacts"][0]["id"].clone();
     manager
         .begin(&store, run.clone(), "recording", None, None, false, true)
         .unwrap();
@@ -320,26 +343,31 @@ async fn blank_recording_captures_held_input_and_replays_real_common_state() {
         .unwrap();
     inputs.command(json!({"action":"page-mode","mode":"playback"}));
     assert_eq!(
-        inputs.command(json!({"action":"page-local","contacts":0}))["contacts"],
-        json!([]),
-        "actual playback restore releases just its known live gesture IDs"
+        inputs.command(json!({"action":"page-local","contacts":1}))["contacts"][0]["id"],
+        held,
+        "the performer page keeps its original gesture across playback begin"
     );
-    assert_eq!(
-        inputs.command(json!({"action":"page-attempt","phase":"mousedown","x":25}))["contacts"],
-        json!([]),
-        "pure playback still blocks new local starts"
-    );
-    assert!(
-        inputs.command(json!({"action":"state","contacts":1}))["performers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|performer| performer["id"] != page["id"]),
-        "the only held input during playback is a real replay source"
-    );
-    inputs.command(json!({"action":"page-attempt","phase":"mouseup","x":25}));
+    inputs.command(json!({"action":"page-input","phase":"mousemove","x":20}));
+    let simultaneous = inputs.command(json!({"action":"state","contacts":2}));
+    assert!(simultaneous["performers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["id"] == page["id"] && entry["contacts"][0]["x"] == 20));
+    inputs.command(json!({"action":"page-input","phase":"mouseup","x":20}));
+    let during = inputs.command(json!({"action":"page-input","phase":"mousedown","x":25}));
+    let during_id = during["contacts"][0]["id"].clone();
+    assert_ne!(during_id, held);
+    inputs.command(json!({"action":"state","contacts":2}));
     manager.stop(false).unwrap();
     inputs.command(json!({"action":"page-mode","mode":null}));
+    let retained = inputs.command(json!({"action":"state","contacts":1}));
+    assert_eq!(retained["performers"][0]["id"], page["id"]);
+    assert_eq!(
+        retained["performers"][0]["contacts"][0]["id"], during_id,
+        "manual stop releases only playback contacts"
+    );
+    inputs.command(json!({"action":"page-input","phase":"mouseup","x":25}));
     inputs.command(json!({"action":"page-input","phase":"mousedown","x":15}));
     // Hold genuine mode packets before playback begins. Server management and
     // upstream gestures continue while downstream mode delivery is delayed.
@@ -412,6 +440,7 @@ async fn blank_recording_public_work_extension_replays_effects_and_conducting_ti
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -463,7 +492,7 @@ async fn blank_recording_public_work_extension_replays_effects_and_conducting_ti
         .arg("--import")
         .arg(preload)
         .current_dir(root)
-        .args(["server.js", "--audio-mode", "none"])
+        .args(["server.js", "--preview-score"])
         .env_clear()
         .env(
             "PNDS_SHARED_LIBRARIES",
@@ -562,40 +591,64 @@ async fn blank_recording_public_work_extension_replays_effects_and_conducting_ti
             true,
         )
         .unwrap();
-    let restored = inputs.command(json!({"action":"state","contacts":1}));
-    assert_eq!(restored["piece"]["voices"][0]["gain"], json!(0.2));
+    let replay_source = format!("replay:{source}");
+    let gain = |state: &Value, id: &str| {
+        state["piece"]["voices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|voice| voice["sourceId"] == id)
+            .and_then(|voice| voice["gain"].as_f64())
+    };
+    let restored = inputs.command(json!({"action":"state","contacts":2}));
+    assert_eq!(gain(&restored, &replay_source), Some(0.2));
+    assert_eq!(gain(&restored, &source), Some(0.6));
     assert_eq!(
         inputs.command(json!({"action":"conduct","payload":{"kind":"pause"}}))["applied"],
         false
     );
     tick(1200);
     manager.advance(Some("authored-recording-run")).unwrap();
-    let advanced = inputs.command(json!({"action":"state","contacts":1}));
-    assert_eq!(advanced["piece"]["voices"][0]["gain"], json!(0.6));
+    let advanced = inputs.command(json!({"action":"state","contacts":2}));
+    assert_eq!(gain(&advanced, &replay_source), Some(0.6));
     assert_eq!(advanced["piece"]["transport"]["positionMs"], 200);
+    let selected = inputs
+        .command(json!({"action":"action","name":"a","payload":{"kind":"selection","value":7}}));
+    assert!(selected["piece"]["selections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["sourceId"] == source && entry["value"] == 7));
     tick(1300);
     manager.advance(Some("authored-recording-run")).unwrap();
     assert_eq!(
-        inputs.command(json!({"action":"state","contacts":1}))["piece"]["transport"]["positionMs"],
+        inputs.command(json!({"action":"state","contacts":2}))["piece"]["transport"]["positionMs"],
         250
     );
     tick(1450);
     manager.advance(Some("authored-recording-run")).unwrap();
     assert_eq!(
-        inputs.command(json!({"action":"state","contacts":1}))["piece"]["transport"]["positionMs"],
+        inputs.command(json!({"action":"state","contacts":2}))["piece"]["transport"]["positionMs"],
         500
     );
     tick(1600);
     manager.advance(Some("authored-recording-run")).unwrap();
     assert_eq!(
-        inputs.command(json!({"action":"state","contacts":1}))["piece"]["transport"]["positionMs"],
+        inputs.command(json!({"action":"state","contacts":2}))["piece"]["transport"]["positionMs"],
         600
     );
     tick(2000);
     manager.advance(Some("authored-recording-run")).unwrap();
-    let ended = inputs.command(json!({"action":"state","contacts":0}));
-    assert_eq!(ended["piece"]["voices"], json!([]));
-    assert_eq!(ended["piece"]["transport"]["playing"], false);
+    let ended = inputs.command(json!({"action":"state","contacts":1}));
+    assert_eq!(ended["piece"]["voices"].as_array().unwrap().len(), 1);
+    assert_eq!(gain(&ended, &source), Some(0.6));
+    assert_eq!(ended["piece"]["transport"]["positionMs"], 1000);
+    assert_eq!(ended["piece"]["transport"]["playing"], true);
+    assert_eq!(
+        inputs.command(json!({"action":"conduct","payload":{"kind":"pause"}}))["applied"],
+        true
+    );
+    inputs.command(json!({"action":"input","name":"a","payload":contact("voice", "end", 60)}));
     assert_eq!(
         manager.list(&store).unwrap()[0].events.len(),
         record.events.len(),

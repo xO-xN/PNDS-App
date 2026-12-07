@@ -363,6 +363,10 @@ pub async fn sync<R: Runtime>(
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default(),
+                    matches!(
+                        target.role,
+                        ProjectMediaRole::Monitor | ProjectMediaRole::Projection
+                    ),
                 )?;
                 let requested =
                     tauri::Url::parse(&target.url).map_err(|error| error.to_string())?;

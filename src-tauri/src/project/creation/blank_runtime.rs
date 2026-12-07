@@ -131,6 +131,7 @@ fn blank_server_rejects_audio_creation_failure_even_before_the_sync_waiter() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -219,6 +220,7 @@ fn blank_server_failure_releases_started_http_and_audio_resources() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -291,6 +293,14 @@ fn blank_server_failure_releases_started_http_and_audio_resources() {
 
 #[test]
 fn blank_artifact_starts_restarts_and_releases_resources_in_all_three_audio_modes() {
+    use crate::types::AudioMode;
+    for mode in [AudioMode::Internal, AudioMode::External, AudioMode::None] {
+        exercise_blank_artifact(mode);
+    }
+}
+
+fn exercise_blank_artifact(audio_mode: crate::types::AudioMode) {
+    let mode = audio_mode.as_str();
     let temp = tempfile::tempdir().unwrap();
     let mut access = CreationAccess::default();
     let protection = Protection::default();
@@ -301,6 +311,7 @@ fn blank_artifact_starts_restarts_and_releases_resources_in_all_three_audio_mode
         author: String::new(),
         description: String::new(),
         locale: "en".into(),
+        audio_mode: Some(audio_mode),
         git_name: None,
         git_email: None,
     };
@@ -387,6 +398,18 @@ fn blank_artifact_starts_restarts_and_releases_resources_in_all_three_audio_mode
         panic!("manifest text")
     };
     let mut manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        manifest["audio"]["supportedModes"],
+        serde_json::json!([mode])
+    );
+    assert_eq!(manifest["audio"]["defaultMode"], mode);
+    assert_eq!(root.join("supercollider").exists(), mode == "internal");
+    assert_eq!(root.join("audio").exists(), mode != "none");
+    let guide = fs::read_to_string(root.join("docs/implementation.md")).unwrap();
+    assert_eq!(guide.contains("/pnds/v1/master/gain"), mode == "external");
+    assert_eq!(guide.contains("supercollider/"), mode == "internal");
+    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(agents.contains(&format!("**{mode}**")));
     manifest["scoreServer"]["performerPort"] = performer.into();
     manifest["scoreServer"]["monitorPort"] = monitor.into();
     access
@@ -401,194 +424,232 @@ fn blank_artifact_starts_restarts_and_releases_resources_in_all_three_audio_mode
     ports.release_for_start();
     let node = crate::project::session::node_binary_path().expect("fetched fixed Node runtime");
     let registry = ChildRegistry::new(temp.path().join("registry"));
-    for mode in ["internal", "external", "none"] {
-        let osc = OscServer::new();
-        for _restart in 0..2 {
-            let mut command = Command::new(&node);
+    let osc = OscServer::new();
+    for _restart in 0..2 {
+        let mut command = Command::new(&node);
+        command
+            .arg(root.join("server.js"))
+            .args(["--audio-mode", mode])
+            .current_dir(&root)
+            .env_clear()
+            .env("PNDS_SHARED_LIBRARIES", shared_environment())
+            .env("PNDS_HOST_IP", "127.0.0.1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if mode != "none" {
+            command.env("PNDS_OSC_TARGET", format!("127.0.0.1:{}", osc.port));
+        }
+        if mode == "internal" {
             command
-                .arg(root.join("server.js"))
-                .args(["--audio-mode", mode])
-                .current_dir(&root)
-                .env_clear()
-                .env("PNDS_SHARED_LIBRARIES", shared_environment())
-                .env("PNDS_HOST_IP", "127.0.0.1")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            if mode != "none" {
-                command.env("PNDS_OSC_TARGET", format!("127.0.0.1:{}", osc.port));
-            }
-            if mode == "internal" {
-                command
-                    .env("PNDS_AUDIO_OUTPUT_BUS", "12")
-                    .env("PNDS_AUDIO_OUTPUT_CHANNELS", "2");
-            }
-            let mut child = ScoreProcess(
-                SupervisedChild::spawn(&registry, format!("blank-{mode}"), &mut command).unwrap(),
-            );
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let url = format!("http://127.0.0.1:{performer}/__pnds/health");
-            let health: serde_json::Value = loop {
-                if let Ok(mut response) = ureq::get(&url).call() {
-                    let value: serde_json::Value =
-                        serde_json::from_str(&response.body_mut().read_to_string().unwrap())
-                            .unwrap();
-                    if value["status"] == "ready" {
-                        break value;
-                    }
+                .env("PNDS_AUDIO_OUTPUT_BUS", "12")
+                .env("PNDS_AUDIO_OUTPUT_CHANNELS", "2");
+        }
+        let mut child = ScoreProcess(
+            SupervisedChild::spawn(&registry, format!("blank-{mode}"), &mut command).unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let url = format!("http://127.0.0.1:{performer}/__pnds/health");
+        let health: serde_json::Value = loop {
+            if let Ok(mut response) = ureq::get(&url).call() {
+                let value: serde_json::Value =
+                    serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+                if value["status"] == "ready" {
+                    break value;
                 }
-                if let Some(status) = child.0.try_wait().unwrap() {
-                    let mut output = String::new();
-                    child
-                        .0
-                        .child()
-                        .stderr
-                        .as_mut()
-                        .unwrap()
-                        .read_to_string(&mut output)
-                        .unwrap();
-                    panic!("blank server exited: {status}; {output}");
-                }
-                assert!(Instant::now() < deadline, "{mode} never ready");
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            if mode == "none" {
-                let entry = ureq::get(format!("http://127.0.0.1:{performer}/"))
-                    .call()
+            }
+            if let Some(status) = child.0.try_wait().unwrap() {
+                let mut output = String::new();
+                child
+                    .0
+                    .child()
+                    .stderr
+                    .as_mut()
                     .unwrap()
-                    .into_body()
-                    .read_to_string()
+                    .read_to_string(&mut output)
                     .unwrap();
-                assert!(entry.contains(r#"preload="auto" src="/take.wav""#));
-                let url = format!("http://127.0.0.1:{performer}/take.wav");
-                let reply = ureq::get(&url).call().unwrap();
-                assert_eq!(reply.headers()["content-type"], "audio/wav");
-                assert_eq!(reply.into_body().read_to_vec().unwrap(), test_audio);
+                panic!("blank server exited: {status}; {output}");
             }
-            assert_eq!(health["projectId"], manifest["id"]);
-            assert_eq!(health["audioMode"], mode);
-            assert_eq!(
-                health["audio"]["status"],
-                if mode == "none" { "disabled" } else { "ready" }
-            );
-            assert_eq!(health["scoreServer"]["performerPort"], performer);
-            assert_eq!(health["scoreServer"]["monitorPort"], monitor);
-            for port in [performer, monitor] {
-                let page = ureq::get(format!(
-                    "http://127.0.0.1:{port}/?_r=3&theme=pond&lang=zh-CN"
-                ))
+            assert!(Instant::now() < deadline, "{mode} never ready");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if mode == "none" {
+            let entry = ureq::get(format!("http://127.0.0.1:{performer}/"))
+                .call()
+                .unwrap()
+                .into_body()
+                .read_to_string()
+                .unwrap();
+            assert!(entry.contains(r#"preload="auto" src="/take.wav""#));
+            let url = format!("http://127.0.0.1:{performer}/take.wav");
+            let reply = ureq::get(&url).call().unwrap();
+            assert_eq!(reply.headers()["content-type"], "audio/wav");
+            assert_eq!(reply.into_body().read_to_vec().unwrap(), test_audio);
+        }
+        assert_eq!(health["projectId"], manifest["id"]);
+        assert_eq!(health["audioMode"], mode);
+        assert_eq!(
+            health["audio"]["status"],
+            if mode == "none" { "disabled" } else { "ready" }
+        );
+        assert_eq!(health["scoreServer"]["performerPort"], performer);
+        assert_eq!(health["scoreServer"]["monitorPort"], monitor);
+        for port in [performer, monitor] {
+            let page = ureq::get(format!(
+                "http://127.0.0.1:{port}/?_r=3&theme=pond&lang=zh-CN"
+            ))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+            assert!(page.contains("A &lt;silent&gt; score"));
+            assert!(!page.contains("<silent>"));
+        }
+        if mode == "none" {
+            verify_blank_preview_snapshot(&root, monitor);
+            let page = root.join("public/monitor.html");
+            let original = fs::read_to_string(&page).unwrap();
+            fs::write(&page, format!("{original}\n<!-- saved after startup -->")).unwrap();
+            let body = ureq::get(format!("http://127.0.0.1:{monitor}/?_r=4"))
                 .call()
                 .unwrap()
                 .body_mut()
                 .read_to_string()
                 .unwrap();
-                assert!(page.contains("A &lt;silent&gt; score"));
-                assert!(!page.contains("<silent>"));
-            }
-            if mode == "none" {
-                verify_blank_preview_snapshot(&root, monitor);
-                let page = root.join("public/monitor.html");
-                let original = fs::read_to_string(&page).unwrap();
-                fs::write(&page, format!("{original}\n<!-- saved after startup -->")).unwrap();
-                let body = ureq::get(format!("http://127.0.0.1:{monitor}/?_r=4"))
-                    .call()
-                    .unwrap()
-                    .body_mut()
-                    .read_to_string()
-                    .unwrap();
-                assert!(
-                    body.contains("saved after startup"),
-                    "refresh must read saved bytes"
-                );
-                fs::write(&page, original).unwrap();
-                fs::write(root.join("public/score.js"), "let size = 3;").unwrap();
-                let mut response = ureq::get(format!("http://127.0.0.1:{monitor}/score.js"))
-                    .call()
-                    .unwrap();
-                assert!(response
-                    .headers()
-                    .get("content-type")
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .contains("javascript"));
-                assert_eq!(
-                    response.body_mut().read_to_string().unwrap(),
-                    "let size = 3;"
-                );
-            }
-            let mut malformed = TcpStream::connect(("127.0.0.1", performer)).unwrap();
-            malformed
-                .set_read_timeout(Some(Duration::from_secs(1)))
+            assert!(
+                body.contains("saved after startup"),
+                "refresh must read saved bytes"
+            );
+            fs::write(&page, original).unwrap();
+            fs::write(root.join("public/score.js"), "let size = 3;").unwrap();
+            let mut response = ureq::get(format!("http://127.0.0.1:{monitor}/score.js"))
+                .call()
                 .unwrap();
-            malformed
-                .write_all(b"GET //% HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            let mut response = String::new();
-            malformed.read_to_string(&mut response).unwrap();
-            assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-            let healthy: serde_json::Value = serde_json::from_str(
-                &ureq::get(&url)
-                    .call()
-                    .unwrap()
-                    .body_mut()
-                    .read_to_string()
-                    .unwrap(),
-            )
-            .unwrap();
+            assert!(response
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("javascript"));
             assert_eq!(
-                healthy["status"], "ready",
-                "malformed input does not stop the score"
+                response.body_mut().read_to_string().unwrap(),
+                "let size = 3;"
             );
-            assert_eq!(
-                child.0.shutdown(Duration::from_secs(3)),
-                ShutdownOutcome::Confirmed
-            );
-            assert_eq!(
-                child.0.try_wait().unwrap().unwrap().code(),
-                Some(0),
-                "graceful shutdown, not a forced kill"
-            );
-            assert!(TcpListener::bind(("127.0.0.1", performer)).is_ok());
-            assert!(TcpListener::bind(("127.0.0.1", monitor)).is_ok());
         }
-        let messages = osc.messages.lock().unwrap();
-        if mode == "internal" {
-            let groups = messages
-                .iter()
-                .filter(|message| message.addr == "/g_new")
-                .count();
-            assert_eq!(groups, 2);
-            let synths: Vec<_> = messages
-                .iter()
-                .filter(|message| message.addr == "/s_new")
-                .collect();
-            assert_eq!(synths.len(), 4);
-            for (i, synth) in synths.iter().enumerate() {
-                assert_eq!(
-                    synth.args,
-                    vec![
-                        OscType::String("pndsBlank".into()),
-                        OscType::Int(1001 + (i % 2) as i32),
-                        OscType::Int(1),
-                        OscType::Int(1000),
-                        OscType::String("out".into()),
-                        OscType::Int(12 + (i % 2) as i32)
-                    ]
-                );
-            }
+        let mut malformed = TcpStream::connect(("127.0.0.1", performer)).unwrap();
+        malformed
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        malformed
+            .write_all(b"GET //% HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        malformed.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+        let healthy: serde_json::Value = serde_json::from_str(
+            &ureq::get(&url)
+                .call()
+                .unwrap()
+                .body_mut()
+                .read_to_string()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            healthy["status"], "ready",
+            "malformed input does not stop the score"
+        );
+        assert_eq!(
+            child.0.shutdown(Duration::from_secs(3)),
+            ShutdownOutcome::Confirmed
+        );
+        assert_eq!(
+            child.0.try_wait().unwrap().unwrap().code(),
+            Some(0),
+            "graceful shutdown, not a forced kill"
+        );
+        assert!(TcpListener::bind(("127.0.0.1", performer)).is_ok());
+        assert!(TcpListener::bind(("127.0.0.1", monitor)).is_ok());
+    }
+    let messages = osc.messages.lock().unwrap();
+    if mode == "internal" {
+        let groups = messages
+            .iter()
+            .filter(|message| message.addr == "/g_new")
+            .count();
+        assert_eq!(groups, 2);
+        let synths: Vec<_> = messages
+            .iter()
+            .filter(|message| message.addr == "/s_new")
+            .collect();
+        assert_eq!(synths.len(), 4);
+        for (i, synth) in synths.iter().enumerate() {
             assert_eq!(
-                messages
-                    .iter()
-                    .filter(|message| message.addr == "/n_free")
-                    .count(),
-                2
+                synth.args,
+                vec![
+                    OscType::String("pndsBlank".into()),
+                    OscType::Int(1001 + (i % 2) as i32),
+                    OscType::Int(1),
+                    OscType::Int(1000),
+                    OscType::String("out".into()),
+                    OscType::Int(12 + (i % 2) as i32)
+                ]
             );
-            assert!(messages.iter().all(|message| [
-                "/d_recv", "/g_new", "/s_new", "/sync", "/n_free"
-            ]
-            .contains(&message.addr.as_str())));
-        } else {
-            assert!(messages.is_empty(), "preview modes send no music messages");
+        }
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message.addr == "/n_free")
+                .count(),
+            2
+        );
+        assert!(messages.iter().all(
+            |message| ["/d_recv", "/g_new", "/s_new", "/sync", "/n_free"]
+                .contains(&message.addr.as_str())
+        ));
+    } else {
+        assert!(
+            messages.is_empty(),
+            "Blank sends no work messages on startup"
+        );
+    }
+    drop(messages);
+    if mode == "external" {
+        let output = Command::new(&node)
+            .args(["--input-type=module", "--eval"])
+            .arg(
+                "import assert from 'node:assert/strict'; import { createAudio } from './audio/controller.js'; const audio = createAudio(); await audio.send('/piece/level', [{type:'float',value:0.25}]); await assert.rejects(audio.send('/pnds/v1/master/gain')); await audio.close();",
+            )
+            .current_dir(&root)
+            .env("PNDS_SHARED_LIBRARIES", shared_environment())
+            .env("PNDS_OSC_TARGET", format!("127.0.0.1:{}", osc.port))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let messages = osc.messages.lock().unwrap();
+            if !messages.is_empty() {
+                assert_eq!(
+                    &*messages,
+                    &[OscMessage {
+                        addr: "/piece/level".into(),
+                        args: vec![OscType::Float(0.25)]
+                    }]
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Expected the External OSC message"
+            );
+            drop(messages);
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -744,6 +805,7 @@ fn blank_socket_io_connects_both_page_roles_reconnects_and_closes_active_websock
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -816,6 +878,7 @@ fn blank_audio_ack_timeout_fails_without_publishing_ready_or_leaking_resources()
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -880,6 +943,7 @@ fn blank_audio_ack_timeout_fails_without_publishing_ready_or_leaking_resources()
 
 #[test]
 fn blank_monitor_views_are_lazy_and_converge_after_public_configuration() {
+    let preparing = crate::test_timing::Span::start("blank-monitor-views", "project.prepare");
     let temp = tempfile::tempdir().unwrap();
     let protection = Protection::default();
     let mut access = CreationAccess::default();
@@ -892,6 +956,7 @@ fn blank_monitor_views_are_lazy_and_converge_after_public_configuration() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -962,19 +1027,25 @@ fn blank_monitor_views_are_lazy_and_converge_after_public_configuration() {
     .unwrap()
     .remove("socket.io-client")
     .unwrap();
+    drop(preparing);
     let mut ports = crate::test_support::FixturePorts::<2>::reserve("blank-monitor-views").unwrap();
     let [performer_port, monitor_port] = ports.values();
     ports.release_for_start();
-    let output = Command::new(crate::project::session::node_binary_path().unwrap())
+    let mut command = Command::new(crate::project::session::node_binary_path().unwrap());
+    command
         .arg(fixture)
         .arg(created.project.root)
         .arg(client.path)
         .arg(performer_port.to_string())
         .arg(monitor_port.to_string())
         .env_clear()
-        .env("PNDS_SHARED_LIBRARIES", shared_environment())
-        .output()
-        .unwrap();
+        .env("PNDS_SHARED_LIBRARIES", shared_environment());
+    if let Some(directory) = std::env::var_os("PNDS_TEST_TIMING_DIR") {
+        command.env("PNDS_TEST_TIMING_DIR", directory);
+    }
+    let running = crate::test_timing::Span::start("blank-monitor-views", "node.command");
+    let output = command.output().unwrap();
+    drop(running);
     assert!(
         output.status.success(),
         "{}\n{}",

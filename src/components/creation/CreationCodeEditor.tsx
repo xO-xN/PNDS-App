@@ -24,7 +24,7 @@ export default function CreationCodeEditor({
   path: string
   draft?: CreationDraft
   text: string
-  location: { line: number } | null
+  location: { line: number; column?: number } | null
   version: string
   statusContent?: ReactNode
 }) {

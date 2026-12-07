@@ -1,8 +1,9 @@
 //! Saved-input evidence for isolated checks. Copies are sequential, never atomic.
 use super::contained_read::ReadRoot;
 use super::creation::{CreationAccess, GitReader, Protection};
+use super::diagnostics::{diagnose_project_with_resolver, DiagnosticReport};
 use super::manifest::SharedLibraryReference;
-use super::shared_libraries::{self, LibraryCatalog};
+use super::shared_libraries::{self, ResolvedLibraries, SharedLibraryResolver};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
@@ -78,8 +79,33 @@ pub struct Freshness {
 #[derive(Debug)]
 pub struct PreparedSnapshot {
     pub project_root: PathBuf,
-    pub shared_root: Option<PathBuf>,
     pub evidence: InputEvidence,
+    shared_root: Option<PathBuf>,
+    shared_resolver: SharedLibraryResolver,
+}
+
+impl PreparedSnapshot {
+    pub(super) fn diagnose(&self) -> DiagnosticReport {
+        diagnose_project_with_resolver(
+            &self.project_root,
+            self.shared_root.as_deref(),
+            &self.shared_resolver,
+        )
+    }
+
+    pub(super) fn resolve_shared_libraries(
+        &self,
+        references: &[SharedLibraryReference],
+    ) -> Result<ResolvedLibraries, String> {
+        if references.is_empty() {
+            return Ok(ResolvedLibraries::new());
+        }
+        let root = self
+            .shared_root
+            .as_deref()
+            .ok_or("Required captured App shared resources are missing")?;
+        self.shared_resolver.resolve_at(root, references)
+    }
 }
 
 /// Destination is an existing empty temporary directory owned by this check.
@@ -123,6 +149,7 @@ pub fn prepare_snapshot(
         .transpose()
         .map_err(|error| format!("Cannot capture shared library references: {error}"))?
         .unwrap_or_default();
+    let shared_resolver = SharedLibraryResolver::default();
     let (shared_root, shared_source_root, shared_files) = if references.is_empty() {
         (None, None, Vec::new())
     } else {
@@ -142,7 +169,7 @@ pub fn prepare_snapshot(
         if copied != files {
             return Err("Saved shared snapshot differs from copied input".into());
         }
-        LibraryCatalog::load(&captured)?.resolve(&captured, &references)?;
+        shared_resolver.resolve_at(&captured, &references)?;
         (
             Some(captured),
             Some(shared_reader.path.to_string_lossy().into_owned()),
@@ -204,6 +231,7 @@ pub fn prepare_snapshot(
         project_root,
         shared_root,
         evidence,
+        shared_resolver,
     })
 }
 
@@ -738,10 +766,12 @@ mod content_tests {
             .stale
         );
         fs::write(libraries.path().join("node/express.js"), "changed").unwrap();
-        assert_eq!(
-            fs::read_to_string(prepared.shared_root.unwrap().join("node/express.js")).unwrap(),
-            "original"
-        );
+        let captured = prepared
+            .shared_root
+            .as_ref()
+            .unwrap()
+            .join("node/express.js");
+        assert_eq!(fs::read_to_string(&captured).unwrap(), "original");
         assert!(source_freshness(
             source.path(),
             Some(libraries.path()),
@@ -751,6 +781,16 @@ mod content_tests {
         .reasons
         .iter()
         .any(|reason| reason.contains("Shared library")));
+        let references = &prepared.evidence.shared_libraries;
+        assert!(prepared.resolve_shared_libraries(references).is_ok());
+        let original_mtime = fs::metadata(&captured).unwrap().modified().unwrap();
+        fs::write(&captured, "tampered").unwrap();
+        fs::File::open(&captured)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(original_mtime))
+            .unwrap();
+        let error = prepared.resolve_shared_libraries(references).unwrap_err();
+        assert!(error.contains("express.js SHA-256 mismatch"), "{error}");
     }
 
     #[test]

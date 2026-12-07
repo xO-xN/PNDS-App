@@ -26,27 +26,37 @@ If macOS blocks the App from opening, choose Open Anyway in System Settings → 
 The bottom bar provides audio, network and Settings controls. Settings → Node contains the External OSC target and the Room for cross-internet performances.
 
 - Performance uses the project's default audio mode. In Creation, testing can use Internal, External or None as allowed by the saved project. See [audio modes](./reference/audio-modes.md).
-- Select the output device, sample rate or LAN address in the bottom bar. Start or Reload to apply changes.
-- The volume control and `⌘M` adjust the running project's mono or stereo Internal output. Multichannel Internal stays at 0 dB. External and None disable gain.
+- Select the input device, output device, sample rate or LAN address in the bottom bar. Start or Reload to apply changes.
+- The bottom-bar volume control adjusts all bridged outputs of a running Internal session or sends gain to a running External project's OSC target. Use `⌘M` to mute or restore the level.
+
+### Internal hardware input
+
+Input defaults to Off. To use a microphone or audio interface for input, select your input and output devices in the bottom bar's audio menu, then start an Internal project that declares hardware input. You can select different devices. Allow microphone access for PNDS when macOS asks. The project controls input processing and monitoring. [Project input declaration](./reference/manifest.md#optional-fields)
+
+### External master volume
+
+1. Register the [PNDS External master volume v1](./reference/osc.md#external-master-volume-v1) handler on the device or adapter's existing project OSC port, and bind the gain to the project's multichannel bus.
+2. Select an External project in Performance and open Settings → Node → Current project connections. Enter the OSC Target, such as `127.0.0.1:57120`. In Creation, use the OSC target in the External test controls. Both the work's messages and App master volume go to that address.
+3. Start or reload the project. The bottom-bar fader shows “Awaiting adjustment” until the first action. Check the receiver log and device meters to verify the fader, mute and restore on the assigned bus. The device starts at its existing level.
 
 ## 4. Built-in utilities
 
 Open Utilities in the sidebar and load a tool.
 
-| Utility               | Use                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Multichannel Gen      | Send signals one channel at a time to check 16-channel wiring.                                                                       |
-| Local Diagnostics     | Measure LAN latency, jitter and loss from a phone to the Host.                                                                       |
-| Telematic Diagnostics | Measure each site's connection to the public hub.                                                                                    |
-| Sensor Meter          | Read phone motion sensors. Grant permission on the phone. See [trusted HTTPS](./reference/https.md) for secure context requirements. |
+| Utility               | Use                                                                                                                                                            |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multichannel Gen      | Send signals one channel at a time to check 16-channel wiring.                                                                                                 |
+| Local Diagnostics     | Measure LAN latency, jitter and loss from a phone to the Host.                                                                                                 |
+| Telematic Diagnostics | Measure each site's connection to the public hub.                                                                                                              |
+| Sensor Meter          | On the performer page, enable microphone levels, camera hand tracking or supported motion sensors. Browser capture uses [trusted HTTPS](./reference/https.md). |
 
 ## 5. Loading a Project and the multi-device performance workflow
 
 1. Connect the Host and participating devices to the same LAN. Select a project on the Host and click Load.
-2. When ready, copy the full performance entry address or show the QR code from the bottom-bar network menu. On a phone, open it in the browser, check the Host and project, then confirm entry.
-3. On another Mac, select Client, enter the same address or choose a recent Host, then check and join. Leave before switching roles.
+2. When ready, copy the full performer URL or show its QR code from the bottom-bar network menu. Open it on a phone to join through the project itself. The Client’s bottom bar can share the selected Host.
+3. On another Mac, select Client and choose a Host discovered through Bonjour. For manual entry, copy the native discovery address from the Host’s **Performer access** settings. Confirm after the Client verifies the performance.
 
-The browser can save the Host entry to the Home Screen, Dock or bookmarks. The entry shows a waiting page when idle. Update saved URLs if the address changes. After a stop or project change, explicitly join the next performance. Projects without entry support show the available compatibility address.
+Use current App versions on both the Host and Client. Replace retired public links with the current performer URL. For older projects, browser play, native entry and Client projection depend on each project’s capabilities.
 
 ## 6. Cross-internet performance (multi-site)
 
@@ -57,24 +67,25 @@ The browser can save the Host entry to the Home Screen, Dock or bookmarks. The e
 ## 7. Live controls and summoning the sidebar
 
 - Move to the left edge or hold `⌘` to reveal the sidebar. To replace a running project, select another project and confirm with a second click on Load. Retry a failed start from the error page.
-- Click Reload to apply network, audio device, sample rate or External OSC target changes. Refresh reloads the score page only.
-- The bottom-bar projection button opens the venue window. Use the same button to switch between the intro and performance.
+- Restart the project to apply network, audio device, sample rate or External OSC target changes. Refresh reloads the score page only.
+- The bottom-bar projection button opens the venue window. Use it again to start or withdraw the audience view. A Client projects the explicitly selected performance without joining it. Project or hide the invitation QR from the network popover.
 - Toggle full screen through the Window menu, the green window button or `⌃⌘F`. See [shortcuts](#shortcut-quick-reference).
 
 ## 8. Creation workspace
 
-Click the bottom-right mode button, review the target and click again to confirm. Esc cancels. [Create a Blank project](./template-guide.md#create-a-blank-project) or use Open folder project or Recent creations to open a source folder. Installed bundles and utilities are read-only.
+Click the bottom-right mode button, review the target and click again to confirm. Esc cancels. [Create a Blank project](./template-guide.md#create-a-blank-project) or use **Open project folder or bundle** to select a folder or a `.pnds` file. You can also drag a package onto the workspace or open it from Finder while in Creation. The package opens read-only, with a **Create project from bundle** action to choose a parent for the new editable folder.
 
-A running folder project keeps its monitor and runtime on entering Creation. Projection closes. Returning to Performance ends testing. If Start creation on another card requires stopping the current run, confirm the stop when prompted.
+A running folder project keeps its monitor and runtime on entering Creation. For a running bundle, the confirmed switch ends the performance and opens the version that was running. With no runtime, it opens the version selected on the card. **View in Creation mode** on the card opens that exact selected version and prompts when another performance needs to stop. Projection closes on entering Creation. Returning to Performance ends testing.
 
-Open files from the file column. The middle workspace switches between Discussion, Git versions and file tabs. See [Live testing](#real-time-testing-and-performer-windows) and [Packaging](./template-guide.md#4-packaging-and-publishing).
+Open files from the file column. The middle workspace switches between Discussion, Git versions, file tabs and the [Terminal](#project-terminal-and-agent-handoff) for editable projects. See [Live testing](#real-time-testing-and-performer-windows) and [Packaging](./template-guide.md#4-packaging-and-publishing).
 
 ## Carrying and recovering performance recordings
 
 Performance recordings store performance data. A compatible project generates sound during replay. Open Performance recordings from the bottom bar while the project is running.
 
 - Choose New recording, perform, then Stop and save this pass. Open a completed recording to play from the beginning.
-- In Creation, choose Add a pass or Rerecord pass in the pass list. A pass can include multiple performers. Overdubbing or rerecording requires confirmation when the project content has changed.
+- In a project that supports playing along, connected performers can play during playback. Use Add a pass in Creation to save that performance.
+- In Creation, choose Add a pass or Rerecord pass in the pass list. A pass can include multiple performers. Overdubbing and rerecording use the currently running project content.
 - Export saves a `.pndsrecord`. Open recording imports that format or an older `.json`, keeping the external original.
 
 Editable projects store recordings in `.pnds-creation/recordings/`. Stop the project before copying the complete folder, including hidden files. Git and default `.pnds` bundles exclude recordings. Installed projects and utilities store recordings in the local App data directory.
@@ -141,6 +152,16 @@ Choose Write handoff file, review the task and saved-file scope, then click Reco
 
 The task is written to `docs/creator-handoff.md`. Its baseline is used to compare saved changes. Retry failed baseline capture from the baseline list.
 
+## Project Terminal and Agent handoff
+
+In an editable folder project, click Terminal in the creation workspace to start your local shell in the project directory. Run a CLI you already have installed and handle sign-in and approvals in that CLI. It runs with your macOS user's permissions. Switching reading views or hiding the window preserves the session. Ending the terminal, switching projects or versions, entering a merge candidate, leaving Creation, or quitting asks you to end the terminal and its managed jobs or cancel the action.
+
+When a CLI reports through OSC 7501 that it is working or waiting for you, the confirmation shows that status. Choose Return to Terminal to continue there. Any jobs that have detached from the terminal may keep running after it closes.
+
+Choose Hand off to terminal Agent on a plan in Discussion. PNDS writes a private task file with the selected plan and confirmed decisions, copies a prompt, and opens Terminal. Once your CLI is ready, paste and submit the prompt. The CLI reads saved files and writes directly to disk. If a file also has an unsaved draft, resolve the conflict in the editor. Use Version History to review saved differences and restore a previously recorded version if needed. Run checks, compile, and audition the result as the project requires.
+
+Press `⌘F` inside Terminal to find text in retained output. Command-click a recognized project text path to open the file or jump to its line. Dropping a file inserts its path. Press Return when you are ready to submit the command.
+
 ## Restoring and clearing project conversations
 
 Reopen the project to restore saved chats. To move them, copy the complete project folder including `.pnds-creation/` and configure the model service on the receiving Mac. To import older local conversations, open the project once at its original path before moving it.
@@ -155,21 +176,22 @@ Verify the displayed process identity before confirming release of an external p
 
 ## Shortcut quick reference
 
-| Shortcut           | Action                                                             |
-| ------------------ | ------------------------------------------------------------------ |
-| `⌘O`               | Open a project                                                     |
-| `⌘1`–`⌘9`          | Select a visible project                                           |
-| `⌘⌥↑` / `⌘⌥↓`      | Select the previous or next project in the Performance main window |
-| `⌘⌥Enter`          | Load the prepared project in the Performance main window           |
-| `⌘S`               | Save the current creation file                                     |
-| Command + backtick | Toggle the creation console                                        |
-| `⌘` (hold)         | Reveal the sidebar                                                 |
-| `⌘M`               | Mute or restore the master output                                  |
-| `⌘⇧R`              | Refresh the score page                                             |
-| `⌘=` / `⌘-` / `⌘0` | Zoom the monitor in, out or to actual size                         |
-| `⌃⌘F`              | Toggle full screen                                                 |
-| `⌘,` / `⌘?`        | Open Settings or Help                                              |
-| `⌘W` / `⌘Q`        | Close the window or quit the App                                   |
+| Shortcut           | Action                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `⌘O`               | Open a project                                                                                                     |
+| `⌘1`–`⌘9`          | Select a visible project                                                                                           |
+| `⌘⌥↑` / `⌘⌥↓`      | Select the previous or next project in the Performance main window                                                 |
+| `⌘⌥Enter`          | Load the prepared project in the Performance main window                                                           |
+| `⌘S`               | Save the current creation file                                                                                     |
+| Command + backtick | Toggle the creation console                                                                                        |
+| `⌘` (hold)         | Reveal the sidebar                                                                                                 |
+| `⌘M`               | Mute or restore the master output                                                                                  |
+| `⌘⇧R`              | Refresh the score page                                                                                             |
+| `⌘=` / `⌘-` / `⌘0` | Zoom the monitor in, out or to actual size                                                                         |
+| `⌃⌘F`              | Toggle full screen                                                                                                 |
+| `⌘,` / `⌘?`        | Open Settings or Help                                                                                              |
+| `⌘W`               | Close the window, or confirm closing the Host project or leaving the Client performance with Enter or another `⌘W` |
+| `⌘Q`               | Quit the App                                                                                                       |
 
 See [page interaction](./reference/page-interaction.md#the-monitor-pages-keyboard) for shortcuts while a page has focus.
 
@@ -230,6 +252,8 @@ After saving a page file, refresh with `⌘⇧R`. Restart testing for server cha
 ## Creation resources
 
 In the creation sidebar, choose New text file, name it, then type or paste text in the editor and save. Drop text files into Creation resources, or click Inbox and select one or more files. Imported copies appear in the list. Click a filename to open it. Limits are 1 MiB each, 64 documents and 8 MiB total. Documents can be renamed, shown in Finder or deleted with confirmation.
+
+You can also import and audition WAV, MP3, AIFF (`.aif` and `.aiff`), FLAC and M4A files. Select the audio file and click Play. SuperCollider samples can use WAV, AIFF or FLAC directly. Use a WAV copy of an M4A recording for sampling.
 
 Specify documents to integrate in a Work task. Confirm replacement, coexistence or cancellation when project content conflicts. Successful integration removes the source from the list. Failure keeps it.
 

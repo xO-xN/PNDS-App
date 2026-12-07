@@ -27,6 +27,7 @@ function AccessDisclosure({
 }) {
   const { t } = useTranslation()
   const focusSection = useSettingsStore(state => state.focusSection)
+  const focusRevision = useSettingsStore(state => state.focusRevision)
   const [visited, setVisited] = useState(focusSection === section)
   const [status, setStatus] = useState<AccessSectionStatus | null>(null)
   const details = useRef<HTMLDetailsElement>(null)
@@ -40,7 +41,7 @@ function AccessDisclosure({
       element.scrollIntoView({ block: 'nearest' })
     })
     return () => cancelAnimationFrame(frame)
-  }, [focusSection, section])
+  }, [focusSection, focusRevision, section])
 
   return (
     <details

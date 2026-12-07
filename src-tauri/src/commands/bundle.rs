@@ -3,11 +3,15 @@
 //! app-managed `bundles/` directory, reclaiming installs on history removal,
 //! and the macOS double-click open queue.
 
+use super::creation::CreationState;
+use crate::project::session::SessionManager;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event as _;
 
-use crate::project::bundle::{self, BundleOutputInfo, PackResult, BUNDLES_DIR};
+use crate::project::bundle::{
+    self, BundleIdentity, BundleOutputInfo, InstalledBundleIdentity, PackResult, BUNDLES_DIR,
+};
 use crate::project::setlist::{self, SetlistExportResult, SetlistProjectInfo, SetlistReadout};
 
 /// Paths of `.pnds` files macOS asked the App to open (file-association
@@ -62,20 +66,40 @@ pub async fn pack_project_bundle(
     }
 }
 
-/// Installs a `.pnds` into `bundles/<id>-<version>/` (always reinstalling
-/// over an existing install) and returns the installed project directory —
-/// the frontend then runs the normal open flow from there.
+/// Installs a `.pnds` into its exact manifest identity slot and returns the
+/// installed project directory for the Library.
 #[tauri::command]
 #[specta::specta]
 pub async fn install_bundle(
     app: AppHandle,
-    state: State<'_, crate::project::session::SessionManager>,
+    session: State<'_, SessionManager>,
+    creation: State<'_, CreationState>,
     path: String,
+    expected_identity: Option<BundleIdentity>,
 ) -> Result<String, String> {
     let root = bundles_root(&app)?;
-    let installed = bundle::install_bundle_for_session(&root, &PathBuf::from(&path), &state)?;
+    let installed = bundle::install_bundle_for_session(
+        &root,
+        &PathBuf::from(&path),
+        &session,
+        Some(&creation),
+        expected_identity.as_ref(),
+    )?;
     log::info!("Installed bundle {path} as {}", installed.to_string_lossy());
     Ok(installed.to_string_lossy().into_owned())
+}
+
+/// Resolves exact identities for installed bundles in a saved Library.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_installed_bundle_identities(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<InstalledBundleIdentity>, String> {
+    Ok(bundle::installed_bundle_identities(
+        &bundles_root(&app)?,
+        paths,
+    ))
 }
 
 /// Deletes the extracted bundle directory behind a history entry when (and
@@ -83,9 +107,14 @@ pub async fn install_bundle(
 /// `Ok(false)` = not a managed install, nothing was touched.
 #[tauri::command]
 #[specta::specta]
-pub async fn reclaim_project_bundle(app: AppHandle, path: String) -> Result<bool, String> {
+pub async fn reclaim_project_bundle(
+    app: AppHandle,
+    session: State<'_, SessionManager>,
+    creation: State<'_, CreationState>,
+    path: String,
+) -> Result<bool, String> {
     let root = bundles_root(&app)?;
-    bundle::reclaim_bundle_dir(&root, &PathBuf::from(&path))
+    bundle::reclaim_bundle_dir_for_session(&root, &PathBuf::from(&path), &session, &creation)
 }
 
 /// v1.4.0 (#59): the setlist export pre-flight — per project the same
@@ -100,14 +129,8 @@ pub async fn get_setlist_export_info(
     setlist::describe_projects(&paths)
 }
 
-/// v1.4.0 (#59): packs every project (in list order) into `destDir`, then
-/// writes the frontend-serialized set.json and the folder's
-/// self-description README.md beside them (#126 — frontend-composed from
-/// the folder's name + intro; the retired README.txt instructions file
-/// is removed best-effort). A failure removes everything this run wrote
-/// — a partial export never reads as complete. Each pack is announced on
-/// `pnds:setlist-export-progress` (`{ done, total, fileName }`, done
-/// 0-based) so the UI can show per-project progress.
+/// Pack and verify the planned versions before publishing the artifacts,
+/// README.md and set.json. Each pack reports progress with its planned name.
 #[tauri::command]
 #[specta::specta]
 pub async fn export_setlist(

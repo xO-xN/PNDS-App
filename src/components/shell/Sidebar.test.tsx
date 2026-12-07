@@ -2,6 +2,7 @@ import { beforeEach as beforeHostTest } from 'vitest'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { ensureNetworkControls } from '@/test/desktop-actions'
 import {
+  folderTab,
   fireEvent,
   act,
   render,
@@ -98,7 +99,7 @@ const idleSnapshot: SessionSnapshot = {
   health: null,
   error: null,
   outputTail: [],
-  volume: 80,
+  volume: 100,
   startupStage: 0,
   channelPlan: null,
   outputDevice: null,
@@ -195,7 +196,7 @@ describe('Sidebar', () => {
     // default view; folder management lives in the context menu (issue
     // #28), so no new-folder button exists anymore (the bottom "Open"
     // pill is long gone too).
-    expect(screen.getByRole('tab', { name: 'Home' })).toBeInTheDocument()
+    expect(folderTab('Home')).toBeInTheDocument()
     expect(screen.getByTestId('folder-switch')).toBeInTheDocument()
     expect(screen.getByTestId('add-project-button')).toBeInTheDocument()
     expect(screen.queryByTestId('new-folder-button')).not.toBeInTheDocument()
@@ -263,9 +264,8 @@ describe('Sidebar', () => {
     const card = document.querySelector(`[data-project-path="${OTHER_PATH}"]`)
     if (!card) throw new Error('Expected the other project card')
     fireEvent.contextMenu(card)
-    await waitFor(() =>
-      expect(useProjectStore.getState().currentProject?.path).toBe(OTHER_PATH)
-    )
+    expect(useProjectStore.getState().currentProject?.path).toBe(PROJECT_PATH)
+    expect(commands.preflightProject).not.toHaveBeenCalled()
     expect(popup).toHaveBeenCalledWith(true)
     expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeEnabled()
     expect(
@@ -274,7 +274,7 @@ describe('Sidebar', () => {
       i18n.t('desktop.menu.renameProjectDescription')
     )
     expect(
-      screen.getByRole('menuitem', { name: 'Remove from history' })
+      screen.getByRole('menuitem', { name: 'Remove project card' })
     ).toHaveAccessibleDescription(
       i18n.t('desktop.menu.removeProjectDescription')
     )
@@ -308,7 +308,7 @@ describe('Sidebar', () => {
     })
     render(<Sidebar variant="static" />)
     fireEvent.contextMenu(screen.getByTestId('current-project-card'))
-    for (const name of ['Rename', 'Remove from history']) {
+    for (const name of ['Rename', 'Remove project card']) {
       const item = screen.getByRole('menuitem', { name })
       expect(item).toHaveAttribute('aria-disabled', 'true')
       expect(item).toHaveAccessibleDescription(
@@ -364,7 +364,7 @@ describe('Sidebar', () => {
     expect(commands.stopProject).toHaveBeenCalledTimes(1)
   })
 
-  it('waits for card preflight and requires an explicit click to load', async () => {
+  it('starts preflight only on the explicit open action and waits for it before loading', async () => {
     seedLoadedProject()
     useProjectStore.setState({ recentProjectPaths: [PROJECT_PATH, OTHER_PATH] })
     let finish!: (
@@ -378,12 +378,13 @@ describe('Sidebar', () => {
     render(<Sidebar variant="static" />)
     fireEvent.contextMenu(projectCard(OTHER_PATH))
     const open = screen.getByRole('menuitem', { name: 'Open project' })
-    expect(open).toHaveAttribute('aria-disabled', 'true')
+    expect(commands.preflightProject).not.toHaveBeenCalled()
     await userEvent.click(open)
-    await act(async () => finish({ status: 'ok', data: manifest }))
-    await waitFor(() => expect(open).not.toHaveAttribute('aria-disabled'))
+    await waitFor(() =>
+      expect(commands.preflightProject).toHaveBeenCalledWith(OTHER_PATH)
+    )
     expect(commands.startProject).not.toHaveBeenCalled()
-    await userEvent.click(open)
+    await act(async () => finish({ status: 'ok', data: manifest }))
     await waitFor(() =>
       expect(commands.startProject).toHaveBeenCalledExactlyOnceWith(
         OTHER_PATH,
@@ -479,14 +480,6 @@ describe('Sidebar', () => {
           projectName: 'Running',
         },
       }
-      vi.mocked(commands.getCreationRuntime)
-        .mockResolvedValueOnce({ status: 'ok', data: running })
-        .mockResolvedValueOnce({ status: 'ok', data: running })
-      if (approved)
-        vi.mocked(commands.getCreationRuntime).mockResolvedValueOnce({
-          status: 'ok',
-          data: running,
-        })
       vi.mocked(commands.preflightProject).mockResolvedValueOnce({
         status: 'ok',
         data: manifest,
@@ -515,14 +508,24 @@ describe('Sidebar', () => {
       })
       render(<Sidebar variant="static" />)
       fireEvent.contextMenu(projectCard(OTHER_PATH))
-      await userEvent.click(
-        screen.getByRole('menuitem', { name: 'Start creating' })
+      await vi.mocked(commands.getCreationRuntime).withImplementation(
+        async () => ({
+          status: 'ok',
+          data: vi.mocked(commands.stopProject).mock.calls.length
+            ? { generation: '8', projectRoot: null, snapshot: idleSnapshot }
+            : running,
+        }),
+        async () => {
+          await userEvent.click(
+            screen.getByRole('menuitem', { name: 'Start creating' })
+          )
+          await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+          await waitFor(() => {
+            expect(useCreationStore.getState().active).toBe(approved)
+            expect(useCreationStore.getState().modePhase).toBe('idle')
+          })
+        }
       )
-      await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
-      await waitFor(() => {
-        expect(useCreationStore.getState().active).toBe(approved)
-        expect(useCreationStore.getState().modePhase).toBe('idle')
-      })
       expect(commands.startProject).not.toHaveBeenCalled()
       if (approved) {
         expect(useCreationStore.getState().workspace?.project.root).toBe(
@@ -560,7 +563,7 @@ describe('Sidebar', () => {
       'Open project',
       'Start creating',
       'Rename',
-      'Remove from history',
+      'Remove project card',
     ]) {
       expect(screen.getByRole('menuitem', { name })).toHaveAttribute(
         'aria-disabled',
@@ -582,9 +585,7 @@ describe('Sidebar', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
   })
 
-  // v1.5.0 (#129): the projection entry — always available (the window
-  //  itself stands by with no session), never the browser.
-  it('opens the projection window from the sidebar entry, with no session running', async () => {
+  it('enables the projection window entry only when the session is ready', async () => {
     const user = userEvent.setup()
     useSessionStore.setState({
       sessionStatus: 'idle',
@@ -594,6 +595,11 @@ describe('Sidebar', () => {
     render(<Sidebar variant="static" />)
 
     const button = screen.getByTestId('open-projection-button')
+    expect(button).toBeDisabled()
+    await user.click(button)
+    expect(projectionWindowMock.openProjectionWindow).not.toHaveBeenCalled()
+
+    act(() => useSessionStore.setState({ sessionStatus: 'ready' }))
     expect(button).toBeEnabled()
     await user.click(button)
 
@@ -612,7 +618,7 @@ describe('Sidebar', () => {
     expect(
       screen.queryByRole('button', { name: /close window/i })
     ).not.toBeInTheDocument()
-    // Projection remains available; page refresh is in the native Window menu.
+    // Page refresh is in the native Window menu.
     expect(
       screen.queryByRole('button', { name: /reload monitor/i })
     ).not.toBeInTheDocument()
@@ -734,66 +740,39 @@ describe('Sidebar', () => {
     )
   })
 
-  it('shows a fixed 100% and disables the slider for N>2 sessions (§7.5)', async () => {
-    seedLoadedProject16()
-    useSessionStore.setState({
-      sessionStatus: 'ready',
-      sessionProjectPath: PROJECT_PATH,
-      channelPlan: {
-        projectChannels: 16,
-        deviceChannels: 16,
-        bridgedChannels: 16,
-        privateBusStart: 16,
-      },
-      volume: 80,
-    })
-    render(<Sidebar variant="static" />)
-    const speaker = screen.getByRole('button', { name: 'Mute' })
-    expect(speaker).toBeDisabled()
-    const gain = speaker.parentElement
-    if (!gain) throw new Error('Missing master gain control')
-    fireEvent.pointerEnter(gain, { pointerType: 'mouse' })
-    const slider = screen.getByRole('slider', {
-      name: /fixed at 100%/i,
-    }) as HTMLInputElement
-    expect(slider).toBeDisabled()
-    expect(slider.value).toBe('100')
-    // Non-100 master updates are rejected by the backend; the UI shows
-    // the fixed-100 slider, never a live master-volume slider.
-    expect(
-      screen.queryByRole('slider', { name: /^master volume$/i })
-    ).toBeNull()
-  })
+  it.each([2, 16])(
+    'starts %i-channel sessions at 100% and allows live adjustment',
+    async channels => {
+      if (channels === 16) seedLoadedProject16()
+      else seedLoadedProject()
+      useSessionStore.setState({
+        sessionStatus: 'ready',
+        sessionProjectPath: PROJECT_PATH,
+        channelPlan: {
+          projectChannels: channels,
+          deviceChannels: channels,
+          bridgedChannels: channels,
+          privateBusStart: channels,
+        },
+      })
+      vi.mocked(commands.setMasterVolume).mockResolvedValue({
+        status: 'ok',
+        data: null,
+      })
 
-  it('keeps the 80% default and live behaviour for N<=2 sessions', async () => {
-    seedLoadedProject()
-    useSessionStore.setState({
-      sessionStatus: 'ready',
-      sessionProjectPath: PROJECT_PATH,
-      channelPlan: {
-        projectChannels: 2,
-        deviceChannels: 2,
-        bridgedChannels: 2,
-        privateBusStart: 2,
-      },
-    })
-    vi.mocked(commands.setMasterVolume).mockResolvedValue({
-      status: 'ok',
-      data: null,
-    })
-
-    render(<Sidebar variant="static" />)
-    await userEvent.hover(screen.getByRole('button', { name: 'Mute' }))
-    const slider = screen.getByRole('slider', {
-      name: /master volume/i,
-    }) as HTMLInputElement
-    expect(slider).not.toBeDisabled()
-    expect(slider.value).toBe('80')
-    fireEvent.change(slider, { target: { value: '40' } })
-    await waitFor(() => {
-      expect(commands.setMasterVolume).toHaveBeenCalledWith(40)
-    })
-  })
+      render(<Sidebar variant="static" />)
+      await userEvent.hover(screen.getByRole('button', { name: 'Mute' }))
+      const slider = screen.getByRole('slider', {
+        name: /master volume/i,
+      }) as HTMLInputElement
+      expect(slider).not.toBeDisabled()
+      expect(slider.value).toBe('100')
+      fireEvent.change(slider, { target: { value: '40' } })
+      await waitFor(() => {
+        expect(commands.setMasterVolume).toHaveBeenCalledWith(40)
+      })
+    }
+  )
 
   it('closes the running project via the Close button', async () => {
     const user = userEvent.setup()
@@ -804,7 +783,11 @@ describe('Sidebar', () => {
     })
 
     render(<Sidebar variant="overlay" />)
-    await user.click(screen.getByRole('button', { name: /^close$/i }))
+    await user.click(
+      screen.getByRole('button', { name: /^stop performance$/i })
+    )
+    expect(commands.stopProject).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Confirm stop' }))
 
     await waitFor(() => {
       expect(commands.stopProject).toHaveBeenCalled()
@@ -852,55 +835,33 @@ describe('Sidebar', () => {
     expect(screen.getByTestId('current-project-card')).toBeInTheDocument()
   })
 
-  it('removes a non-open project from history via its ✕ button', async () => {
-    const user = userEvent.setup()
+  it('removes an unselected card by right-click without selecting or checking it', async () => {
     seedLoadedProject()
-    useProjectStore.setState({
-      recentProjectPaths: [PROJECT_PATH, OTHER_PATH],
-    })
-
+    useProjectStore.setState({ recentProjectPaths: [PROJECT_PATH, OTHER_PATH] })
     render(<Sidebar variant="static" />)
-    // User report after #63: the ✕ is offered on EVERY card except the
-    // live session's — a merely selected (loaded-but-idle) project is
-    // removable too; removing it clears the selection.
-    const currentCard = screen.getByTestId('current-project-card')
-    await user.click(
-      within(currentCard).getByRole('button', {
-        name: /remove from history/i,
-      })
+    fireEvent.contextMenu(projectCard(OTHER_PATH))
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'Remove project card' })
     )
-    expect(useProjectStore.getState().recentProjectPaths).toEqual([OTHER_PATH])
-    expect(useProjectStore.getState().currentProject).toBeNull()
+    expect(useProjectStore.getState().recentProjectPaths).toEqual([
+      PROJECT_PATH,
+    ])
+    expect(useProjectStore.getState().currentProject?.path).toBe(PROJECT_PATH)
+    expect(commands.preflightProject).not.toHaveBeenCalled()
     expect(commands.stopProject).not.toHaveBeenCalled()
   })
 
-  it('the live session’s card keeps no ✕ — every other card does', () => {
+  it('removes a selected idle card from its menu and clears the selection', async () => {
     seedLoadedProject()
-    useProjectStore.setState({
-      recentProjectPaths: [PROJECT_PATH, OTHER_PATH],
-    })
-    useSessionStore.setState({
-      sessionStatus: 'ready',
-      sessionProjectPath: PROJECT_PATH,
-    })
-
+    useProjectStore.setState({ recentProjectPaths: [PROJECT_PATH, OTHER_PATH] })
     render(<Sidebar variant="static" />)
-
-    const runningCard = document.querySelector<HTMLElement>(
-      `[data-project-path="${CSS.escape(PROJECT_PATH)}"]`
+    fireEvent.contextMenu(projectCard(PROJECT_PATH))
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: 'Remove project card' })
     )
-    const otherCard = document.querySelector<HTMLElement>(
-      `[data-project-path="${CSS.escape(OTHER_PATH)}"]`
-    )
-    if (!runningCard || !otherCard) throw new Error('Expected both cards')
-    expect(
-      within(runningCard).queryByRole('button', {
-        name: /remove from history/i,
-      })
-    ).not.toBeInTheDocument()
-    expect(
-      within(otherCard).getByRole('button', { name: /remove from history/i })
-    ).toBeInTheDocument()
+    expect(useProjectStore.getState().recentProjectPaths).toEqual([OTHER_PATH])
+    expect(useProjectStore.getState().currentProject).toBeNull()
+    expect(commands.preflightProject).not.toHaveBeenCalled()
   })
 
   it('reorders history by dragging the grip and persists the new order', async () => {
@@ -1221,7 +1182,7 @@ describe('settings footer follows the selection (#39/T4)', () => {
     expect(load).toBeEnabled()
     // The running session keeps Close semantics only for its own card.
     expect(
-      screen.queryByRole('button', { name: /^close$/i })
+      screen.queryByRole('button', { name: /^stop performance$/i })
     ).not.toBeInTheDocument()
     // Gain still controls the running session while another card is selected.
     await userEvent.hover(screen.getByRole('button', { name: 'Mute' }))
@@ -1239,7 +1200,9 @@ describe('settings footer follows the selection (#39/T4)', () => {
     })
     render(<Sidebar variant="overlay" />)
 
-    expect(screen.getByRole('button', { name: /^close$/i })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /^stop performance$/i })
+    ).toBeInTheDocument()
     await userEvent.hover(screen.getByRole('button', { name: 'Mute' }))
     expect(
       screen.getByRole('slider', { name: /^master volume$/i })
@@ -1404,7 +1367,9 @@ describe('「设置节点」gate (#58)', () => {
       pendingChanges: false,
     })
     render(<Sidebar variant="overlay" />)
-    expect(screen.getByRole('button', { name: /^close$/i })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /^stop performance$/i })
+    ).toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: /^set up node$/i })
     ).not.toBeInTheDocument()

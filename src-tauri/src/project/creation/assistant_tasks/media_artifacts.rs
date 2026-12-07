@@ -4,7 +4,7 @@ use super::{super::materials as documents, *};
 use std::io::Seek;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct MediaDigest {
+pub(in crate::project::creation) struct MediaDigest {
     pub hash: String,
     pub size: u64,
 }
@@ -151,7 +151,7 @@ fn open_media_at(
     }
 }
 
-pub(super) fn media_digest(
+pub(in crate::project::creation) fn media_digest(
     project: &OpenProject,
     path: &str,
 ) -> Result<Option<MediaDigest>, CreationError> {

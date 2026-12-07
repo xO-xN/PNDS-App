@@ -74,7 +74,6 @@ export function PerformanceRoleButton() {
   const role = usePerformanceRoleStore(state => state.role)
   const open = usePerformanceRoleStore(state => state.roleMenuOpen)
   const pending = usePerformanceRoleStore(state => state.roleSwitchPending)
-  const restoreFocus = usePerformanceRoleStore(state => state.restoreRoleFocus)
   const nodeName = useSettingsStore(state => state.nodeNameSetting.trim())
   const hostActive = useSessionStore(
     state =>
@@ -85,14 +84,11 @@ export function PerformanceRoleButton() {
   const clientActive = useClientParticipationStore(state =>
     clientParticipationActive(state.snapshot)
   )
-  const root = useRef<HTMLButtonElement>(null)
   const operation = useRef(0)
-  const skipCloseFocus = useRef(false)
   const id = useId()
   const blocked = hostActive || clientActive || pending
 
   const setOpen = (next: boolean) => {
-    if (next) skipCloseFocus.current = false
     if (!next) operation.current += 1
     usePerformanceRoleStore.setState({
       roleMenuOpen: next,
@@ -101,7 +97,6 @@ export function PerformanceRoleButton() {
   }
   useEffect(() => {
     const cancel = () => {
-      skipCloseFocus.current = true
       operation.current += 1
       usePerformanceRoleStore.setState({
         roleMenuOpen: false,
@@ -119,12 +114,6 @@ export function PerformanceRoleButton() {
         })
     }
   }, [role])
-  useEffect(() => {
-    if (restoreFocus) {
-      root.current?.focus({ preventScroll: true })
-      usePerformanceRoleStore.setState({ restoreRoleFocus: false })
-    }
-  }, [restoreFocus])
 
   const switchRole = async (target: PerformanceRole) => {
     const current = usePerformanceRoleStore.getState()
@@ -157,6 +146,8 @@ export function PerformanceRoleButton() {
       usePerformanceRoleStore.setState({ roleSwitchPending: false })
       return
     }
+    if (role === 'client')
+      useClientParticipationStore.getState().clearSelection()
     const saved = await usePerformanceRoleStore.getState().commitRole(target)
     if (!saved) notifications.error(t('participation.roleMemorySaveFailed'))
   }
@@ -172,9 +163,10 @@ export function PerformanceRoleButton() {
       >
         <DropdownMenuTrigger asChild>
           <button
-            ref={root}
             type="button"
-            className="performance-role-switch pnds-focus-ring"
+            tabIndex={-1}
+            className="performance-role-switch"
+            onMouseDown={event => event.preventDefault()}
             aria-label={t('participation.roleMenuLabel', {
               role: t(`participation.${role}`),
             })}
@@ -189,12 +181,7 @@ export function PerformanceRoleButton() {
           className="performance-role-menu"
           align="start"
           sideOffset={5}
-          onInteractOutside={() => {
-            skipCloseFocus.current = true
-          }}
-          onCloseAutoFocus={event => {
-            if (skipCloseFocus.current) event.preventDefault()
-          }}
+          onCloseAutoFocus={event => event.preventDefault()}
         >
           <DropdownMenuRadioGroup value={role}>
             {(['host', 'client'] as const).map(option => (

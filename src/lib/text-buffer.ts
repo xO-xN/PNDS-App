@@ -31,7 +31,7 @@ export class TextBuffer {
   private scroll = { top: 0, left: 0 }
   private textValues = new WeakMap<Text, string>()
   private lineBreak: string
-  private location: { line: number } | null = null
+  private location: { line: number; column?: number } | null = null
   resetCount = 0
 
   constructor(
@@ -119,18 +119,25 @@ export class TextBuffer {
       })
     )
   }
-  goToLine(line: number): boolean {
-    if (!Number.isInteger(line) || line < 1 || line > this.state.doc.lines)
+  goToLine(line: number, column = 1): boolean {
+    if (
+      !Number.isSafeInteger(line) ||
+      line < 1 ||
+      line > this.state.doc.lines ||
+      !Number.isSafeInteger(column) ||
+      column < 1
+    )
       return false
-    this.select(this.state.doc.line(line).from)
+    const target = this.state.doc.line(line)
+    this.select(Math.min(target.to, target.from + column - 1))
     this.view?.focus()
     return true
   }
   /** A retained workspace request is consumed once, even if the view remounts. */
-  locate(request: { line: number }): boolean | null {
+  locate(request: { line: number; column?: number }): boolean | null {
     if (this.location === request) return null
     this.location = request
-    return this.goToLine(request.line)
+    return this.goToLine(request.line, request.column)
   }
   replaceSelection(text: string): void {
     if (this.state.readOnly) return

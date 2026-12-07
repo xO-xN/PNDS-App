@@ -1,17 +1,10 @@
-//! Highest-level owned Host start, real Node and ordinary-browser boundaries.
-#[path = "browser_animation_tests.rs"]
-mod animation_tests;
+//! Owned performance tests using generated projects and real browser transports.
 #[path = "asbs_participation_tests.rs"]
 mod asbs;
 #[path = "classic_participation_tests.rs"]
 mod classic_participation_tests;
 #[path = "maintained_scores_participation_tests.rs"]
 mod maintained_scores;
-#[path = "browser_metadata_fault_tests.rs"]
-mod metadata_fault_tests;
-#[path = "saved_entry_tests.rs"]
-mod saved_entry_tests;
-
 #[path = "utility_participation_tests.rs"]
 mod utility_participation_tests;
 
@@ -33,6 +26,7 @@ fn create_blank(parent: &Path) -> PathBuf {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: Some(AudioMode::None),
                 git_name: None,
                 git_email: None,
             },
@@ -64,7 +58,7 @@ fn agent() -> ureq::Agent {
 }
 
 #[tokio::test]
-async fn newly_created_blank_runs_through_public_host_entry_with_browser_confirmation() {
+async fn newly_created_blank_serves_the_invitation_and_verified_native_score_directly() {
     let projects = tempfile::tempdir().unwrap();
     let root = create_blank(projects.path());
     let data = tempfile::tempdir().unwrap();
@@ -94,33 +88,16 @@ async fn newly_created_blank_runs_through_public_host_entry_with_browser_confirm
     let snapshot = wait_finished(&manager);
     assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
     let entry = snapshot.client_entry_url.unwrap();
-    let page = agent()
-        .get(&entry)
-        .call()
-        .unwrap()
-        .into_body()
-        .read_to_string()
-        .unwrap();
-    assert!(page.contains("data-state=\"ready\""), "{page}");
-    let action = page
-        .split("action=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let response = agent()
-        .post(format!("{}{action}", entry.trim_end_matches('/')))
-        .send_empty()
-        .unwrap();
-    assert_eq!(response.status(), hyper::StatusCode::SEE_OTHER);
-    let path = response
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let url = format!("{}{path}", entry.trim_end_matches('/'));
+    let url = manager.public_entry_snapshot().url.unwrap();
+    assert_ne!(entry, url);
+    assert!(matches!(
+        &agent().get(&entry).call(),
+        Err(ureq::Error::StatusCode(404 | 410))
+    ));
+    assert!(matches!(
+        &agent().get(format!("{entry}performer.js")).call(),
+        Err(ureq::Error::StatusCode(404 | 410))
+    ));
     let page = agent()
         .get(&url)
         .call()
@@ -160,6 +137,25 @@ async fn newly_created_blank_runs_through_public_host_entry_with_browser_confirm
             .unwrap(),
     )
     .unwrap();
+    let performance = metadata.performance.as_ref().unwrap();
+    assert_eq!(performance.performer_url, url);
+    let direct = performance.native_performer_url.as_deref().unwrap();
+    assert_eq!(
+        reqwest::Url::parse(direct).unwrap().port(),
+        snapshot.applied_ports.map(|ports| ports.performer_port)
+    );
+    let mut venue_url = reqwest::Url::parse(performance.venue_url.as_deref().unwrap()).unwrap();
+    venue_url
+        .query_pairs_mut()
+        .append_pair("pndsPerformanceId", &performance.performance_id);
+    let venue = agent()
+        .get(venue_url.as_str())
+        .call()
+        .unwrap()
+        .into_body()
+        .read_to_string()
+        .unwrap();
+    assert!(venue.contains("pnds-venue.js"));
     let client_app = tauri::test::mock_app().handle().clone();
     client_app.manage(SessionManager::default());
     client_app.manage(ClientCoordinator::default());
@@ -306,6 +302,7 @@ fn wait_browser_phase(browser: &mut BrowserProcess, directory: &Path, phase: &st
         std::thread::sleep(Duration::from_millis(30));
     }
 }
+
 fn finish_browser(browser: &mut BrowserProcess, directory: &Path) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -339,106 +336,9 @@ fn host_app() -> AppHandle<tauri::test::MockRuntime> {
     ));
     app
 }
-fn browser_project(root: &Path) -> crate::test_support::FixturePorts<2> {
-    let ports = super::runtime_ports_tests::setup_adapted_fixture(root);
-    let path = root.join("manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    manifest["scoreServer"]["browserParticipation"] = 1.into();
-    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/socket.io");
-    std::fs::write(
-        root.join("io-module.json"),
-        serde_json::to_vec(&modules.to_string_lossy()).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(root.join("browser-page.html"), "<!doctype html><script src='./__pnds/context.js'></script><script src='./socket.io/socket.io.js'></script><script src='./score.js'></script>").unwrap();
-    std::fs::write(
-        root.join("browser-score.js"),
-        include_str!("browser-score-fixture.js"),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("browser-worker.js"),
-        include_str!("browser-worker-fixture.js"),
-    )
-    .unwrap();
-    ports
-}
-
 #[test]
-#[ignore = "opens an owned plain WKWebView; explicit native integration acceptance"]
-fn plain_browser_real_document_worker_socketio_and_identity_survive_host_replacement() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let _a_ports = browser_project(a.path());
-    let _b_ports = browser_project(b.path());
-    let data = tempfile::tempdir().unwrap();
-    let evidence = tempfile::tempdir().unwrap();
-    let app = host_app();
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let start = |root: &Path| {
-        manager
-            .start(
-                app.clone(),
-                data.path().to_owned(),
-                StartRequest::new(
-                    root.to_string_lossy().into_owned(),
-                    AudioMode::None,
-                    lan(),
-                    None,
-                ),
-            )
-            .unwrap();
-        let snapshot = wait_finished(&manager);
-        assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
-        snapshot
-    };
-    let original = start(a.path());
-    let url = original.client_entry_url.unwrap();
-    let mut browser = start_browser(
-        evidence.path(),
-        &url,
-        include_str!("browser-entry-driver.js"),
-    );
-    wait_browser_phase(&mut browser, evidence.path(), "first");
-    manager.stop(&app).unwrap();
-    let actual = original.applied_ports.unwrap();
-    let occupied = std::net::TcpListener::bind(("0.0.0.0", actual.performer_port)).unwrap();
-    let path = b.path().join("manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    manifest["scoreServer"]["performerPort"] = actual.performer_port.into();
-    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let replacement = start(b.path());
-    assert_eq!(replacement.client_entry_url.as_deref(), Some(url.as_str()));
-    assert_ne!(
-        replacement.applied_ports.unwrap().performer_port,
-        actual.performer_port
-    );
-    wait_browser_phase(&mut browser, evidence.path(), "second");
-    manager.stop(&app).unwrap();
-    drop(occupied);
-    start(a.path());
-    wait_browser_phase(&mut browser, evidence.path(), "third");
-    finish_browser(&mut browser, evidence.path());
-    for root in [a.path(), b.path()] {
-        let received = std::fs::read_to_string(root.join("received.ndjson")).unwrap();
-        assert!(
-            !received.contains("forbidden-old"),
-            "old document reached replacement: {received}"
-        );
-        assert!(received
-            .lines()
-            .any(|line| line.contains("asset.json?part=7") && line.contains("\"native\":false")));
-    }
-    println!("PASS real ordinary WKWebView, public Host start, queried assets, live Worker, Socket.IO polling/WS, old Document fences, A→B→A identity recovery");
-}
-
-#[test]
-#[ignore = "opens an owned plain WKWebView; explicit Blank browser acceptance"]
-fn plain_browser_created_blank_reports_actual_page_preparation() {
+#[ignore = "opens a plain WKWebView to exercise the generated Blank invitation"]
+fn plain_browser_created_blank_uses_the_direct_invitation() {
     let projects = tempfile::tempdir().unwrap();
     let root = create_blank(projects.path());
     let data = tempfile::tempdir().unwrap();
@@ -449,7 +349,7 @@ fn plain_browser_created_blank_reports_actual_page_preparation() {
     manager
         .start(
             app.clone(),
-            data.path().to_owned(),
+            data.path().into(),
             StartRequest::new(
                 root.to_string_lossy().into_owned(),
                 AudioMode::None,
@@ -458,197 +358,17 @@ fn plain_browser_created_blank_reports_actual_page_preparation() {
             ),
         )
         .unwrap();
-    let snapshot = wait_finished(&manager);
-    assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
+    assert_eq!(wait_finished(&manager).status, SessionStatus::Ready);
+    let url = manager.public_entry_snapshot().url.unwrap();
     let driver = r#"async function verifyBrowserEntry() {
-        const form = document.querySelector('form'); if (!form) throw new Error('Blank is not compatible');
-        form.requestSubmit(); const deadline=Date.now()+10000; let frame;
-        while(!(frame=document.querySelector('iframe[data-pnds-current]'))) {if(Date.now()>deadline) throw new Error('Blank did not prepare'); await new Promise(r=>setTimeout(r,20));}
-        const context=frame.contentWindow.PNDS_PARTICIPATION; if(context.preparation?.performanceId!==context.performanceId) throw new Error('Wrong preparation context');
-        return {passed:true,preparation:context.preparation,project:frame.contentDocument.querySelector('h1').textContent};
-    }"#;
-    let mut browser = start_browser(evidence.path(), &snapshot.client_entry_url.unwrap(), driver);
-    finish_browser(&mut browser, evidence.path());
-}
-
-#[test]
-#[ignore = "opens an owned plain WKWebView; browser continuity acceptance"]
-fn plain_browser_entry_keeps_document_and_discovers_restart_without_preloading() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let _a_ports = browser_project(a.path());
-    let _b_ports = browser_project(b.path());
-    let data = tempfile::tempdir().unwrap();
-    let evidence = tempfile::tempdir().unwrap();
-    let app = host_app();
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let start = |root: &Path| {
-        manager
-            .start(
-                app.clone(),
-                data.path().to_owned(),
-                StartRequest::new(
-                    root.to_string_lossy().into_owned(),
-                    AudioMode::None,
-                    lan(),
-                    None,
-                ),
-            )
-            .unwrap();
-        let snapshot = wait_finished(&manager);
-        assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
-        snapshot
-    };
-    let original = start(a.path());
-    let mut browser = start_browser(
-        evidence.path(),
-        &original.client_entry_url.unwrap(),
-        include_str!("browser-continuity-driver.js"),
-    );
-    wait_browser_phase(&mut browser, evidence.path(), "first");
-    manager.stop(&app).unwrap();
-    wait_browser_phase(&mut browser, evidence.path(), "idle");
-    start(b.path());
-    wait_browser_phase(&mut browser, evidence.path(), "second");
-    assert!(
-        !b.path().join("received.ndjson").exists()
-            || std::fs::read_to_string(b.path().join("received.ndjson"))
-                .unwrap()
-                .lines()
-                .all(|line| line.contains("__pnds/health"))
-    );
-    manager.stop(&app).unwrap();
-    wait_browser_phase(&mut browser, evidence.path(), "stopped");
-    start(a.path());
-    wait_browser_phase(&mut browser, evidence.path(), "third");
-    finish_browser(&mut browser, evidence.path());
-}
-
-#[test]
-#[ignore = "opens an owned plain WKWebView; browser switch acceptance"]
-fn plain_browser_failed_candidate_keeps_original_document_and_can_cancel_and_retry() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let _a_ports = browser_project(a.path());
-    let _b_ports = browser_project(b.path());
-    std::fs::write(
-        b.path().join("browser-score.js"),
-        "throw new Error('Controlled required script failure')",
-    )
-    .unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let evidence = tempfile::tempdir().unwrap();
-    let app = host_app();
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let start = |root: &Path| {
-        manager
-            .start(
-                app.clone(),
-                data.path().to_owned(),
-                StartRequest::new(
-                    root.to_string_lossy().into_owned(),
-                    AudioMode::None,
-                    lan(),
-                    None,
-                ),
-            )
-            .unwrap();
-        let snapshot = wait_finished(&manager);
-        assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
-        snapshot
-    };
-    let original = start(a.path());
-    let mut browser = start_browser(
-        evidence.path(),
-        &original.client_entry_url.unwrap(),
-        include_str!("browser-switch-driver.js"),
-    );
-    wait_browser_phase(&mut browser, evidence.path(), "first");
-    manager.stop(&app).unwrap();
-    start(b.path());
-    wait_browser_phase(&mut browser, evidence.path(), "failed");
-    manager.stop(&app).unwrap();
-    std::fs::write(
-        b.path().join("browser-score.js"),
-        include_str!("browser-score-fixture.js"),
-    )
-    .unwrap();
-    std::fs::write(b.path().join("hold-preparation"), "hold").unwrap();
-    start(b.path());
-    wait_browser_phase(&mut browser, evidence.path(), "cancelled");
-    let closed = Instant::now() + Duration::from_secs(3);
-    loop {
-        let events = std::fs::read_to_string(b.path().join("socket-events.ndjson")).unwrap();
-        if events
-            .lines()
-            .filter(|line| line.contains("disconnected"))
-            .count()
-            >= 2
-        {
-            break;
+        const deadline = Date.now() + 10000;
+        while (!window.PNDS_PLAYER?.joined) {
+          if (Date.now() > deadline) throw new Error('Direct Blank never joined');
+          await new Promise(resolve => setTimeout(resolve, 25));
         }
-        assert!(
-            Instant::now() < closed,
-            "Cancelled candidate left real Socket.IO connections alive: {events}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::fs::remove_file(b.path().join("hold-preparation")).unwrap();
-    wait_browser_phase(&mut browser, evidence.path(), "second");
+        if (window.PNDS_PARTICIPATION || document.querySelector('iframe')) throw new Error('Unexpected Host shell');
+        return {passed: true, title: document.querySelector('h1').textContent, player: window.PNDS_PLAYER.identity.id};
+    }"#;
+    let mut browser = start_browser(evidence.path(), &url, driver);
     finish_browser(&mut browser, evidence.path());
-}
-
-#[test]
-#[ignore = "opens an owned plain WKWebView; browser candidate race acceptance"]
-fn plain_browser_candidate_change_does_not_reuse_the_displayed_entry_action() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
-    let c = tempfile::tempdir().unwrap();
-    let _a_ports = browser_project(a.path());
-    let _b_ports = browser_project(b.path());
-    let _c_ports = browser_project(c.path());
-    std::fs::write(b.path().join("hold-preparation"), "hold").unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let evidence = tempfile::tempdir().unwrap();
-    let app = host_app();
-    let manager = SessionManager::default();
-    let _cleanup = SessionCleanup(&manager, app.clone());
-    let start = |root: &Path| {
-        manager
-            .start(
-                app.clone(),
-                data.path().to_owned(),
-                StartRequest::new(
-                    root.to_string_lossy().into_owned(),
-                    AudioMode::None,
-                    lan(),
-                    None,
-                ),
-            )
-            .unwrap();
-        let snapshot = wait_finished(&manager);
-        assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
-        snapshot
-    };
-    let original = start(a.path());
-    let mut browser = start_browser(
-        evidence.path(),
-        &original.client_entry_url.unwrap(),
-        include_str!("browser-race-driver.js"),
-    );
-    wait_browser_phase(&mut browser, evidence.path(), "first");
-    manager.stop(&app).unwrap();
-    start(b.path());
-    wait_browser_phase(&mut browser, evidence.path(), "pending");
-    manager.stop(&app).unwrap();
-    start(c.path());
-    wait_browser_phase(&mut browser, evidence.path(), "second");
-    finish_browser(&mut browser, evidence.path());
-    let received = std::fs::read_to_string(c.path().join("received.ndjson")).unwrap();
-    assert!(
-        !received.contains("forbidden-old"),
-        "Retained A reached C: {received}"
-    );
 }

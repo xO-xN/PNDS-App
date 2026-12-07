@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import type * as TauriCore from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import {
+  folderTab,
   act,
   fireEvent,
   mockBoundingClientRect,
@@ -51,10 +52,7 @@ function card(path: string) {
 }
 
 function expectFolder(name: string) {
-  expect(screen.getByRole('tab', { name })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
+  expect(folderTab(name)).toHaveAttribute('aria-selected', 'true')
 }
 
 function mockSlide(content: HTMLElement) {
@@ -390,8 +388,9 @@ describe('Sidebar project folder swipes', () => {
     swipe(card(FIRST), { deltaX: 110 })
     await elapse()
     expect(animate).toHaveBeenCalledOnce()
+    const finale = folderTab('Finale')
     await act(async () => {
-      fireEvent.click(screen.getByRole('tab', { name: 'Finale' }))
+      fireEvent.click(finale)
     })
 
     expect(cancelExit).toHaveBeenCalled()
@@ -438,7 +437,8 @@ describe('Sidebar project folder swipes', () => {
     expect(swipe(card(FIRST), { deltaX: 110, ctrlKey: true })).toBe(false)
     expect(swipe(card(FIRST), { deltaX: 110, buttons: 1 })).toBe(false)
     expect(swipe(card(FIRST), { deltaX: 110, deltaMode: 1 })).toBe(false)
-    expect(swipe(screen.getByRole('tablist'), { deltaX: 110 })).toBe(false)
+    const heading = screen.getByRole('button', { name: 'Home' })
+    expect(swipe(heading, { deltaX: 110 })).toBe(false)
     await elapse()
     expectFolder('Home')
   })

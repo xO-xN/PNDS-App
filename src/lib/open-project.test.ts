@@ -368,7 +368,7 @@ describe('promptOpenProject picker (v1.2.0 issue #16)', () => {
 
     await promptOpenProject()
 
-    expect(commands.installBundle).toHaveBeenCalledWith(PICKED_BUNDLE)
+    expect(commands.installBundle).toHaveBeenCalledWith(PICKED_BUNDLE, null)
     // The extracted dir is what enters the normal open flow — never the
     // .pnds file itself.
     expect(commands.preflightProject).toHaveBeenCalledWith(

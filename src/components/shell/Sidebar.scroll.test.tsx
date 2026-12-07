@@ -1,6 +1,8 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
+  folderTab,
+  openFolderPicker,
   render,
   selectFolderInPicker,
   screen,
@@ -194,6 +196,7 @@ describe('Sidebar project-list scrolling (issue #25)', () => {
       for (const entry of entries) {
         expect(scroller).toContainElement(entry)
       }
+      openFolderPicker()
       expect(scroller).not.toContainElement(screen.getByRole('tablist'))
       expect(scroller).not.toContainElement(
         screen.getByRole('heading', { name: 'Home' })
@@ -225,19 +228,23 @@ describe('Sidebar project-list scrolling (issue #25)', () => {
       useProjectStore.setState({ recentProjectPaths: TWELVE_PATHS })
       render(<Sidebar variant="static" />)
 
-      expect(screen.getByRole('tab', { name: 'Home' })).toBeInTheDocument()
+      expect(folderTab('Home')).toBeInTheDocument()
       expect(screen.getByTestId('folder-switch')).toBeInTheDocument()
     })
 
     it('the folder view scrolls its members; its browser stays outside', async () => {
+      useProjectStore.setState({ recentProjectPaths: [pathAt(0)] })
       const folderId = createFolderOrFail('Set list')
-      useProjectStore.getState().moveProjectToFolder(folderId, pathAt(0))
+      expect(
+        useProjectStore.getState().moveProjectToFolder(folderId, pathAt(0))
+      ).toBe(true)
       render(<Sidebar variant="static" />)
 
       await selectFolderInPicker('Set list')
 
       const scroller = screen.getByTestId('project-list-scroll')
       expect(scroller).toContainElement(screen.getByTestId('project-entry'))
+      openFolderPicker()
       expect(scroller).not.toContainElement(screen.getByRole('tablist'))
       expect(scroller).not.toContainElement(
         screen.getByRole('button', { name: 'Audio' })
@@ -251,7 +258,7 @@ describe('Sidebar project-list scrolling (issue #25)', () => {
 
       const scroller = screen.getByTestId('project-list-scroll')
       expect(scroller).toHaveTextContent('No projects opened yet')
-      expect(screen.getByRole('tab', { name: 'Home' })).toBeInTheDocument()
+      expect(folderTab('Home')).toBeInTheDocument()
       expect(screen.getByTestId('folder-switch')).toBeInTheDocument()
     })
 
@@ -263,7 +270,7 @@ describe('Sidebar project-list scrolling (issue #25)', () => {
 
       const scroller = screen.getByTestId('project-list-scroll')
       expect(scroller).toHaveTextContent('This folder is empty')
-      expect(screen.getByRole('tab', { name: 'Set list' })).toBeInTheDocument()
+      expect(folderTab('Set list')).toBeInTheDocument()
     })
   })
 
@@ -371,13 +378,13 @@ describe('Sidebar project-list scrolling (issue #25)', () => {
     })
 
     it('no auto-drill: the move stays in the top-level view (#39 feedback)', async () => {
+      useProjectStore.setState({ recentProjectPaths: TWELVE_PATHS })
       const folderId = createFolderOrFail('Set list')
       const store = useProjectStore.getState()
-      store.moveProjectToFolder(folderId, pathAt(3))
-      store.moveProjectToFolder(folderId, pathAt(4))
-      store.moveProjectToFolder(folderId, pathAt(5))
+      expect(store.moveProjectToFolder(folderId, pathAt(3))).toBe(true)
+      expect(store.moveProjectToFolder(folderId, pathAt(4))).toBe(true)
+      expect(store.moveProjectToFolder(folderId, pathAt(5))).toBe(true)
       useProjectStore.setState({
-        recentProjectPaths: TWELVE_PATHS,
         currentProject: { path: pathAt(4), manifest },
         preflightStatus: 'ready',
       })

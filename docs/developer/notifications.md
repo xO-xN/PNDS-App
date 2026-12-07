@@ -167,9 +167,13 @@ catalog.
 
 ### Workspace feedback placement
 
-An unavailable Client connection uses the main App's error toast. The sidebar
-retains address inspection and any applicable retry. Repeated polls within the
-same outage share one toast, and recovery clears it.
+Client connection, entry and cleanup failures share one bottom-right App
+toast. A retry or technical detail keeps it visible until recovery or a
+change of context. The retry rechecks its target before dispatch, and repeated
+polls update the same toast. A replacement Host is announced in the toast.
+The sidebar contains the node list and address form. Pending inspection,
+entry and exit use the bottom action, with no cancellation action during
+preparation.
 
 Controllers mounted above the Discussion/Git navigation do not render in-flow
 loading, result, receipt or warning rows. `CreationHandoff` in `menuOnly` mode

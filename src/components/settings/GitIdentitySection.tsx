@@ -4,6 +4,7 @@ import { loadPreferences, updatePreferences } from '@/lib/preferences'
 import { Input } from '@/components/ui/input'
 import { SettingsGroup } from './SettingsGroup'
 import { SettingsField } from './SettingsField'
+import { blurOnEnter } from './blur-on-enter'
 
 export function GitIdentitySection() {
   const { t } = useTranslation()
@@ -30,7 +31,7 @@ export function GitIdentitySection() {
       description={t('settings.git.description')}
       footer={
         <>
-          <span>{t('settings.git.autoSave')}</span>
+          <span>{t('settings.inputAutosave')}</span>
           {error && (
             <p role="alert" className="settings-feedback" data-tone="danger">
               {t('settings.git.saveFailed')}
@@ -73,6 +74,7 @@ export function GitIdentitySection() {
               )
               setError(!saved)
             }}
+            onKeyDown={blurOnEnter}
           />
         </SettingsField>
       ))}

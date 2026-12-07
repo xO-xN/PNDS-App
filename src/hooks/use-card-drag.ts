@@ -387,7 +387,10 @@ export function useCardDrag<T>(
       updateAutoScroll(event.clientX, event.clientY)
     }
 
+    const refreshTarget = () =>
+      resolveDropTarget(lastPointerRef.current.x, lastPointerRef.current.y)
     const finishDrag = () => {
+      refreshTarget()
       stopAutoScroll()
       // The ensuing click on the card is the drop's own pointerup — the
       // host's onClick must not treat it as its action.
@@ -402,6 +405,9 @@ export function useCardDrag<T>(
       clearDrag()
     }
 
+    refreshTarget()
+    // A scrolling destination can move under a stationary pointer too.
+    window.addEventListener('scroll', refreshTarget, true)
     window.addEventListener('pointermove', handlePointerMove)
     window.addEventListener('pointerup', finishDrag)
     window.addEventListener('pointercancel', clearDrag)
@@ -410,6 +416,7 @@ export function useCardDrag<T>(
     const scrollContainer = scrollScopeRef.current?.scope.container
     scrollContainer?.addEventListener('scroll', syncListScroll)
     return () => {
+      window.removeEventListener('scroll', refreshTarget, true)
       window.removeEventListener('pointermove', handlePointerMove)
       window.removeEventListener('pointerup', finishDrag)
       window.removeEventListener('pointercancel', clearDrag)

@@ -7,7 +7,10 @@ import {
 } from '@/lib/tauri-bindings'
 import { notifications } from '@/lib/notifications'
 import { useCreationStore } from '@/store/creation-store'
-import { useCreationTerminalStore } from '@/store/creation-terminal-store'
+import {
+  adoptRetainedCreationTerminal,
+  useCreationTerminalStore,
+} from '@/store/creation-terminal-store'
 import {
   releaseUnclaimedTerminalQuit,
   requestQuit,
@@ -17,48 +20,43 @@ import {
 /** Native Dock Quit shares the same creator confirmation as the App menu. */
 export function attachTerminalQuitRequests(): () => void {
   let active = true
-  let pending: string | null = null
+  const pending = new Set<number>()
   const receive = async ({
     identity,
     sessionId,
     token,
   }: TerminalQuitRequestedEvent) => {
-    const project = useCreationStore.getState().workspace?.project
+    if (pending.has(token)) return
+    pending.add(token)
+    const creation = useCreationStore.getState()
+    const terminalAtStart = useCreationTerminalStore.getState()
+    const confirming = useWindowStore.getState().quitConfirmOpen
     const relevant = () => {
-      const creation = useCreationStore.getState()
+      const current = useCreationStore.getState()
       const terminal = useCreationTerminalStore.getState()
+      const dialogOpen = useWindowStore.getState().quitConfirmOpen
       return (
         active &&
-        creation.active &&
-        creation.workspace?.project === project &&
-        project?.identity === identity &&
-        (!terminal.leavePending || useWindowStore.getState().quitConfirmOpen) &&
+        creation.active === current.active &&
+        creation.workspace?.project === current.workspace?.project &&
+        (!confirming || dialogOpen) &&
+        (!terminal.leavePending || dialogOpen) &&
         (!terminal.hasSession || terminal.identity === identity) &&
         (!terminal.sessionId || terminal.sessionId === sessionId)
       )
     }
-    const key = `${identity}\0${sessionId}`
-    let ownsRequest = false
     try {
+      if (!relevant()) return
+      const owner = expectOk(await commands.getProjectTerminalQuitOwner())
       if (
         !relevant() ||
-        useWindowStore.getState().quitConfirmOpen ||
-        pending === key
+        owner?.identity !== identity ||
+        owner.sessionId !== sessionId ||
+        (terminalAtStart.hasSession &&
+          !useCreationTerminalStore.getState().hasSession) ||
+        !adoptRetainedCreationTerminal(owner)
       )
         return
-      pending = key
-      ownsRequest = true
-      const owner = expectOk(await commands.getProjectTerminal(identity))
-      if (!relevant() || owner?.id !== sessionId) return
-      if (!useCreationTerminalStore.getState().hasSession)
-        useCreationTerminalStore.setState({
-          identity,
-          sessionId,
-          hasSession: true,
-          phase: 'error',
-          error: i18n.t('creation.terminal.retainedOwner'),
-          exitCode: owner.exitCode,
-        })
       await requestQuit(relevant)
     } catch (error) {
       if (relevant())
@@ -67,8 +65,8 @@ export function attachTerminalQuitRequests(): () => void {
           String(error)
         )
     } finally {
-      if (ownsRequest && pending === key) pending = null
       await releaseUnclaimedTerminalQuit(token)
+      pending.delete(token)
     }
   }
   const off = onTerminalQuitRequested(request => {

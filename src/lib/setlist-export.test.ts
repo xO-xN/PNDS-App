@@ -211,24 +211,29 @@ describe('exportSetlistFolder (issue #59)', () => {
     expect(commands.exportSetlist).not.toHaveBeenCalled()
   })
 
-  it('two distinct projects sharing a bundle file name are refused', async () => {
-    // Different identities, same name+version — the .pnds files would
-    // silently overwrite each other in the export directory.
+  it('uses the distinct names planned by native export for same-name projects', async () => {
+    const suffix = 'Project B-2.0.0-2.pnds'
     vi.mocked(commands.getSetlistExportInfo).mockResolvedValue({
       status: 'ok',
       data: [
         INFO_B,
-        { ...INFO_A, id: 'proj-a-copy', fileName: INFO_B.fileName },
+        {
+          ...INFO_A,
+          id: 'proj-a-copy',
+          version: INFO_B.version,
+          fileName: suffix,
+        },
       ],
     })
 
     await exportSetlistFolder('folder-1')
 
-    expect(notifications.flow.fail).toHaveBeenCalledWith(
-      'setlist-export:folder-1',
-      "Two different projects would export as the same file (Project B-2.0.0.pnds) — change one project's manifest name or version before exporting."
-    )
-    expect(commands.exportSetlist).not.toHaveBeenCalled()
+    const setlistJson = vi.mocked(commands.exportSetlist).mock.calls[0]?.[1]
+    if (!setlistJson) throw new Error('Expected the export to run')
+    expect(JSON.parse(setlistJson).projects).toMatchObject([
+      { id: INFO_B.id, version: INFO_B.version, file: INFO_B.fileName },
+      { id: 'proj-a-copy', version: INFO_B.version, file: suffix },
+    ])
   })
 
   it('a mid-export failure surfaces the error and never reveals', async () => {

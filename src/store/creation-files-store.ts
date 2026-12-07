@@ -97,9 +97,19 @@ interface CreationFilesState {
   complete: (token: CreationUpdateToken | null, kind: UpdateKind) => void
   drafts: Record<string, CreationDraft>
   activePath: string | null
-  location: { identity: string; path: string; line: number } | null
+  location: {
+    identity: string
+    path: string
+    line: number
+    column?: number
+  } | null
   attachEditor: (path: string, editor: TextBuffer) => void
-  locate: (identity: string, path: string, line: number) => boolean
+  locate: (
+    identity: string,
+    path: string,
+    line: number,
+    column?: number
+  ) => boolean
   readmeLocale: string | null
   /** Canonical path of the last rename, so the editor can show the
    * external-agent reference hint until that file is edited or saved. */
@@ -838,12 +848,14 @@ export const useCreationFilesStore = create<CreationFilesState>((set, get) => {
     location: null,
     attachEditor: (path, editor) =>
       set(state => patch(state, path, { editor })),
-    locate: (identity, path, line) => {
+    locate: (identity, path, line, column = 1) => {
       const workspace = useCreationStore.getState().workspace
       if (
         workspace?.project.identity !== identity ||
-        !Number.isInteger(line) ||
+        !Number.isSafeInteger(line) ||
         line < 1 ||
+        !Number.isSafeInteger(column) ||
+        column < 1 ||
         !workspace.files.some(
           file => file.path === path && file.kind === 'text'
         )
@@ -851,7 +863,7 @@ export const useCreationFilesStore = create<CreationFilesState>((set, get) => {
         return false
       set({
         activePath: path,
-        location: { identity, path, line },
+        location: { identity, path, line, column },
         renameNote: null,
       })
       useCreationReadingStore.getState().showFile()

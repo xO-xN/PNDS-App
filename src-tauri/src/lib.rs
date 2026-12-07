@@ -39,15 +39,23 @@ mod sidebar_trackpad;
 mod supercollider_open;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(any(test, all(feature = "native-client-fixture", target_os = "macos")))]
+#[path = "test_support/timing.rs"]
+mod test_timing;
 mod types;
 
 pub use project::audio::STANDARD_SAMPLE_RATES;
+pub use project::bundle::{pack_saved_project, PackError, PackErrorCode, PackResult};
 pub use project::controlled_checks::{
     run_controlled_check, ControlledCheckContext, ControlledCheckOptions, ControlledCheckReport,
     ControlledCheckStatus,
 };
 #[cfg(feature = "blank-template-export")]
 pub use project::creation::export_blank_template;
+pub use project::creation::{init_blank_project, BlankProject, NewProjectOptions};
+pub use project::creation::{
+    list_cli_pending_media, submit_media_integration, MediaIntegrationPlan, Protection,
+};
 pub use project::diagnostics::{
     diagnose_project, DiagnosticCheck, DiagnosticInput, DiagnosticIssue, DiagnosticProject,
     DiagnosticReport, DiagnosticSeverity, DiagnosticStatus,
@@ -219,10 +227,14 @@ pub fn run() {
             }
             app.manage(terminal);
             if let Ok(dir) = app_data_dir {
-                let registry = crate::project::children::ChildRegistry::new(dir);
+                let registry = crate::project::children::ChildRegistry::new(dir.clone());
                 match registry.cleanup_orphans(&HashSet::new()) {
-                    Ok(n) if n > 0 => log::info!("Startup cleanup terminated {n} orphan(s)"),
-                    Ok(_) => {}
+                    Ok(n) => {
+                        if n > 0 {
+                            log::info!("Startup cleanup terminated {n} orphan(s)");
+                        }
+                        crate::project::audio::capture::recover_aggregates(&dir);
+                    }
                     Err(e) => log::warn!("Startup orphan cleanup failed: {e}"),
                 }
             }
@@ -321,8 +333,6 @@ pub fn run() {
                 ..
             } if label == "main" => {
                 if let Some(window) = app_handle.get_webview_window("main") {
-                    #[cfg(target_os = "macos")]
-                    crate::window::sync_main_control_position(&window);
                     let state = app_handle.state::<crate::window::WindowManager>();
                     let is_fs = window.is_fullscreen().unwrap_or(false);
                     let cached = state.fullscreen.load(std::sync::atomic::Ordering::SeqCst);
@@ -346,6 +356,17 @@ pub fn run() {
                                 .load(std::sync::atomic::Ordering::SeqCst),
                         );
                     }
+                }
+            }
+
+            #[cfg(target_os = "macos")]
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if label == "main" => {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    crate::window::schedule_main_control_position(&window);
                 }
             }
 
@@ -401,6 +422,10 @@ pub fn run() {
                 event: WindowEvent::Focused(true),
                 ..
             } if label == "main" => {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    crate::window::schedule_main_control_position(&window);
+                }
                 let session = app_handle.state::<crate::project::session::SessionManager>();
                 session.publish(app_handle);
                 let _ = crate::events::WindowFocusEvent {}.emit(app_handle);
@@ -497,17 +522,11 @@ pub fn run() {
             RunEvent::Reopen { .. } => {
                 if let Some(window) = app_handle.get_webview_window("main") {
                     if !window.is_visible().unwrap_or(true) {
-                        // fade in on reopen. Start fully transparent
-                        // so the ramp is visible, then restore state.
+                        // Restore geometry and theme chrome before revealing the frame.
                         crate::window::set_opacity_public(&window, 0.0);
+                        crate::window::restore_main_window_on_reopen(&window);
                         let _ = window.show();
                         crate::project::terminal::visibility::notify_window_change(&window);
-
-                        // The window-state plugin only auto-restores on app startup,
-                        // not after a hide/show cycle.
-                        use tauri_plugin_window_state::{StateFlags, WindowExt};
-                        let _ = window.restore_state(StateFlags::all());
-
                         let _ = window.set_focus();
 
                         // Fade in over the normal duration.
@@ -538,7 +557,10 @@ pub fn run() {
                 ..
             } if label == "main" => {
                 #[cfg(target_os = "macos")]
-                crate::project::terminal::visibility::shutdown();
+                {
+                    crate::window::release_main_chrome();
+                    crate::project::terminal::visibility::shutdown();
+                }
             }
             RunEvent::WindowEvent {
                 label,
@@ -611,18 +633,30 @@ pub fn run() {
                     }
                     Ok(false) => {}
                 }
-                if let Err(error) = crate::window::prepare_exit(app_handle) {
-                    log::warn!("Exit deferred because native cleanup did not complete: {error}");
-                    api.prevent_exit();
-                    if error.starts_with("creation.terminal.exitFailed:") {
-                        crate::window::notify_terminal_exit_failure(app_handle, &error);
-                    } else {
-                        crate::recording::notify_exit_failure(
-                            app_handle,
-                            error.starts_with("participation.errors."),
-                        );
+                match crate::window::prepare_exit(app_handle) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        api.prevent_exit();
+                        if let Err(error) = crate::window::defer_terminal_quit(app_handle) {
+                            crate::window::notify_terminal_exit_failure(app_handle, &error);
+                        }
+                        return;
                     }
-                    return;
+                    Err(error) => {
+                        log::warn!(
+                            "Exit deferred because native cleanup did not complete: {error}"
+                        );
+                        api.prevent_exit();
+                        if error.starts_with("creation.terminal.exitFailed:") {
+                            crate::window::notify_terminal_exit_failure(app_handle, &error);
+                        } else {
+                            crate::recording::notify_exit_failure(
+                                app_handle,
+                                error.starts_with("participation.errors."),
+                            );
+                        }
+                        return;
+                    }
                 }
                 app_handle
                     .state::<crate::commands::creation::CreationState>()

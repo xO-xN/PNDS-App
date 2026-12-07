@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -14,6 +15,10 @@ import {
 import { onProjectMediaView } from '@/lib/events'
 import { useNativeProjectFocus } from '@/hooks/use-native-project-focus'
 import { syncNativeProjectCompositor } from '@/lib/native-project-compositor'
+import {
+  reportNativeSidebarEdge,
+  reportPerformanceScoreClick,
+} from '@/lib/performance-sidebar-input'
 import { useSettingsStore } from '@/store/settings-store'
 import { useWindowStore } from '@/store/window-store'
 import {
@@ -28,6 +33,7 @@ export interface NativeProjectPageProps {
   windowLabel?: string
   className?: string
   style?: CSSProperties
+  viewportRef?: RefObject<HTMLElement | null>
   hidden?: boolean
   retired?: boolean
   onLoad?: () => void
@@ -49,6 +55,7 @@ export function NativeProjectPage({
   windowLabel,
   className = 'block h-full w-full',
   style,
+  viewportRef,
   hidden = false,
   retired = false,
   onLoad,
@@ -131,16 +138,14 @@ export function NativeProjectPage({
           edge?: unknown
           pointerInside?: unknown
           interacting?: unknown
+          scoreClicked?: unknown
+        }
+        if (input.scoreClicked === true) {
+          reportPerformanceScoreClick()
+          return
         }
         focusInput(input)
-        const edge =
-          getComputedStyle(document.documentElement).direction === 'rtl'
-            ? 'right'
-            : 'left'
-        if (input.edge === edge)
-          document
-            .querySelector<HTMLElement>('[data-sidebar-hover-zone]')
-            ?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        reportNativeSidebarEdge(input.edge)
       }
     })
     void subscribed
@@ -163,6 +168,7 @@ export function NativeProjectPage({
       unlisten?.()
       endpoint.dispose()
       transport.current = null
+      if (role === 'monitor') reportNativeSidebarEdge(null)
       notifyReady(null)
       const request = nextProjectPageRequest()
       void queueProjectPage(() =>
@@ -253,7 +259,8 @@ export function NativeProjectPage({
       frame = requestAnimationFrame(() => {
         if (!live) return
         const element = surface.current
-        const rect = element?.getBoundingClientRect()
+        const rect =
+          element && (viewportRef?.current ?? element).getBoundingClientRect()
         const concealed =
           hidden ||
           !!failure ||
@@ -368,6 +375,7 @@ export function NativeProjectPage({
     const resize =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
     if (surface.current) resize?.observe(surface.current)
+    if (viewportRef?.current) resize?.observe(viewportRef.current)
     window.addEventListener('resize', update)
     document.addEventListener('transitionrun', transitionStart, true)
     document.addEventListener('transitionend', transitionFinish, true)
@@ -388,6 +396,7 @@ export function NativeProjectPage({
     url,
     role,
     generation,
+    viewportRef,
     listening,
     hidden,
     retired,

@@ -25,10 +25,7 @@ The browser loads a relative same-origin URL:
 
 The project creates Express `app`; this fragment does not create or install a
 dependency. Node's standard library can also read and serve the entry. Phones cannot read a
-Mac's absolute filesystem path; do not use `file://` or a CDN. Relative URLs retain
-the [browser confirmation prefix](./runtime-contract.md#browser-participation-protocol-1-295);
-use `PNDS_PARTICIPATION.resource(relative)` for dynamic resources. The trusted HTTPS
-entry uses the same project routes.
+Mac's absolute filesystem path; do not use `file://` or a CDN. Resolve relative URLs from the current project origin. The trusted HTTPS entry uses the same project routes. [Direct project entry](./runtime-contract.md#direct-project-entry)
 
 p5 2.3.4 is the current exact shared version. Authors must validate and adapt older sketches'
 loading, image, input and timing behavior; adoption never rewrites sketches.

@@ -335,12 +335,15 @@ fn is_hop_by_hop(name: &HeaderName, keep_upgrade: bool) -> bool {
 /// bridge between the two upgraded connections — the WebSocket
 /// protocol itself is never parsed — and inherits the connection's
 /// capacity permit for the tunnel's lifetime.
+pub(crate) const LOCAL_MONITOR_HEADER: &str = "x-pnds-local-monitor";
+
 pub(crate) async fn proxy(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     client: Client<HttpConnector, Incoming>,
     upstream: SocketAddr,
     permit_slot: Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>,
 ) -> Result<Response<ProxyBody>, Infallible> {
+    req.headers_mut().remove(LOCAL_MONITOR_HEADER);
     proxy_with_cancellation(req, client, upstream, permit_slot, None).await
 }
 

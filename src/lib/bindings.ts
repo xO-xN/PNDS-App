@@ -96,9 +96,17 @@ async getHostEntry() : Promise<Result<PublicEntrySnapshot, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getHostEntryQr(expectedUrl: string) : Promise<Result<string, string>> {
+async getHostEntryQr(expectedUrl: string, generation: string) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("get_host_entry_qr", { expectedUrl }) };
+    return { status: "ok", data: await TAURI_INVOKE("get_host_entry_qr", { expectedUrl, generation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getClientEntryQr(address: string, hostId: string, performanceId: string, expectedUrl: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_client_entry_qr", { address, hostId, performanceId, expectedUrl }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -275,6 +283,14 @@ async syncClientScoreView(expectedPageUrl: string, request: number, bounds: Clie
     else return { status: "error", error: e  as any };
 }
 },
+async postClientScoreTheme(expectedPageUrl: string, request: number, message: JsonValue) : Promise<Result<null, ClientError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("post_client_score_theme", { expectedPageUrl, request, message }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async syncProjectMediaView(target: ProjectMediaTarget, request: number, bounds: ProjectMediaBounds | null) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_project_media_view", { target, request, bounds }) };
@@ -419,6 +435,14 @@ async getWindowState() : Promise<Result<WindowStateSnapshot, string>> {
 async markQuitting() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("mark_quitting") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getProjectTerminalQuitOwner() : Promise<Result<TerminalQuitOwner | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_project_terminal_quit_owner") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1016,6 +1040,14 @@ async createBlankProject(options: NewProjectOptions) : Promise<Result<CreationWo
     else return { status: "error", error: e  as any };
 }
 },
+async createProjectFromBundle(identity: string, parent: string, folderName: string) : Promise<Result<CreationWorkspace, CreationError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("create_project_from_bundle", { identity, parent, folderName }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async compileCreationSynthdefs(identity: string) : Promise<Result<SynthdefCompileReport, CreationError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("compile_creation_synthdefs", { identity }) };
@@ -1075,6 +1107,14 @@ async creationDiagnosticIsStale(identity: string, inputFingerprint: string) : Pr
 async startCreationCheck(identity: string, options: ControlledCheckOptions) : Promise<Result<string, CreationError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("start_creation_check", { identity, options }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startCreationMediaIntegrationCheck(identity: string, requestId: string) : Promise<Result<string, CreationError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_creation_media_integration_check", { identity, requestId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1295,6 +1335,30 @@ async adoptCreationAssistantMaterial(identity: string, taskId: string, adoption:
 async completeCreationPendingIntegration(identity: string, taskId: string, completion: PendingIntegrationCompletion) : Promise<Result<PendingIntegrationReceipt, CreationError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("complete_creation_pending_integration", { identity, taskId, completion }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listCreationIntegratedPendingMedia(identity: string) : Promise<Result<PendingIntegrationSource[], CreationError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_creation_integrated_pending_media", { identity }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getCreationMediaIntegrationSubmission(identity: string) : Promise<Result<MediaIntegrationSubmission | null, CreationError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_creation_media_integration_submission", { identity }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearCreationIntegratedPendingMedia(identity: string, sources: PendingIntegrationSource[]) : Promise<Result<number, CreationError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_creation_integrated_pending_media", { identity, sources }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2470,11 +2534,22 @@ async hidePerformerQr() : Promise<Result<null, string>> {
 },
 /**
  * §7.5: set the master volume (0-100, dB-linear; live via OSC in internal
- * mode). External/none modes store the value but apply nothing.
+ * mode).
  */
 async setMasterVolume(percent: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_master_volume", { percent }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sends one v1 gain message to this generation's applied project OSC target.
+ */
+async setExternalMasterVolume(expectedGeneration: string, percent: number) : Promise<Result<SessionSnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_external_master_volume", { expectedGeneration, percent }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2523,6 +2598,14 @@ async getLanInterfaceKinds(addresses: string[]) : Promise<Result<Partial<{ [key 
 async listOutputDevices(sampleRate: number) : Promise<Result<AudioDeviceCapabilities, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_output_devices", { sampleRate }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listInputDevices(sampleRate: number) : Promise<Result<AudioInputDevice[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_input_devices", { sampleRate }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2602,13 +2685,23 @@ async packProjectBundle(path: string, overwrite: boolean, outputPath: string | n
 }
 },
 /**
- * Installs a `.pnds` into `bundles/<id>-<version>/` (always reinstalling
- * over an existing install) and returns the installed project directory —
- * the frontend then runs the normal open flow from there.
+ * Installs a `.pnds` into its exact manifest identity slot and returns the
+ * installed project directory for the Library.
  */
-async installBundle(path: string) : Promise<Result<string, string>> {
+async installBundle(path: string, expectedIdentity: BundleIdentity | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("install_bundle", { path }) };
+    return { status: "ok", data: await TAURI_INVOKE("install_bundle", { path, expectedIdentity }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves exact identities for installed bundles in a saved Library.
+ */
+async listInstalledBundleIdentities(paths: string[]) : Promise<Result<InstalledBundleIdentity[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_installed_bundle_identities", { paths }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2642,14 +2735,8 @@ async getSetlistExportInfo(paths: string[]) : Promise<Result<SetlistProjectInfo[
 }
 },
 /**
- * v1.4.0 (#59): packs every project (in list order) into `destDir`, then
- * writes the frontend-serialized set.json and the folder's
- * self-description README.md beside them (#126 — frontend-composed from
- * the folder's name + intro; the retired README.txt instructions file
- * is removed best-effort). A failure removes everything this run wrote
- * — a partial export never reads as complete. Each pack is announced on
- * `pnds:setlist-export-progress` (`{ done, total, fileName }`, done
- * 0-based) so the UI can show per-project progress.
+ * Pack and verify the planned versions before publishing the artifacts,
+ * README.md and set.json. Each pack reports progress with its planned name.
  */
 async exportSetlist(destDir: string, setlistJson: string, readme: string, projectPaths: string[]) : Promise<Result<SetlistExportResult, string>> {
     try {
@@ -2873,6 +2960,14 @@ language: string | null;
  * This is an app-local preference and never touches project manifests.
  */
 outputDevice?: string | null;
+/**
+ * Stable CoreAudio identity for newly selected output devices. Old settings use the name above.
+ */
+outputDeviceUid?: string | null;
+/**
+ * Explicitly selected CoreAudio input. An absent preference disables capture.
+ */
+inputDeviceUid?: string | null;
 /**
  * Issue #20: global audio sample rate (Hz). The App's sole audio
  * authority — scsynth boots and device capabilities resolve at this
@@ -3159,7 +3254,11 @@ defaultMode: AudioMode; supportedModes: AudioMode[];
  * Discrete project output signals (manifest.md): 1..=64, default 2.
  * Not a speaker layout — the App never downmixes.
  */
-outputChannels?: number; synthdefs: string[] | null; scsynth: ScsynthConfig | null;
+outputChannels?: number;
+/**
+ * Optional hardware inputs for Internal mode. The Host operator selects the device.
+ */
+inputChannels?: number | null; synthdefs: string[] | null; scsynth: ScsynthConfig | null;
 /**
  * Debug-only fallback for standalone runs. The App must never use it;
  * internal mode OSC targets are always dynamically assigned (manifest.md).
@@ -3170,6 +3269,7 @@ standaloneTarget: string | null }
  */
 export type AudioDeviceCapabilities = { devices: AudioOutputDevice[]; sampleRate: number }
 export type AudioDeviceKind = "headphones" | "speaker" | "interface" | "virtual" | "aggregate" | "unknown"
+export type AudioInputDevice = { uid: string; name: string; maxInputChannels: number }
 /**
  * The audio mode domain (§6.1) shared by the manifest fields, the start
  * request and the session snapshot. The manifest's raw-JSON validation
@@ -3182,7 +3282,7 @@ export type AudioMode = "internal" | "external" | "none"
  * sample rate. `maxOutputChannels` is 0 when no configuration of the
  * device supports that rate.
  */
-export type AudioOutputDevice = { name: string; isDefault: boolean; maxOutputChannels: number }
+export type AudioOutputDevice = { name: string; uid?: string | null; isDefault: boolean; maxOutputChannels: number }
 export type AudioPreviewAction = { action: "status" } | { action: "pause" } | { action: "resume" } | { action: "seek"; positionMs: number } | { action: "volume"; gain: number }
 export type AudioPreviewError = "sourceUnavailable" | "deviceUnavailable" | "deviceDisconnected" | "cancelled" | "playback"
 export type AudioPreviewSnapshot = { positionMs: number; durationMs: number; playing: boolean }
@@ -3209,6 +3309,7 @@ path: string;
  * Utilities entries by name before their first preflight.
  */
 name: string }
+export type BundleIdentity = { id: string; version: string }
 export type BundleOutputInfo = { outputPath: string; exists: boolean }
 export type CapacitySource = "manualUnverified"
 /**
@@ -3228,9 +3329,17 @@ deviceChannels: number;
  */
 bridgedChannels: number;
 /**
- * B: first private project bus; equals K.
+ * B: first private project bus, after all reserved hardware buses.
  */
-privateBusStart: number }
+privateBusStart: number;
+/**
+ * Physical output index for the first master node.
+ */
+hardwareOutputStart?: number;
+/**
+ * Number of hardware input buses opened by this run.
+ */
+inputChannels?: number }
 /**
  * Stable localized workflow code, with optional diagnostic data shown separately.
  */
@@ -3238,10 +3347,10 @@ export type ClientError = { code: string; detail: string | null }
 export type ClientHostInfo = { protocolVersion: number; hostId: string; nodeName: string; role?: LanNodeRole | null; performance: ClientPerformance | null }
 export type ClientLanNode = { nodeId: string; nodeName: string; role: LanNodeRole; address: string | null; projectName: string | null; loading: boolean }
 export type ClientNodePreview = { address: string; host: ClientHostInfo; readme: string | null; cover?: string | null }
-export type ClientPerformance = { projectId: string; performanceId: string; projectName: string; performerUrl: string; supportsPerformerUrl: boolean }
+export type ClientPerformance = { projectId: string; performanceId: string; projectName: string; performerUrl: string; nativePerformerUrl?: string | null; venueUrl?: string | null; supportsPerformerUrl: boolean }
 export type ClientPhase = "idle" | "inspecting" | "confirm" | "connecting" | "open" | "disconnected" | "ended" | "changed" | "leaving" | "cleanupFailed" | "error"
 export type ClientPointerEdge = "left" | "right"
-export type ClientScoreBounds = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number; sidebar: ClientScoreSidebar | null; toast?: ClientScoreToastBounds | null }
+export type ClientScoreBounds = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number; sidebar: ClientScoreSidebar | null; toast?: ClientScoreToastBounds | null; blockInput?: boolean }
 export type ClientScoreSidebar = { x: number; y: number; width: number; height: number; cornerRadius: number; focusApp: boolean }
 export type ClientScoreToastBounds = { x: number; y: number; width: number; height: number }
 export type ClientSnapshot = { revision: number; phase: ClientPhase; address: string | null; host: ClientHostInfo | null;
@@ -3256,7 +3365,7 @@ export type ClientSnapshotEvent = { snapshot: ClientSnapshot }
 /**
  * AppKit input needed by host chrome while a native Client page owns focus.
  */
-export type ClientViewInputEvent = { command: boolean | null; edge: ClientPointerEdge | null }
+export type ClientViewInputEvent = { command: boolean | null; edge: ClientPointerEdge | null; clickedScorePage: string | null }
 export type ConnectedPerformer = { id: string; label: string; testClient: string | null }
 export type ContextContentKind = "projectPolicy" | "handoffPolicy" | "handoffDraftPolicy" | "summaryPolicy" | "editPolicy" | "mergePolicy" | "mergeReadPolicy" | "history" | "input" | "documents" | "summary" | "projectOverview" | "projectFragment" | "attachment"
 export type ContextMeasurement = { characters: number; utf8Bytes: number; estimatedTokens: number | null;
@@ -3433,6 +3542,15 @@ daemon: boolean;
  */
 plistPresent: boolean; listeners: DnsListeners | null; bindError: string | null; upstreams: string[]; mapping: DnsMappingFacts | null; knownDomains: string[]; stats: JsonValue | null }
 export type EvidenceFile = { path: string; directory: boolean; bytes: number; sha256: string; mode: number }
+export type ExternalVolumeSnapshot = {
+/**
+ * A successful local UDP send only. The remote gain is unknown.
+ */
+lastSentPercent: number | null;
+/**
+ * Most recent positive volume successfully sent in this run.
+ */
+restorePercent: number | null; sendFailed: boolean }
 export type Freshness = { stale: boolean; complete: boolean; reasons: string[] }
 export type GitComparison = { token: string; before: GitComparisonSide; after: GitComparisonSide; files: GitComparisonFile[] }
 export type GitComparisonDiff = { token: string; path: string; hunks: GitComparisonHunk[]; added: number; deleted: number; reason: GitHistoryReason | null }
@@ -3499,7 +3617,7 @@ export type GithubPrepareTemplateBackupResult = { type: "ready"; plan: GithubTem
 export type GithubPushPlan = { token: string; repository: GithubRepository; branch: string; head: string; confirmPublic: boolean; confirmRecreate: boolean }
 export type GithubRepository = { id: string; fullName: string; private: boolean; defaultBranch: string; canPush: boolean }
 export type GithubSyncRelation = "unchecked" | "equal" | "ahead" | "behind" | "diverged" | "newBranch" | "deletedBranch" | "detached" | "unborn"
-export type GithubSyncStatus = { supported: boolean; templateBackupEligible: boolean; templateBackupPending: GithubTemplateBackupPending | null; initialUploadPending?: GithubInitialUploadSummary | null; templateBackupPublished: boolean; templateBackupRecovered: boolean; branch: string | null; head: string | null; origin: string | null; repository: GithubRepository | null; accountId: string | null; autoBackup: boolean; autoBackupPaused: boolean; firstBackupConfirmed: boolean; pending: boolean; relation: GithubSyncRelation; remoteHead: string | null; stale: boolean; issue: GithubError | null }
+export type GithubSyncStatus = { supported: boolean; templateBackupEligible: boolean; templateAudioMode?: AudioMode | null; templateBackupPending: GithubTemplateBackupPending | null; initialUploadPending?: GithubInitialUploadSummary | null; templateBackupPublished: boolean; templateBackupRecovered: boolean; branch: string | null; head: string | null; origin: string | null; repository: GithubRepository | null; accountId: string | null; autoBackup: boolean; autoBackupPaused: boolean; firstBackupConfirmed: boolean; pending: boolean; relation: GithubSyncRelation; remoteHead: string | null; stale: boolean; issue: GithubError | null }
 export type GithubTemplateBackupCheck = { repository: GithubRepository; verification: GithubTemplateVerification }
 export type GithubTemplateBackupPending = { repository: GithubRepository; branch: string; head: string }
 export type GithubTemplateBackupPlan = { token: string; repository: GithubRepository; branch: string; head: string; confirmPublic: boolean; resuming: boolean }
@@ -3682,6 +3800,7 @@ export type HttpsProblemCode =
 export type HttpsValidationOutcome = { summary: HttpsCertificateSummary | null; problems: HttpsProblem[] }
 export type ImportedCreationResource = CreationMaterial | CreationPendingMedia
 export type InputEvidence = { sourceRoot: string; sourceIdentity: string; sharedSourceRoot: string | null; projectSha256: string; sharedSha256: string | null; projectFiles: EvidenceFile[]; sharedFiles: EvidenceFile[]; productionDependencies: DependencyEvidence[]; installedPackages: InstalledPackageEvidence[]; sharedLibraries: SharedLibraryReference[]; git: GitEvidence; changedDuringPreparation: boolean; scope: string; notes: string[] }
+export type InstalledBundleIdentity = { path: string; id: string; version: string; name: string }
 export type InstalledPackageEvidence = { path: string; name: string | null; version: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LanNodeRole = "host" | "client" | "creation"
@@ -3714,6 +3833,7 @@ telematic?: boolean | null;
  */
 performerAddress?: string | null }
 export type MaterialError = "invalidIdentity" | "unsupportedType" | "binary" | "tooLarge" | "unreadable" | "storage" | "invalidRecord" | "missing" | "versionConflict" | "invalidRange" | "limitExceeded" | "nameConflict" | "invalidName" | "invalidEncoding" | "invalidImage" | "imageTooLarge" | "invalidAudio" | "audioTooLarge" | "audioLimitExceeded" | "mediaLimitExceeded"
+export type MediaIntegrationSubmission = { id: string; error: string | null; checking: boolean }
 /**
  * Saved model configuration or credential changed; consumers revoke pending
  * tool work and refresh public state without receiving any credential data.
@@ -3733,7 +3853,7 @@ export type ModuleCompatibility = { version: string; hostProtocol: number; runti
 export type ModuleSource = { repository: string; revision: string; version: string }
 export type ModuleState = "available" | "added" | "needsHandoff" | "conflict"
 export type NetworkInterfaceKind = "wifi" | "ethernet" | "unknown"
-export type NewProjectOptions = { parent: string; folderName: string; name: string; author: string; description: string; locale: string; gitName?: string | null; gitEmail?: string | null }
+export type NewProjectOptions = { parent: string; folderName: string; name: string; author: string; description: string; locale: string; audioMode?: AudioMode | null; gitName?: string | null; gitEmail?: string | null }
 export type NodeTestEvidence = { entries: string[]; exitCode: number | null }
 /**
  * A queued `.pnds` bundle finished installing (formerly
@@ -3823,13 +3943,17 @@ export type ProjectPorts = { performerPort: number; monitorPort: number }
 export type ProjectTerminalTaskContext = { projectRoot: string; documentationRoot: string; checkerPath: string }
 export type ProjectTerminalVisibilityEvent = { snapshot: TerminalVisibilitySnapshot }
 /**
+ * The active project's audience surface on the local performer listener.
+ */
+export type ProjectionVenue = { url: string; performanceId: string }
+/**
  * v1.5.0 (#130): the projection window came or went — observed at the
  * run-event level (every close path: the ⌘W dispatch, the red traffic
  * light, app quit), so the main window can render the ▶ gate button
  * only while a venue screen actually exists.
  */
 export type ProjectionWindowEvent = { exists: boolean }
-export type PublicEntrySnapshot = { status: PublicEntryStatus; url: string | null; error: string | null; portChanged: boolean; projectName?: string | null; browserParticipation?: number | null }
+export type PublicEntrySnapshot = { status: PublicEntryStatus; url: string | null; error: string | null; portChanged: boolean; projectName?: string | null; generation?: string | null; controlUrl?: string | null; nativePerformerUrl?: string | null; venueUrl?: string | null; controlError?: string | null }
 export type PublicEntryStatus = "unbound" | "waiting" | "preparing" | "ready" | "error"
 export type RecentHost = { hostId: string; nodeName: string; address: string }
 export type RecordedEvent = { atMs: number; sequence: number; performerId: string | null; kind: string; payload: JsonValue }
@@ -3859,7 +3983,15 @@ runtimePorts?: number | null;
 /**
  * Version 1 uses immutable confirmed URL prefixes for browser resources.
  */
-browserParticipation?: number | null; entry: string; workingDirectory: string; performerPort: number; monitorPort: number;
+browserParticipation?: number | null;
+/**
+ * Supports v1 verification and guards native score traffic by the run ID.
+ */
+directParticipation?: number | null;
+/**
+ * Provides the run-scoped read-only venue surface on the performer listener.
+ */
+clientProjection?: number | null; entry: string; workingDirectory: string; performerPort: number; monitorPort: number;
 /**
  * #138: the work reads the Host-provided full performer URL
  * (`PNDS_PERFORMER_URL`) — QR, copied address and browser config
@@ -3891,6 +4023,7 @@ export type ScsynthConfig = {
  * carry it — existing works, bundled .pnds — load losslessly.
  */
 sampleRate?: number; blockSize: number; audioBusChannels: number }
+export type SessionAudioInput = { uid: string; name: string }
 /**
  * Session snapshot emitted to the frontend as the `pnds:session` event.
  */
@@ -3905,7 +4038,7 @@ runtimeGeneration?: string; status: SessionStatus; projectName: string | null; p
  * selected LAN IP. The monitor origin and every shareable address
  * derive from it; `lan_ip` stays the operator's selection fact.
  */
-hostAddress: string | null; oscTarget: string | null; health: HealthPayload | null;
+hostAddress: string | null; oscTarget: string | null; externalVolume?: ExternalVolumeSnapshot | null; health: HealthPayload | null;
 /**
  * Bounded, Rust-owned runtime checks; normal polls do not publish events.
  */
@@ -3915,8 +4048,7 @@ runtimeHealth?: RuntimeHealthSnapshot | null;
  */
 appliedPorts?: ProjectPorts | null; error: string | null; outputTail: string[];
 /**
- * Master volume percent (§7.5; new N<=2 sessions always start at 80,
- * N>2 sessions are fixed at 100).
+ * Master volume percent for the current session (§7.5).
  */
 volume: number;
 /**
@@ -3924,28 +4056,26 @@ volume: number;
  */
 startupStage: number;
 /**
- * §7.1: internal channel plan (N/H/K/B), present for internal sessions.
+ * §7.1: applied channel plan, present for Internal sessions.
  */
 channelPlan: ChannelPlan | null;
 /**
  * Final CoreAudio output device in use (internal sessions).
  */
-outputDevice: string | null;
+outputDevice: string | null; outputDeviceUid?: string | null; audioInput?: SessionAudioInput | null;
+/**
+ * Manifest input count for this Internal run, including runs with input off.
+ */
+requestedAudioInputChannels?: number;
 /**
  * Effective sample rate captured at Internal spawn, independent of pending preferences.
  */
 appliedSampleRate?: number | null;
 /**
- * #130: the projection start gate (投影开演) — true once the conductor
- * has revealed the monitor on the venue screen, false while it holds
- * the 简介 (project README) screen. Session-level and
- * Rust-authoritative: `reset_run_state` returns it to false on every
- * Load/switch, and both windows plus the ⌘⏎ menu accelerator act
- * through `SessionManager::toggle_projection_start` so neither can
- * drift. Survives the projection window closing (the gate is a
- * session fact, not a window fact).
+ * Operator authorization to show this session in the projection window.
+ * The window waits for an advertised venue page to report readiness.
  */
-projectionStarted: boolean;
+projectionStarted: boolean; projectionVenue?: ProjectionVenue | null;
 /**
  * App-owned QR request/image, restored by both window snapshot mirrors.
  */
@@ -4009,7 +4139,7 @@ export type SetlistProjectInfo = { path: string; id: string; version: string;
  */
 defaultAudioMode: AudioMode;
 /**
- * The `<sanitized name>-<version>.pnds` artifact this export writes.
+ * The artifact this export writes, with a suffix when names collide.
  */
 fileName: string }
 /**
@@ -4041,6 +4171,7 @@ export type SynthdefReferenceCheck = { path: string; status: SynthdefReferenceSt
 export type SynthdefReferenceStatus = "verified" | "missing" | "invalid" | "notChecked"
 export type TerminalOpenError = { code: "conflict"; id: string; identity: string; state: TerminalState | null; exitCode: number | null; detail: string } | { code: "failed"; detail: string }
 export type TerminalPacket = { sessionId: string; sequence: number; bytes: number[]; eof: boolean; exitCode: number | null; error: string | null }
+export type TerminalQuitOwner = { identity: string; sessionId: string }
 /**
  * An unapproved native App quit must reach the same creation confirmation.
  */

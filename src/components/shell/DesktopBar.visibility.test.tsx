@@ -135,11 +135,15 @@ describe('bottom bar visibility', () => {
       const footer = screen.getByRole('contentinfo')
       const transport = footer.querySelector('.desktop-transport')
       const mode = footer.querySelector('[data-mode-switch]')
+      const mapping = within(footer).getByRole('button', {
+        name: 'MIDI / OSC Control',
+      })
       expect(transport).not.toBeNull()
       expect(mode).not.toBeNull()
 
       hide([...BOTTOM_BAR_ITEMS, 'transport', 'mode'])
       expect(within(footer).getAllByRole('button')).toHaveLength(2)
+      expect(mapping).not.toBeInTheDocument()
       expect(footer.querySelector('.desktop-transport')).toBe(transport)
       expect(footer.querySelector('[data-mode-switch]')).toBe(mode)
       expect(transport).toBeVisible()
@@ -155,6 +159,9 @@ describe('bottom bar visibility', () => {
       expect(
         screen.getByRole('button', { name: 'Local network' })
       ).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: 'MIDI / OSC Control' })
+      ).toBeVisible()
     }
   )
 
@@ -162,7 +169,7 @@ describe('bottom bar visibility', () => {
     [false, 'host', true, false, true, false],
     [true, 'host', true, true, false, false],
     [true, 'client', true, true, false, false],
-    [false, 'client', false, false, false, true],
+    [false, 'client', false, false, true, true],
     [false, null, false, false, false, false],
   ] as const)(
     'preserves the applicable controls in creation=%s role=%s',
@@ -210,6 +217,9 @@ describe('bottom bar visibility', () => {
     ).toBeVisible()
     hide([...BOTTOM_BAR_ITEMS, 'transport', 'mode'])
     expect(within(footer).getAllByRole('button')).toHaveLength(2)
+    expect(
+      within(footer).queryByRole('button', { name: 'MIDI / OSC Control' })
+    ).not.toBeInTheDocument()
     expect(footer.querySelector('.desktop-transport')).toBe(transport)
     expect(footer.querySelector('[data-mode-switch]')).toBe(mode)
     expect(useClientSidebarStore.getState().visible).toBe(true)
@@ -250,6 +260,10 @@ describe('bottom bar visibility', () => {
     async (item, label) => {
       const user = userEvent.setup()
       const onPopupOpenChange = vi.fn()
+      useSessionStore.setState({
+        sessionStatus: 'ready',
+        sessionProjectPath: '/score',
+      })
       render(<DesktopBar onPopupOpenChange={onPopupOpenChange} />)
       await user.click(screen.getByRole('button', { name: label }))
       expect(screen.getByRole('dialog')).toBeVisible()
@@ -271,6 +285,46 @@ describe('bottom bar visibility', () => {
       expect(commands.stopProject).not.toHaveBeenCalled()
     }
   )
+
+  it('holds the sidebar only when the active recording entry opens its popup', async () => {
+    hide(['recording'])
+    useSessionStore.setState({
+      sessionStatus: 'ready',
+      sessionProjectPath: '/score',
+    })
+    vi.mocked(commands.getRecordingState).mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        revision: 1,
+        operationId: 'active-recording',
+        recordId: 'active-record',
+        projectPath: '/score',
+        status: 'recording',
+        elapsedMs: 3000,
+        durationMs: null,
+        error: null,
+        supported: true,
+      },
+    })
+    const user = userEvent.setup()
+    const onPopupOpenChange = vi.fn()
+    render(<DesktopBar onPopupOpenChange={onPopupOpenChange} />)
+    const entry = await screen.findByRole('button', {
+      name: 'Performance recordings',
+    })
+    expect(entry).toHaveTextContent('Recording · 0:03')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(onPopupOpenChange).toHaveBeenLastCalledWith(false)
+
+    await user.click(entry)
+
+    expect(screen.getByRole('button', { name: 'Stop and save' })).toBeVisible()
+    expect(onPopupOpenChange).toHaveBeenLastCalledWith(true)
+    await user.keyboard('{Escape}')
+    expect(onPopupOpenChange).toHaveBeenLastCalledWith(false)
+    expect(entry).toBeVisible()
+    expect(commands.stopPerformanceRecording).not.toHaveBeenCalled()
+  })
 
   it('releases an audio popup when its host-only branch disappears', async () => {
     const user = userEvent.setup()

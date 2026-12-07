@@ -90,11 +90,13 @@ External source files and integrated project files remain available.
 
 ## Audio audition (#336)
 
-The same Inbox stages WAV and MP3. It copies and hashes original bytes in
+The same Inbox stages WAV, MP3, AIFF (`.aif` and `.aiff`), FLAC and M4A,
+including AAC and ALAC recordings. It copies and hashes original bytes in
 bounded chunks, checks the format signature, and asks AVFAudio for the
-duration before publication. Audio permits up to 512 MiB per file and 2 GiB
-total, within the shared 64-media-entry catalog. The sidebar receives format,
-size and duration, and the existing assistant document catalog is unchanged.
+duration before publication.
+Audio permits up to 512 MiB per file and 2 GiB total, within the shared
+64-media-entry catalog. The sidebar receives format, size and duration, and
+the existing assistant document catalog is unchanged.
 
 Selecting an audio entry does not acquire a device. On Play, native code
 opens the selected saved version through the held project directory,
@@ -118,8 +120,9 @@ Record the macOS version, both device names and connection type, each audio
 format and byte size, and the observed result.
 
 1. Choose built-in speakers as the macOS output and a different USB output
-   in the App. Import a WAV and MP3 together with an image and a text file.
-   Check the file list and duration after closing and reopening the project.
+   in the App. Import WAV, MP3, AIFF, FLAC and M4A files together with an image
+   and a text file. Check the file list and duration after closing and reopening
+   the project.
    Verify selection stays silent and Play is heard through the USB output.
 2. While playing a long recording, seek near the end, pause, adjust audition
    gain, and resume. Check the playback position and compare to the same point
@@ -133,6 +136,45 @@ format and byte size, and the observed result.
    error and listen for any audio from the built-in speakers. Reconnect and
    press Play explicitly. Select System default and verify that it follows
    the macOS output.
+
+## Confirming media saved by a terminal agent
+
+An image or audio row shows **Integrated** when an exact project copy has a
+saved loading reference. Matching uses the original content and format and
+can follow renamed copies. The same bounded scan handles already-wired media
+and resources from Agent or Work tasks. Changes to saved files or Inbox
+versions refresh the markers.
+
+The **Clear integrated resources** button sits next to **Add resource** and
+shows the current count in its tooltip. It rechecks the marked batch before
+publishing one catalog change, then reports the number cleared. Its scope is
+the private Inbox copies. Legacy Work recovery records continue to retain the
+bodies they reference.
+
+For an explicitly assigned terminal task, `pnds resources list .` returns
+pending media IDs and versions. After placing those exact bytes and saving the
+loading code, run `pnds resources complete . --request FILE`. `-` reads the
+request from stdin. Here is the request shape.
+
+```json
+{
+  "sources": [
+    { "id": "<id>", "version": "<version>", "path": "public/take.wav" }
+  ],
+  "references": ["public/performer.js"]
+}
+```
+
+The CLI binds the request to the current directory and saved reference versions.
+Only the App writes the Inbox catalog. Each project has one current submission
+in local App data. A newer submission supersedes it. The editable workspace
+runs the existing controlled check when it observes the submission. The App
+checks the actual asset path and digest in the report, current saved inputs
+and cleanup. A submitted batch is ineligible for cleanup until that check
+passes. Each failure keeps the originals pending and exposes the reason and
+a retry in the Inbox. After success the verified resources stay in their rows
+until the creator clears them. Device sound and artistic acceptance are
+verified through the creator's run.
 
 ## Explicit integration and recovery
 
@@ -158,9 +200,10 @@ as unverified with its reason. Model-provided verification text
 is not accepted as evidence of runtime success.
 
 `pending-integration-next.json` first saves original bytes, the complete task
-journal and completion result independently of App-data task retirement. Only
-then are all selected sources removed together. The new successful recovery
-record replaces `pending-integration.json` after removal has been published;
+journal and completion result independently of App-data task retirement.
+Completed documents are then removed together. Adopted images and audio keep
+their rows until the creator clears them. The new successful recovery record
+replaces `pending-integration.json` after completion has been published;
 an interrupted completion continues from the next record on reopening recovery.
 An unsuccessful later task does not replace the last successful record.
 
@@ -204,7 +247,7 @@ current bytes still match the journal.
 
 ### Pending audio adoption
 
-The same saved-reference picker and private drag marker accept WAV and MP3.
+The same saved-reference picker and private drag marker accept each Inbox audio format.
 Model requests carry the catalog name, type, byte count, duration and exact
 identity/version. Work copies the original file through the held project
 directory and hashes the streaming copy. Replacement backups live in the
@@ -213,16 +256,18 @@ their digests and identifiers. Completion and recovery handle text, image and
 audio originals together.
 
 For page audio, save under the score's actual static root and wire the page's
-playback control. If the existing score server has a media allowlist, extend
-its WAV/MP3 MIME and byte-range handling inside this Work task. The isolated
+playback control. Choose a format supported by the performer browsers. If the
+score server has a media allowlist, extend its MIME and byte-range handling
+for the selected format inside this Work task. The isolated
 performer check binds its actual requests to the saved project-relative asset
 path and verifies the full local response's digest. Prepare the asset on
 page load, and start audible playback from the creator's normal interaction.
-A WAV under `supercollider/` is treated as a sample. The saved reference is
-required, and the isolated scsynth NRT probe loads frames from that exact WAV
-into a buffer without opening an output device. The probe establishes sample
-loadability. The score's own trigger, routing and audible output are separate
-creator acceptance steps.
+WAV, AIFF and FLAC files under `supercollider/` are treated as samples. The
+saved reference is required, and the isolated scsynth NRT probe loads frames
+from the saved file into a buffer without opening an output device. The
+probe establishes sample loadability. The score's own trigger, routing and
+audible output are separate creator acceptance steps. To use an M4A recording
+as a SuperCollider sample, provide a WAV copy.
 
 The entire `.pnds-creation/` boundary stays excluded from Git, performance bundles,
 ordinary assistant tools and runtime-check inputs. Copy the complete project

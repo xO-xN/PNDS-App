@@ -19,5 +19,6 @@ export function terminalTaskDocument(
     documentationRoot: JSON.stringify(context.documentationRoot),
     checkCommand: `${shellQuote(context.checkerPath)} check ${shellQuote(context.projectRoot)} --json`,
     checkHelp: `${shellQuote(context.checkerPath)} check --help`,
+    resourceHelp: `${shellQuote(context.checkerPath)} resources --help`,
   })
 }

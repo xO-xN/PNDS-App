@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@/test/test-utils'
+import { act, fireEvent, render, screen, waitFor } from '@/test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { commands } from '@/lib/tauri-bindings'
@@ -94,15 +94,29 @@ describe('CloseConfirmDialog (§v1.1.1)', () => {
   })
 
   it('keeps the window and session facts when stopping fails', async () => {
-    vi.mocked(commands.stopProject).mockResolvedValueOnce({
-      status: 'error',
-      error: 'Owned process cleanup could not be confirmed',
-    })
+    let finish!: (
+      result: Awaited<ReturnType<typeof commands.stopProject>>
+    ) => void
+    vi.mocked(commands.stopProject).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        })
+    )
     useWindowStore.getState().setConfirmCloseOpen(true)
     render(<CloseConfirmDialog />)
     fireEvent.click(screen.getByRole('button', { name: 'Stop & Close' }))
     await waitFor(() => expect(commands.stopProject).toHaveBeenCalledOnce())
-    await new Promise(resolve => setTimeout(resolve, 0))
+    const stopping = screen.getByRole('button', { name: 'Stopping session…' })
+    expect(stopping).toBeDisabled()
+    expect(stopping).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    await act(async () =>
+      finish({
+        status: 'error',
+        error: 'Owned process cleanup could not be confirmed',
+      })
+    )
     expect(commands.closeWindowWithFade).not.toHaveBeenCalled()
     expect(useSessionStore.getState().sessionStatus).toBe('ready')
     expect(useWindowStore.getState().confirmCloseOpen).toBe(true)

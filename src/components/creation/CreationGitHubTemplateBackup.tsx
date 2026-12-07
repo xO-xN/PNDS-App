@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
-import { commands } from '@/lib/tauri-bindings'
+import { commands, type AudioMode } from '@/lib/tauri-bindings'
 import {
   CreationGitHubAccount,
   GithubErrorNotice,
@@ -20,15 +20,20 @@ import {
   type GithubTemplateBackupTarget,
 } from './creation-github-data'
 
-const createFromTemplateUrl = 'https://github.com/xO-xN/PNDS-Template/generate'
-
 type CheckResult = { target: string } & (
   | { status: 'checked'; result: GithubTemplateBackupCheck }
   | { status: 'error'; error: unknown }
 )
 
+const TEMPLATE_REPOSITORIES: Record<AudioMode, string> = {
+  internal: 'xO-xN/PNDS-Template',
+  external: 'xO-xN/PNDS-Template-External',
+  none: 'xO-xN/PNDS-Template-None',
+}
+
 export function CreationGitHubTemplateBackup({
   identity,
+  audioMode,
   branch,
   head,
   disabled,
@@ -36,6 +41,7 @@ export function CreationGitHubTemplateBackup({
   onReview,
 }: {
   identity: string
+  audioMode: AudioMode
   branch: string | null
   head: string | null
   disabled: boolean
@@ -86,7 +92,9 @@ export function CreationGitHubTemplateBackup({
   const createRepository = async () => {
     setBrowserError(null)
     try {
-      await openUrl(createFromTemplateUrl)
+      await openUrl(
+        `https://github.com/${TEMPLATE_REPOSITORIES[audioMode]}/generate`
+      )
     } catch (cause) {
       setBrowserError(cause)
     }

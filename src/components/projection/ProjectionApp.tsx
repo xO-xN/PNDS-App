@@ -7,8 +7,10 @@ import {
   emitProjectionZoom,
   onProjectionAction,
   onProjectionLocale,
+  onProjectionState,
   onProjectionTheme,
   PROJECTION_WINDOW_LABEL,
+  requestProjectionState,
 } from '@/lib/events'
 import { commands } from '@/lib/tauri-bindings'
 import { attachSessionSnapshotMirror } from '@/lib/session-snapshot-mirror'
@@ -34,9 +36,12 @@ import {
 } from '@/lib/monitor-reveal'
 import { isPageZoomDeclaration } from '@/lib/projection-handshake'
 import {
+  clientProjectionContent,
   projectionContent,
   projectionContentKey,
   type ProjectionContent,
+  type ProjectionInvitation,
+  type ProjectionWindowState,
 } from '@/lib/projection-state'
 import { readProjectCover, readProjectReadme } from '@/lib/project-readme'
 import { parseReadmeCoverPage } from '@/lib/readme-cover-page'
@@ -44,6 +49,7 @@ import { utilityCoverPage, utilityIdFromPath } from '@/lib/builtin-utilities'
 import { HelpMarkdown } from '@/components/help/HelpMarkdown'
 import { ProjectCoverPage } from '@/components/readme/ProjectCoverPage'
 import { MonitorScaleFrame } from '@/components/shell/MonitorScaleFrame'
+import { ProjectionVenue } from './ProjectionVenue'
 import { logger } from '@/lib/logger'
 import { cn } from '@/lib/utils'
 import { NativeProjectPage } from '@/components/NativeProjectPage'
@@ -55,8 +61,9 @@ import type { NativeProjectTransport } from '@/lib/native-project-page'
  * session snapshot (broadcast events + the getSessionState restore,
  * re-fetched on focus/visibility like the main shell — an occluded
  * WKWebView suspends JS and drops queued events), derives what to show
- * through the pure projectionContent machine, and renders exactly one
- * of two screens:
+ * through the pure projectionContent machine. A declared audience page
+ * prepares behind the intro and reveals when it reports a valid frame.
+ * Older projects keep their monitor projection:
  *
  * - monitor — the same page the main window shows, assembled the same
  *   way (#39 address snapshot semantics, #49/#54 `?theme=`/`?lang=`
@@ -301,6 +308,27 @@ function MonitorNavigation({
   )
 }
 
+function ProjectionQr({ invitation }: { invitation: ProjectionInvitation }) {
+  const { t } = useTranslation()
+  return (
+    <div
+      className="absolute inset-0 z-50 grid place-items-center bg-black/55 p-8"
+      data-native-page-cover=""
+    >
+      <div className="flex max-w-[min(90vw,48rem)] flex-col items-center gap-4 rounded-xl bg-white p-6 text-black shadow-lg">
+        <img
+          src={invitation.dataUrl}
+          alt={t('projection.invitationAlt')}
+          className="aspect-square w-[min(56vh,60vw)] object-contain [image-rendering:pixelated]"
+        />
+        <bdi dir="ltr" className="text-center font-mono text-lg break-all">
+          {invitation.url}
+        </bdi>
+      </div>
+    </div>
+  )
+}
+
 /** The venue screen's idle half — themed, bilingual, never a dead page. */
 function ProjectionStandby() {
   const { t } = useTranslation()
@@ -368,7 +396,7 @@ function ProjectionIntro({
     readme: string | null
   } | null>(null)
   useEffect(() => {
-    if (utilityId !== null) return
+    if (utilityId !== null || content.remote) return
     let cancelled = false
     void readProjectReadme(content.projectPath, locale).then(read => {
       if (!cancelled) {
@@ -378,12 +406,16 @@ function ProjectionIntro({
     return () => {
       cancelled = true
     }
-  }, [content.projectPath, locale, utilityId])
+  }, [content.projectPath, content.remote, locale, utilityId])
   const settled =
     loaded !== null &&
     loaded.path === content.projectPath &&
     loaded.locale === locale
-  const markdown = settled ? loaded.readme : null
+  const markdown = content.remote
+    ? content.remote.readme
+    : settled
+      ? loaded.readme
+      : null
 
   // The cover-format parse is pure — an unparseable README is simply
   // "not the format" and keeps the document view (ProjectReadme's rule).
@@ -399,7 +431,7 @@ function ProjectionIntro({
     cover: string | null
   } | null>(null)
   useEffect(() => {
-    if (!wantsCover) return
+    if (!wantsCover || content.remote) return
     let cancelled = false
     void readProjectCover(content.projectPath).then(result => {
       if (!cancelled) {
@@ -409,9 +441,10 @@ function ProjectionIntro({
     return () => {
       cancelled = true
     }
-  }, [content.projectPath, wantsCover])
-  const coverImage =
-    coverLoaded !== null && coverLoaded.path === content.projectPath
+  }, [content.projectPath, content.remote, wantsCover])
+  const coverImage = content.remote
+    ? content.remote.cover
+    : coverLoaded !== null && coverLoaded.path === content.projectPath
       ? coverLoaded.cover
       : null
 
@@ -548,16 +581,24 @@ function ProjectionStage({
   reloadNonce: number
 }) {
   const { t, i18n } = useTranslation()
-  const [displayed, setDisplayed] = useState(latest)
+  const [readyVenueRun, setReadyVenueRun] = useState<string | null>(null)
+  const venue = latest.kind === 'venue' ? latest : null
+  const next = venue && venue.venueRun !== readyVenueRun ? venue.intro : latest
+  const [displayed, setDisplayed] = useState(next)
   useEffect(() => {
-    if (projectionContentKey(displayed) === projectionContentKey(latest)) {
+    if (projectionContentKey(displayed) === projectionContentKey(next)) {
       return
     }
-    const id = setTimeout(() => setDisplayed(latest), MONITOR_REVEAL_FADE_MS)
+    const id = setTimeout(() => setDisplayed(next), MONITOR_REVEAL_FADE_MS)
     return () => clearTimeout(id)
-  }, [displayed, latest])
+  }, [displayed, next])
   const coverOpaque =
-    projectionContentKey(displayed) !== projectionContentKey(latest)
+    projectionContentKey(displayed) !== projectionContentKey(next)
+  const screen = coverOpaque ? displayed : next
+  const venueVisible =
+    screen.kind === 'venue' && screen.venueRun === venue?.venueRun
+  const backdrop =
+    screen.kind === 'venue' ? (venueVisible ? null : screen.intro) : screen
 
   // The native title describes what the venue screen shows — the
   // project's name while a session is on stage (简介 or monitor, #130),
@@ -578,14 +619,14 @@ function ProjectionStage({
 
   return (
     <>
-      {displayed.kind === 'monitor' ? (
+      {backdrop?.kind === 'monitor' ? (
         <ProjectionMonitor
-          content={displayed}
+          content={backdrop}
           zoom={monitorZoom}
           reloadNonce={reloadNonce}
           onZoomOwnership={onZoomOwnership}
         />
-      ) : displayed.kind === 'intro' ? (
+      ) : backdrop?.kind === 'intro' ? (
         /* The 简介 zooms by its OWN mechanisms (see ProjectionIntro) —
            NOT the monitor's inverse-sized transform frame: the cover's
            cq-proportional layout SELF-COMPENSATES such a frame (the
@@ -594,9 +635,18 @@ function ProjectionStage({
            rasterization blurs; user report), so the intro scales its
            CONTENT BOX instead — real layout, crisp text at every step.
            投影待机 stays unscaled — it is a fixed standby layout. */
-        <ProjectionIntro content={displayed} zoom={zoom} />
-      ) : (
+        <ProjectionIntro content={backdrop} zoom={zoom} />
+      ) : backdrop?.kind === 'standby' ? (
         <ProjectionStandby />
+      ) : null}
+      {venue && (
+        <ProjectionVenue
+          key={projectionContentKey(venue)}
+          content={venue}
+          visible={venueVisible}
+          zoom={zoom}
+          onReady={setReadyVenueRun}
+        />
       )}
       {/* The content cross-fade cover (the StopCover language: fade in
           over the outgoing screen, swap, fade out). */}
@@ -623,6 +673,8 @@ export function ProjectionApp({
 }) {
   const { i18n } = useTranslation()
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null)
+  const [presentation, setPresentation] =
+    useState<ProjectionWindowState | null>(null)
   const [restoreFailed, setRestoreFailed] = useState(false)
   const revealRef = useRef(false)
 
@@ -651,6 +703,37 @@ export function ProjectionApp({
       },
     })
     return () => mirror.dispose()
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    const request = () => {
+      if (!disposed) void requestProjectionState().catch(() => undefined)
+    }
+    const listener = onProjectionState(state => {
+      if (!disposed) {
+        setPresentation(current =>
+          current &&
+          (current.publisherStartedAt > state.publisherStartedAt ||
+            (current.publisherStartedAt === state.publisherStartedAt &&
+              current.revision >= state.revision))
+            ? current
+            : state
+        )
+      }
+    })
+    void listener.then(request).catch(() => undefined)
+    const visibility = () => {
+      if (!document.hidden) void listener.then(request).catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('focus', visibility)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('focus', visibility)
+      void listener.then(off => off()).catch(() => undefined)
+    }
   }, [])
 
   // Live-follow the main window's language and Appearance theme —
@@ -723,12 +806,21 @@ export function ProjectionApp({
 
   // `restoreFailed`: the initial fetch answered with an error — a
   // themed standby screen, not an empty window.
-  const latest =
+  const local =
     snapshot === null
       ? restoreFailed
         ? ({ kind: 'standby' } as const)
         : null
-      : projectionContent(snapshot)
+      : projectionContent(
+          snapshot,
+          presentation?.role === 'host' ? presentation : undefined
+        )
+  const latest =
+    presentation?.role === 'client'
+      ? clientProjectionContent(presentation.source, presentation.venueRun)
+      : presentation && presentation.role === null
+        ? ({ kind: 'standby' } as const)
+        : local
 
   return (
     <div
@@ -737,8 +829,17 @@ export function ProjectionApp({
     >
       {latest !== null && (
         <ProjectionStage
+          key={
+            presentation?.role === 'client'
+              ? `client:${presentation.source?.key ?? ''}`
+              : (presentation?.role ?? 'host')
+          }
           latest={latest}
-          projectName={snapshot?.projectName ?? null}
+          projectName={
+            presentation?.role === 'client'
+              ? (presentation.source?.projectName ?? null)
+              : (snapshot?.projectName ?? null)
+          }
           zoom={zoom}
           // #135 (§14): a page-owned monitor steps the App's frame
           // aside — the page's own zoom starts from an unscaled
@@ -749,6 +850,9 @@ export function ProjectionApp({
           onZoomOwnership={setPageOwnsZoom}
           reloadNonce={reloadNonce}
         />
+      )}
+      {presentation?.invitation && (
+        <ProjectionQr invitation={presentation.invitation} />
       )}
     </div>
   )

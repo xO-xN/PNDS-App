@@ -1,6 +1,7 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
+  folderTab,
   render,
   screen,
   act,
@@ -131,7 +132,7 @@ function pressCmdDigit(digit: string) {
 }
 
 /**
- * v1.1.2 T2 (issue #6): the Cmd keyboard layer — number badges, Cmd+1..9
+ * v1.1.2 T2 (issue #6): the Cmd keyboard layer — Cmd+1..9
  * selection through the unified entry, and the running-state sidebar peek.
  * The listener is registered by AppShell, so every test mounts the shell.
  */
@@ -188,14 +189,15 @@ describe('Cmd keyboard layer (v1.1.2)', () => {
     expect(frameKey.defaultPrevented).toBe(false)
     expect(commands.preflightProject).not.toHaveBeenCalled()
     fireEvent.mouseEnter(screen.getByTestId('sidebar-popover'))
-    const home = screen.getByRole('tab', { name: 'Home' })
-    const utilities = screen.getByRole('tab', { name: 'Utilities' })
+    const home = folderTab('Home')
+    const utilities = folderTab('Utilities')
     fireEvent.keyDown(home, { key: 'ArrowDown' })
     fireEvent.keyDown(home, { key: 'ArrowRight' })
-    expect(utilities).not.toHaveFocus()
-    expect(home).toHaveAttribute('aria-selected', 'true')
-    expect(utilities).toHaveAttribute('aria-selected', 'false')
-    expect(useProjectStore.getState().activeFolderId).toBeNull()
+    expect(utilities).toHaveFocus()
+    expect(home).toHaveAttribute('aria-selected', 'false')
+    expect(utilities).toHaveAttribute('aria-selected', 'true')
+    expect(useProjectStore.getState().activeFolderId).toBe('utilities')
+    fireEvent.keyDown(utilities, { key: 'Home' })
     expect(commands.preflightProject).not.toHaveBeenCalled()
   })
 
@@ -216,46 +218,32 @@ describe('Cmd keyboard layer (v1.1.2)', () => {
     expect(commands.stopProject).not.toHaveBeenCalled()
   })
 
-  describe('number badges', () => {
-    it('badges the first nine visible projects while Cmd is held', () => {
-      useProjectStore.setState({ recentProjectPaths: TEN_PATHS })
-      render(<AppShell />)
-
-      pressCmd()
-      const badges = screen.getAllByTestId('project-number-badge')
-      expect(badges).toHaveLength(9)
-      expect(badges.map(b => b.textContent)).toEqual([
-        '1',
-        '2',
-        '3',
-        '4',
-        '5',
-        '6',
-        '7',
-        '8',
-        '9',
-      ])
-
-      releaseCmd()
-      expect(
-        screen.queryByTestId('project-number-badge')
-      ).not.toBeInTheDocument()
-    })
-
-    it('never badges a project that sits inside a folder (flat list)', () => {
-      useProjectStore.setState({ recentProjectPaths: TEN_PATHS })
-      const store = useProjectStore.getState()
-      const id = createFolderOrFail('Set list')
-      const groupedPath = TEN_PATHS[9]
-      if (!groupedPath) throw new Error('Expected a grouped path')
-      store.moveProjectToFolder(id, groupedPath)
-
-      render(<AppShell />)
-      pressCmd()
-
-      // Ten trusted projects, one grouped: nine ungrouped cards, all badged.
-      expect(screen.getAllByTestId('project-number-badge')).toHaveLength(9)
-    })
+  it('keeps the same numbered cards and trailing controls while Command is held', () => {
+    useProjectStore.setState({ recentProjectPaths: TEN_PATHS })
+    render(<AppShell />)
+    const cards = screen.getAllByTestId('project-entry')
+    const ordinals = screen.getAllByTestId('project-order-number')
+    expect(ordinals.map(node => node.textContent)).toEqual([
+      '01',
+      '02',
+      '03',
+      '04',
+      '05',
+      '06',
+      '07',
+      '08',
+      '09',
+      '10',
+    ])
+    const trailingControls = cards.map(card => card.lastElementChild)
+    pressCmd()
+    expect(screen.queryByTestId('project-number-badge')).not.toBeInTheDocument()
+    for (const [index, card] of cards.entries()) {
+      expect(card.lastElementChild).toBe(trailingControls[index])
+      expect(card.querySelector('.desktop-project-index')).toBe(ordinals[index])
+    }
+    releaseCmd()
+    expect(cards.map(card => card.lastElementChild)).toEqual(trailingControls)
   })
 
   describe('Cmd+digit selection', () => {
@@ -352,7 +340,7 @@ describe('Cmd keyboard layer (v1.1.2)', () => {
   })
 
   describe('Cmd stuck-state self-heal (v1.3.5 #106)', () => {
-    it('a pointer move reporting Meta up heals the stuck hold — badges clear', () => {
+    it('a pointer move reporting Meta up heals the stuck hold', () => {
       useProjectStore.setState({ recentProjectPaths: TEN_PATHS })
       render(<AppShell />)
 
@@ -365,9 +353,6 @@ describe('Cmd keyboard layer (v1.1.2)', () => {
       fireEvent.mouseMove(window, { metaKey: false })
 
       expect(useKeyboardStore.getState().commandKeyPressed).toBe(false)
-      expect(
-        screen.queryByTestId('project-number-badge')
-      ).not.toBeInTheDocument()
     })
 
     it('a pointer press reporting Meta up heals the stuck hold', () => {
@@ -611,23 +596,20 @@ describe('Cmd keyboard layer (v1.1.2)', () => {
     it('lets the global chord switch once from a focused selector and keeps focus on the new view', () => {
       const [gig, archives] = seedFolderRow()
       render(<AppShell />)
-      const home = screen.getByRole('tab', { name: 'Home' })
+      const home = folderTab('Home')
       act(() => home.focus())
       fireEvent.keyDown(home, { key: 'ArrowRight', metaKey: true })
       expect(useProjectStore.getState().activeFolderId).toBe(gig)
-      const current = screen.getByRole('tab', { name: 'Gig' })
+      const current = folderTab('Gig')
       expect(current).toHaveFocus()
       expect(
         within(screen.getByTestId('sidebar')).getByRole('heading', {
           name: 'Gig',
         })
       ).toBeVisible()
-      fireEvent.keyDown(current, { key: 'ArrowRight' })
-      expect(current).toHaveFocus()
-      expect(useProjectStore.getState().activeFolderId).toBe(gig)
       fireEvent.keyDown(current, { key: 'ArrowRight', metaKey: true })
       expect(useProjectStore.getState().activeFolderId).toBe(archives)
-      expect(screen.getByRole('tab', { name: 'Archives' })).toHaveFocus()
+      expect(folderTab('Archives')).toHaveFocus()
       expect(commands.preflightProject).not.toHaveBeenCalled()
       expect(commands.startProject).not.toHaveBeenCalled()
       expect(commands.stopProject).not.toHaveBeenCalled()

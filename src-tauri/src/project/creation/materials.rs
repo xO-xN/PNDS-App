@@ -13,7 +13,11 @@ pub(super) use media::{
 };
 #[cfg(target_os = "macos")]
 pub(crate) use media::{is_pending_audio_source, prepare_audio_import};
-pub use media::{CreationPendingMedia, ImportedCreationResource, PendingMediaRemoval};
+pub use media::{
+    list_cli_pending_media, submit_media_integration, CreationPendingMedia,
+    ImportedCreationResource, MediaIntegrationPlan, MediaIntegrationSubmission,
+    PendingMediaRemoval,
+};
 
 const COLLECTION_BYTES: u64 = 8 * 1024 * 1024;
 const MATERIAL_COUNT: usize = 64;

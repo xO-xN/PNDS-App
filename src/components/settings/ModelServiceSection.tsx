@@ -17,6 +17,7 @@ import { TooltipHint } from '@/components/ui/tooltip'
 import { SectionTitle } from './SectionTitle'
 import { SettingsField } from './SettingsField'
 import { SettingsGroup } from './SettingsGroup'
+import { blurOnEnter } from './blur-on-enter'
 import './model-service-settings.css'
 
 // A settings dialog can close while a native command is pending. Keep the
@@ -374,8 +375,21 @@ export function ModelServiceSection() {
           event.preventDefault()
           runOperation(save)
         }}
+        onKeyDown={blurOnEnter}
         onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+          const next = event.relatedTarget
+          // Let the explicit removal confirm or cancel any pending credential edit.
+          if (
+            next &&
+            (next === removeKeyButton.current ||
+              next === removeConfigButton.current ||
+              confirmationPanel.current?.contains(next))
+          )
+            return
+          if (
+            event.target instanceof HTMLInputElement ||
+            !event.currentTarget.contains(next)
+          )
             flushAutosave()
         }}
       >
@@ -590,6 +604,7 @@ export function ModelServiceSection() {
                   variant="ghost"
                   className="model-service-remove-key"
                   disabled={hasKey === false}
+                  onPointerDown={event => event.preventDefault()}
                   onClick={() => setConfirmation('key')}
                 >
                   {t('settings.modelService.removeKey')}
@@ -690,6 +705,7 @@ export function ModelServiceSection() {
                 variant="outline"
                 className="model-service-danger"
                 disabled={!configured}
+                onPointerDown={event => event.preventDefault()}
                 onClick={() => setConfirmation('config')}
               >
                 {t('settings.modelService.removeConfig')}

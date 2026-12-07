@@ -93,7 +93,11 @@ describe('AudioSection output device (#58)', () => {
       preflightStatus: 'ready',
       preflightError: null,
     })
-    useSettingsStore.setState({ sampleRateSetting: 48000 })
+    useSettingsStore.setState({
+      sampleRateSetting: 48000,
+      inputDeviceUid: null,
+      outputDeviceUid: null,
+    })
     useCreationStore.setState({ active: false })
     useSessionStore.getState().resetSession()
     useSessionStore.setState({
@@ -101,6 +105,69 @@ describe('AudioSection output device (#58)', () => {
       latestSnapshot: null,
     })
   })
+
+  it('saves the independently selected input by UID and can turn it off', async () => {
+    const user = userEvent.setup()
+    vi.mocked(commands.listInputDevices).mockResolvedValue({
+      status: 'ok',
+      data: [
+        { uid: 'mic-uid', name: 'USB microphone', maxInputChannels: 2 },
+        { uid: 'other-mic-uid', name: 'USB microphone', maxInputChannels: 2 },
+        { uid: 'low-rate-mic', name: 'Other microphone', maxInputChannels: 0 },
+      ],
+    })
+    render(<AudioSection section="audio" />)
+    const select = screen.getByRole('combobox', { name: /input device/i })
+    expect(select).toHaveTextContent('Off')
+    await user.click(select)
+    expect(
+      await screen.findByRole('option', { name: /Other microphone/ })
+    ).toHaveAttribute('aria-disabled', 'true')
+    await user.click(
+      screen.getByRole('option', { name: /USB microphone · mic-uid/ })
+    )
+    await waitFor(() => expect(select).toHaveTextContent('USB microphone'))
+    expect(commands.savePreferences).toHaveBeenCalledWith(
+      expect.objectContaining({ inputDeviceUid: 'mic-uid' })
+    )
+    expect(
+      screen.getByRole('combobox', { name: /output device/i })
+    ).toHaveTextContent('System default')
+    await user.click(select)
+    await user.click(screen.getByRole('option', { name: 'Off' }))
+    await waitFor(() => expect(select).toHaveTextContent('Off'))
+    expect(commands.savePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ inputDeviceUid: null })
+    )
+  })
+
+  it.each([0, 2])(
+    'prompts to restart only when the running score requests input (%s channels)',
+    async requestedAudioInputChannels => {
+      const user = userEvent.setup()
+      vi.mocked(commands.listInputDevices).mockResolvedValue({
+        status: 'ok',
+        data: [{ uid: 'mic-uid', name: 'USB microphone', maxInputChannels: 2 }],
+      })
+      await applyAudio({
+        outputDevice: 'Mac mini Speakers',
+        requestedAudioInputChannels,
+      })
+      render(<AudioSection section="audio" compact />)
+      const select = screen.getByRole('combobox', { name: /input device/i })
+      await user.click(select)
+      await user.click(
+        await screen.findByRole('option', { name: /USB microphone/ })
+      )
+      await waitFor(() => expect(select).toHaveTextContent('USB microphone'))
+      expect(useSessionStore.getState().pendingChanges).toBe(
+        requestedAudioInputChannels > 0
+      )
+      expect(screen.queryByText('(Restart to apply)') !== null).toBe(
+        requestedAudioInputChannels > 0
+      )
+    }
+  )
 
   it('marks a 16ch project’s 2ch device as greyed-but-selectable with the red loss text (§6.3)', async () => {
     const user = userEvent.setup()
@@ -366,7 +433,7 @@ describe('AudioSection output device (#58)', () => {
       expect(within(section).getByLabelText('Sample rate')).toBeEnabled()
   })
 
-  it('shows applied audio separately from the compact next-start controls', async () => {
+  it('places the compact restart hint before the selected device inside its dropdown', async () => {
     await applyAudio()
     useSettingsStore.setState({ sampleRateSetting: 96000 })
     const { container } = render(
@@ -380,17 +447,12 @@ describe('AudioSection output device (#58)', () => {
     if (!(compact instanceof HTMLElement))
       throw new Error('Missing compact Audio section')
     expect(compact).toHaveAccessibleName('Audio')
-    expect(within(compact).getAllByRole('combobox')).toHaveLength(2)
+    expect(within(compact).getAllByRole('combobox')).toHaveLength(3)
     expect(within(compact).getByLabelText('Output device')).toBeEnabled()
     expect(within(compact).getByLabelText('Sample rate')).toHaveTextContent(
       '96 kHz'
     )
-    const labels = within(compact).getAllByRole('term')
-    expect(labels[0]).toHaveTextContent('Applied output device')
-    expect(labels[1]).toHaveTextContent('Applied sample rate')
-    const values = within(compact).getAllByRole('definition')
-    expect(values[0]).toHaveTextContent('BlackHole 16ch')
-    expect(values[1]).toHaveTextContent('48 kHz')
+    expect(within(compact).queryAllByRole('term')).toHaveLength(0)
     expect(within(compact).queryByRole('heading')).not.toBeInTheDocument()
     expect(
       compact.querySelector('.settings-runtime, .settings-field-difference')
@@ -398,21 +460,38 @@ describe('AudioSection output device (#58)', () => {
     expect(
       within(compact).queryByTestId('device-insufficient-hint')
     ).not.toBeInTheDocument()
-    expect(within(compact).getByLabelText('Output device')).not.toHaveAttribute(
-      'aria-describedby'
+    const device = within(compact).getByLabelText('Output device')
+    const status = within(device).getByText('(Restart to apply)')
+    expect(status.nextElementSibling).toBe(
+      within(device).getByText(/^System default/)
     )
-    expect(within(compact).getByLabelText('Sample rate')).not.toHaveAttribute(
-      'aria-describedby'
-    )
+    expect(device).toHaveAccessibleDescription('(Restart to apply)')
+    expect(
+      within(compact).getByLabelText('Sample rate')
+    ).toHaveAccessibleDescription('(Restart to apply)')
     expect(screen.getByRole('heading', { name: 'Audio' })).toBeVisible()
     expect(screen.getByText('Currently using BlackHole 16ch')).toBeVisible()
     expect(screen.getByText('Currently using 48 kHz')).toBeVisible()
     expect(
-      screen.getAllByText('Changes apply at the next project start.')
-    ).toHaveLength(2)
+      within(compact).queryByText('Changes apply at the next project start.')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Changes apply at the next project start.')
+    ).toBeVisible()
 
-    act(() => useSessionStore.setState({ sessionStatus: 'stopping' }))
-    expect(within(compact).queryByRole('definition')).not.toBeInTheDocument()
+    const language = i18n.language
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('zh-CN')
+      })
+      expect(within(device).getByText('（待重启）').nextElementSibling).toBe(
+        within(device).getByText(/^系统默认/)
+      )
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage(language)
+      })
+    }
   })
 
   it('preserves real device and rate saving in the compact section without restarting audio', async () => {
@@ -422,10 +501,13 @@ describe('AudioSection output device (#58)', () => {
     ])
     render(<AudioSection section="audio" compact />)
     const user = userEvent.setup()
-    await user.click(screen.getByLabelText('Output device'))
+    const restartHint = await screen.findByText('(Restart to apply)')
+    expect(restartHint).toBeVisible()
+    await user.click(restartHint)
     await user.click(
       await screen.findByRole('option', { name: /BlackHole 16ch/ })
     )
+    expect(screen.queryByText('(Restart to apply)')).not.toBeInTheDocument()
     await user.click(screen.getByLabelText('Sample rate'))
     await user.click(await screen.findByRole('option', { name: '96 kHz' }))
     await waitFor(() => {
@@ -442,9 +524,17 @@ describe('AudioSection output device (#58)', () => {
     expect(useSessionStore.getState().pendingChanges).toBe(true)
     expect(commands.startProject).not.toHaveBeenCalled()
     expect(commands.stopProject).not.toHaveBeenCalled()
-    const values = screen.getAllByRole('definition')
-    expect(values[0]).toHaveTextContent('BlackHole 16ch')
-    expect(values[1]).toHaveTextContent('48 kHz')
+    expect(screen.getByLabelText('Output device')).toHaveTextContent(
+      'BlackHole 16ch'
+    )
+    expect(screen.getByLabelText('Sample rate')).toHaveTextContent('96 kHz')
+    expect(screen.getByText('(Restart to apply)')).toBeVisible()
+    act(() =>
+      useSessionStore.setState({
+        latestSnapshot: { ...applied, appliedSampleRate: 96000 },
+      })
+    )
+    expect(screen.queryByText('(Restart to apply)')).not.toBeInTheDocument()
   })
 
   it('an enumeration failure leaves a safe empty list — Load is never gated by it', async () => {

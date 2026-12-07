@@ -22,7 +22,7 @@ use tauri::{AppHandle, Manager};
 
 static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2);
 
-const PROBE: &str = "JSON.stringify({token:globalThis.fixtureToken,timeOrigin:performance.timeOrigin,ticks:globalThis.fixtureTicks,keys:globalThis.fixtureKeys,presses:globalThis.fixturePresses,viewportWidth:innerWidth,hidden:document.hidden,visibility:document.visibilityState,now:performance.now(),claim:localStorage.getItem('fixture-claim'),prepared:!!globalThis.PNDS_PARTICIPATION?.preparation})";
+const PROBE: &str = "JSON.stringify({token:globalThis.fixtureToken,timeOrigin:performance.timeOrigin,ticks:globalThis.fixtureTicks,keys:globalThis.fixtureKeys,presses:globalThis.fixturePresses,viewportWidth:innerWidth,hidden:document.hidden,visibility:document.visibilityState,now:performance.now(),claim:localStorage.getItem('fixture-claim'),prepared:!!globalThis.PNDS_PARTICIPATION?.preparation,theme:globalThis.fixtureTheme??null})";
 fn project(parent: &Path, name: &str, broken: bool) -> PathBuf {
     let mut access = CreationAccess::default();
     let protection = Protection::default();
@@ -35,6 +35,7 @@ fn project(parent: &Path, name: &str, broken: bool) -> PathBuf {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: Some(AudioMode::None),
                 git_name: None,
                 git_email: None,
             },
@@ -59,7 +60,7 @@ fn write_page(root: &Path, broken: bool) {
         "setTimeout(() => participation?.reportPrepared(), 600)"
     };
     let source = source.replace(ready, &format!("if (state.joined) {preparation}"));
-    let instrumentation = "globalThis.fixtureToken=crypto.randomUUID();globalThis.fixtureTicks=0;globalThis.fixtureKeys=0;globalThis.fixturePresses=0;setInterval(()=>globalThis.fixtureTicks++,10);addEventListener('keydown',event=>{if(event.key==='x')globalThis.fixtureKeys++});addEventListener('pointerdown',()=>globalThis.fixturePresses++);";
+    let instrumentation = "globalThis.fixtureToken=crypto.randomUUID();globalThis.fixtureTicks=0;globalThis.fixtureKeys=0;globalThis.fixturePresses=0;setInterval(()=>globalThis.fixtureTicks++,10);addEventListener('keydown',event=>{if(event.key==='x')globalThis.fixtureKeys++});addEventListener('pointerdown',()=>globalThis.fixturePresses++);addEventListener('message',event=>{if(event.data?.type==='pnds:theme'&&event.data.version===1)globalThis.fixtureTheme={name:event.data.theme,accent:event.data.palette.accent,origin:event.origin}});";
     std::fs::write(
         root.join("public/performer.js"),
         format!("{instrumentation}\n{source}"),
@@ -105,6 +106,18 @@ async fn probe(app: &AppHandle, staged: bool) -> Value {
         .await
         .unwrap()
 }
+
+async fn post_theme(app: &AppHandle, page_url: &str, request: f64, name: &str, accent: &str) {
+    client_score_view::post_theme(
+        app.clone(),
+        page_url.into(),
+        request,
+        json!({"type":"pnds:theme","version":1,"theme":name,"palette":{"accent":accent}}),
+    )
+    .await
+    .unwrap();
+}
+
 async fn wait_staged(app: &AppHandle) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -132,6 +145,7 @@ fn score_bounds(sidebar: Option<ClientScoreSidebar>) -> ClientScoreBounds {
         viewport_height: 480.0,
         sidebar,
         toast: None,
+        block_input: false,
     }
 }
 async fn show(app: &AppHandle, page_url: String, request: f64) {
@@ -339,6 +353,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     let first_url = first.page_url.unwrap();
     let old_source = client.view_target().unwrap().proxy_address;
     show(&app, first_url.clone(), 1.0).await;
+    post_theme(&app, &first_url, 1.0, "sand", "#93622e").await;
     let initial = probe(&app, false).await;
     eprintln!("initial native probe: {initial}");
     assert_eq!(
@@ -346,6 +361,19 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         "score must be visible for foreground continuity acceptance"
     );
     assert_eq!(initial["prepared"], true);
+    assert_eq!(initial["theme"]["name"], "sand");
+    assert_eq!(initial["theme"]["accent"], "#93622e");
+    let origin = tauri::Url::parse(&first_url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    assert_eq!(initial["theme"]["origin"], origin);
+    post_theme(&app, &first_url, 3.0, "stage", "#a9c4b8").await;
+    post_theme(&app, &first_url, 2.0, "pond", "#1476cc").await;
+    let rethemed = probe(&app, false).await;
+    preserved(&initial, &rethemed);
+    assert_eq!(rethemed["theme"]["name"], "stage");
+    assert_eq!(rethemed["theme"]["accent"], "#a9c4b8");
     client_score_view::fixture_evaluate(
         app.clone(),
         false,
@@ -428,6 +456,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     let next = client.enter(&client_data, candidate).await.unwrap();
     assert_eq!(next.phase, ClientPhase::Open, "{next:?}");
     show(&app, next.page_url.unwrap(), 2.0).await;
+    post_theme(&app, &first_url, 4.0, "brutal", "#ff5722").await;
     let retired_source = reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("http://{old_source}")).unwrap())
@@ -441,6 +470,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     let second = probe(&app, false).await;
     assert_ne!(second["token"], initial["token"]);
     assert_eq!(second["claim"], Value::Null);
+    assert_eq!(second["theme"], Value::Null);
     client_score_view::fixture_key(app.clone()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(probe(&app, false).await["keys"], 1);
@@ -503,7 +533,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
             .await
             .is_err()
     );
-    json!({"result":"passed","host":"production SessionManager in independent MockRuntime App","client":"production ClientCoordinator + native stage/prepare/commit in Wry App","initial":initial,"sidebar":sidebar,"afterResourceFailure":after_failure,"afterCancellation":after_cancel,"second":second,"returned":returned,"afterCandidateRace":after_race,"sameProjectRestart":same_project_restart,"input":"real AppKit key events, old receives during preparation, candidate receives after handoff","fileSelection":"active A native file selection survives failed B preparation; explicit owner cancellation closes it","cleanup":"production _close/_isClosed and storage flush barriers completed; no active document after Leave","limits":["single executing macOS","no physical media capture","not signed installation or two-machine LAN"]})
+    json!({"result":"passed","host":"production SessionManager in independent MockRuntime App","client":"production ClientCoordinator + native stage/prepare/commit in Wry App","initial":initial,"afterThemeChange":rethemed,"sidebar":sidebar,"afterResourceFailure":after_failure,"afterCancellation":after_cancel,"second":second,"returned":returned,"afterCandidateRace":after_race,"sameProjectRestart":same_project_restart,"input":"real AppKit key events, old receives during preparation, candidate receives after handoff","fileSelection":"active A native file selection survives failed B preparation; explicit owner cancellation closes it","cleanup":"production _close/_isClosed and storage flush barriers completed; no active document after Leave","limits":["single executing macOS","no physical media capture","not signed installation or two-machine LAN"]})
 }
 pub fn run() {
     if let Some(frontend) = std::env::var_os("PNDS_PROJECT_TERMINAL_FIXTURE") {
@@ -515,6 +545,9 @@ pub fn run() {
     if let Some(frontend) = std::env::var_os("PNDS_APP_SHELL_FIXTURE") {
         return app_shell::run(frontend.into());
     }
+    let project_media = std::env::var_os("PNDS_PROJECT_MEDIA_FIXTURE").is_some();
+    let media_boot =
+        project_media.then(|| crate::test_timing::Span::start("project-media", "app.bootstrap"));
     let directory = tempfile::Builder::new()
         .prefix("pnds-native-entry-")
         .tempdir()
@@ -542,6 +575,7 @@ pub fn run() {
                 .unwrap() = Some(storage);
             let window = tauri::WebviewWindowBuilder::from_config(app, &window_config)?
                 .title("PNDS native entry fixture")
+                .visible(true)
                 .build()?;
             crate::window::configure_main_chrome(&window);
             crate::window::sync_corner_radius(&window, false);
@@ -573,6 +607,8 @@ pub fn run() {
                     Err(error) => {
                         eprintln!("native entry fixture failed: {error}");
                         if std::env::var_os("PNDS_PROJECT_MEDIA_FIXTURE").is_some() {
+                            let _timing =
+                                crate::test_timing::Span::start("project-media", "session.cleanup");
                             if let Err(cleanup) = handle.state::<SessionManager>().stop(&handle) {
                                 eprintln!("native project fixture cleanup failed: {cleanup}");
                             }
@@ -586,6 +622,13 @@ pub fn run() {
         })
         .build(context)
         .expect("native fixture App");
-    app.run(|_, _| {});
+    drop(media_boot);
+    let mut event_loop =
+        project_media.then(|| crate::test_timing::Span::start("project-media", "app.event_loop"));
+    app.run(move |_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            drop(event_loop.take());
+        }
+    });
     std::process::exit(EXIT_CODE.load(std::sync::atomic::Ordering::Acquire));
 }

@@ -19,6 +19,7 @@ async fn microphone_chat_adoption_runs_four_features_through_real_score_and_reco
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -133,7 +134,7 @@ async fn microphone_chat_adoption_runs_four_features_through_real_score_and_reco
             "<script src=\"./pnds-microphone.js\"></script>\n<script src=\"./performer.js\">",
         );
     write(&mut access, "public/performer.html", page);
-    let performer = fs::read_to_string(root.join("public/performer.js")).unwrap().replace("  globalThis.PNDS_PLAYER = player", "  globalThis.PNDS_PLAYER = player\n  globalThis.MICROPHONE_CONTROLS = PNDSMicrophone.mountMicrophoneControls({ player, container: document.querySelector('main'), canSend: () => recordingMode !== 'playback' })");
+    let performer = fs::read_to_string(root.join("public/performer.js")).unwrap().replace("  globalThis.PNDS_PLAYER = player", "  globalThis.PNDS_PLAYER = player\n  globalThis.MICROPHONE_CONTROLS = PNDSMicrophone.mountMicrophoneControls({ player, container: document.querySelector('main'), canSend: () => liveInputAllowed })");
     write(&mut access, "public/performer.js", performer);
     let monitor = fs::read_to_string(root.join("public/monitor.js")).unwrap();
     write(
@@ -158,7 +159,7 @@ async fn microphone_chat_adoption_runs_four_features_through_real_score_and_reco
     let mut command = Command::new(crate::project::session::node_binary_path().unwrap());
     command
         .current_dir(root)
-        .args(["server.js", "--audio-mode", "none"])
+        .args(["server.js", "--preview-score"])
         .env_clear()
         .env(
             "PNDS_SHARED_LIBRARIES",

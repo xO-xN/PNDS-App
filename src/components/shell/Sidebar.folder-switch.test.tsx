@@ -1,5 +1,7 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import {
+  folderTab,
+  openFolderPicker,
   act,
   fireEvent,
   render,
@@ -59,11 +61,10 @@ describe('folder tab integration (#153)', () => {
       }))
     )
     render(<Sidebar variant="static" />)
+    openFolderPicker()
     const tabs = screen.getAllByRole('tab')
     expect(tabs).toHaveLength(42) // Home, 40 folders, Utilities.
-    expect(screen.getByRole('tablist')).toContainElement(
-      screen.getByRole('tab', { name: 'Set 39' })
-    )
+    expect(screen.getByRole('tablist')).toContainElement(folderTab('Set 39'))
     expect(tabs[0]).toHaveAccessibleName('Home')
     expect(tabs.at(-1)).toHaveAccessibleName('Utilities')
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
@@ -143,8 +144,8 @@ describe('folder tab integration (#153)', () => {
   it('returns keyboard focus to a usable folder tab after canceling or confirming deletion', async () => {
     const user = userEvent.setup()
     render(<Sidebar variant="static" />)
-    const home = screen.getByRole('tab', { name: 'Home' })
-    const finale = screen.getByRole('tab', { name: 'Finale' })
+    const home = folderTab('Home')
+    const finale = folderTab('Finale')
     act(() => finale.focus())
     await user.keyboard('{ContextMenu}')
     await user.click(
@@ -159,7 +160,7 @@ describe('folder tab integration (#153)', () => {
     )
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(home).toHaveFocus())
-    expect(screen.getByRole('tab', { name: 'Home' })).toBe(home)
+    expect(folderTab('Home')).toBe(home)
     expect(
       screen.queryByRole('tab', { name: 'Finale' })
     ).not.toBeInTheDocument()
@@ -171,8 +172,8 @@ describe('folder tab integration (#153)', () => {
     await i18n.changeLanguage('zh-CN')
     render(<Sidebar variant="static" />)
     await selectFolderInPicker('工具')
-    expect(screen.getByRole('tab', { name: '主页' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Opening' })).toBeInTheDocument()
+    expect(folderTab('主页')).toBeInTheDocument()
+    expect(folderTab('Opening')).toBeInTheDocument()
     await selectFolderInPicker('Opening')
     expect(screen.getByRole('heading', { name: 'Opening' })).toBeVisible()
     expect(useProjectStore.getState().projectFolders.at(-1)?.name).toBe(
@@ -185,8 +186,8 @@ describe('folder tab integration (#153)', () => {
     theme => {
       useSettingsStore.setState({ colorThemeSetting: theme })
       render(<Sidebar variant="static" />)
-      expect(screen.getByRole('tab', { name: 'Home' })).toBeEnabled()
-      expect(screen.getByRole('tab', { name: 'Utilities' })).toBeEnabled()
+      expect(folderTab('Home')).toBeEnabled()
+      expect(folderTab('Utilities')).toBeEnabled()
       expect(screen.getByTestId('project-list-scroll')).not.toContainElement(
         screen.getByTestId('folder-switch')
       )

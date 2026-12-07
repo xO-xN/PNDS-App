@@ -3,8 +3,9 @@ const { randomUUID } = require('node:crypto');
 const clone = value => JSON.parse(JSON.stringify(value));
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 160;
 
-function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, advance = () => {}, seed = null }) {
+function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, releasePlayback = null, advance = () => {}, seed = null }) {
   if (seed !== null && typeof seed !== 'function') throw new Error('Invalid recording live seed hook');
+  if (releasePlayback !== null && typeof releasePlayback !== 'function') throw new Error('Invalid playback release hook');
   const sources = new Map();
   const endedOperations = new Set();
   let active = null, lastEnded = null, queue = Promise.resolve();
@@ -22,6 +23,9 @@ function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, 
     return active.liveSourceId === sourceId ? active.livePerformerId : null;
   }
   function admitted(sourceId) {
+    if (active?.mode === 'playback') {
+      return active.livePlaybackReady && !active.fault && sources.get(sourceId)?.online === true;
+    }
     return !active || active.mode === 'record' || mappedId(sourceId) !== null;
   }
   function remember(sourceId) {
@@ -81,6 +85,7 @@ function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, 
       active = { operationId: body.operationId, mode: body.mode, startedAt: performance.now(),
         passId: body.mode === 'playback' ? null : body.livePassId ?? null, sourceIds: new Map(),
         liveSourceId: body.mode === 'overdub' ? recent : null, livePerformerId: body.livePerformerId,
+        livePlaybackReady: false,
         performers: new Map(), events: [], sequence: 0, drivenSequences: new Set(), drivenElapsed: 0 };
       try {
         const initialState = body.mode === 'record' ? clone(snapshot()) : clone(body.initialState);
@@ -88,6 +93,7 @@ function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, 
           for (const [id, source] of sources) if (source.online) remember(id);
         } else {
           await restore(initialState, clone(body.replayPerformers), active.liveSourceId);
+          if (body.mode === 'playback') active.livePlaybackReady = releasePlayback !== null;
           if (body.mode === 'overdub' && active.passId) {
             active.captureAt = 0;
             for (const [id, source] of sources) if (source.online) {
@@ -157,7 +163,13 @@ function createRecordingAdapter({ adapterId, snapshot, restore, apply, release, 
       const response = result(Number.isSafeInteger(body.afterSequence) ? body.afterSequence : 0);
       response.elapsedMs = boundary;
       const faultWasReported = active.faultReported;
-      try { if (body.release || active.fault) await release(); }
+      try {
+        if (active.fault) await release();
+        else if (body.release) {
+          if (active.mode === 'playback' && releasePlayback) await releasePlayback();
+          else await release();
+        }
+      }
       catch (error) { reportFault(error); active.faultReported = true; throw error; }
       const fault = active.fault;
       endedOperations.add(active.operationId);

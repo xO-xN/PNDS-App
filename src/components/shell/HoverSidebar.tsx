@@ -2,7 +2,13 @@ import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useClientParticipationStore } from '@/store/client-participation-store'
 import { ParticipationSidebar } from './ClientParticipation'
 import { HostNodeSetupSidebar } from './HostNodeSetup'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Sidebar } from './Sidebar'
 import { useSessionStore } from '@/store/session-store'
 import { useKeyboardStore } from '@/store/keyboard-store'
@@ -12,6 +18,7 @@ import { useSettingsStore } from '@/store/settings-store'
 import { useWindowStore } from '@/store/window-store'
 import { cn } from '@/lib/utils'
 import { syncNativeWindowControls } from '@/lib/native-window-controls'
+import { onPerformanceScoreClick } from '@/lib/performance-sidebar-input'
 import {
   clientSidebarRequested,
   useClientSidebarStore,
@@ -28,7 +35,13 @@ import {
  * Cmd is released — unless a dialog or settings popup is open, or the
  * pointer is still hovering, in which case it stays.
  */
-export function HoverSidebar({ held = false }: { held?: boolean }) {
+export function HoverSidebar({
+  held = false,
+  onVisibilityChange,
+}: {
+  held?: boolean
+  onVisibilityChange?: (visible: boolean) => void
+}) {
   const role = usePerformanceRoleStore(state => state.role)
   const roleMenuHeld = usePerformanceRoleStore(
     state => state.roleMenuOpen || state.roleSwitchPending
@@ -42,31 +55,52 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
     clientSidebarRequested(state.snapshot, clientSidebarChoice)
   )
   const panel = useRef<HTMLDivElement>(null)
-  const [hoverVisible, setHoverVisible] = useState(false)
+  const dismissingClientFromScore = useRef(false)
+  const [contentDismissed, setContentDismissed] = useState(false)
+  const [hoverTarget, setHoverTarget] = useState<'edge' | 'panel' | null>(null)
   const [settingHold, setSettingHold] = useState(false)
   const [pointerActive, setPointerActive] = useState(false)
   const [navigationFocusWithin, setNavigationFocusWithin] = useState(false)
+  const resetPointerHold = useEffectEvent(() => {
+    setHoverTarget(null)
+    setSettingHold(false)
+    setPointerActive(false)
+    setNavigationFocusWithin(false)
+  })
   useEffect(() => {
-    const resetPointerHold = () => {
-      setHoverVisible(false)
-      setSettingHold(false)
-      setPointerActive(false)
-      setNavigationFocusWithin(false)
-    }
     const offChoice = useClientSidebarStore.subscribe((next, previous) => {
       if (next.choice === previous.choice || next.choice?.pinned !== false)
         return
       resetPointerHold()
-      if (panel.current?.contains(document.activeElement))
+      if (
+        !dismissingClientFromScore.current &&
+        panel.current?.contains(document.activeElement)
+      )
         document.getElementById('client-host-sidebar-button')?.focus()
     })
     const offScore = useClientParticipationStore.subscribe((next, previous) => {
       const { pageUrl } = next.snapshot
-      if (pageUrl && pageUrl !== previous.snapshot.pageUrl) resetPointerHold()
+      if (pageUrl !== previous.snapshot.pageUrl) {
+        setContentDismissed(false)
+        if (pageUrl) resetPointerHold()
+      }
+    })
+    const offSelection = useProjectStore.subscribe((next, previous) => {
+      if (selectSelectedPath(next) !== selectSelectedPath(previous))
+        setContentDismissed(false)
+    })
+    const offKeyboard = useKeyboardStore.subscribe((next, previous) => {
+      if (
+        (next.commandKeyPressed && !previous.commandKeyPressed) ||
+        (next.projectSelectionRevealed && !previous.projectSelectionRevealed)
+      )
+        setContentDismissed(false)
     })
     return () => {
       offChoice()
       offScore()
+      offSelection()
+      offKeyboard()
     }
   }, [])
   useEffect(() => {
@@ -75,8 +109,7 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
     const releasePointer = (event: PointerEvent) => {
       setPointerActive(false)
       const rect = panel.current?.getBoundingClientRect()
-      // Folder drop targets extend to the right; after they disappear,
-      // pointer ownership must return to the physical sidebar bounds.
+      // A gesture released outside the sidebar also releases its hover hold.
       if (
         rect &&
         rect.width > 0 &&
@@ -86,17 +119,26 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
           event.clientY < rect.top ||
           event.clientY > rect.bottom)
       )
-        setHoverVisible(false)
+        setHoverTarget(null)
     }
     const releaseWindow = () => {
       setPointerActive(false)
       setSettingHold(false)
       setNavigationFocusWithin(false)
     }
+    const outsideNavigation = (event: Event) => {
+      if (
+        event.target instanceof Node &&
+        !panel.current?.contains(event.target)
+      )
+        setNavigationFocusWithin(false)
+    }
+    window.addEventListener('pointerdown', outsideNavigation, true)
     window.addEventListener('pointerup', releasePointer, true)
     window.addEventListener('pointercancel', releasePointer, true)
     window.addEventListener('blur', releaseWindow)
     return () => {
+      window.removeEventListener('pointerdown', outsideNavigation, true)
       window.removeEventListener('pointerup', releasePointer, true)
       window.removeEventListener('pointercancel', releasePointer, true)
       window.removeEventListener('blur', releaseWindow)
@@ -114,7 +156,7 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
   const status = useSessionStore(state => state.sessionStatus)
   const sessionProjectPath = useSessionStore(state => state.sessionProjectPath)
   const selectedPath = useProjectStore(selectSelectedPath)
-  const running = useSessionStore(state => state.sessionStatus === 'ready')
+  const running = status === 'ready'
   const operationPending = useSessionStore(state => state.commandPending)
   const settingsOpen = useSettingsStore(state => state.settingsOpen)
   const fullscreen = useWindowStore(state => state.fullscreen)
@@ -128,9 +170,15 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
   const modeConfirmation = useCreationStore(state => state.modePhase !== 'idle')
 
   useEffect(() => {
-    return useSessionStore.subscribe(state => {
+    return useSessionStore.subscribe((state, previous) => {
       if (state.commandPending || state.sessionStatus !== 'ready')
         setSettingHold(false)
+      if (
+        state.sessionStatus !== previous.sessionStatus ||
+        state.runId !== previous.runId ||
+        state.sessionProjectPath !== previous.sessionProjectPath
+      )
+        setContentDismissed(false)
     })
   }, [])
 
@@ -139,7 +187,7 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
       useWindowStore.subscribe((next, previous) => {
         if (next.fullscreen !== previous.fullscreen) {
           useKeyboardStore.getState().setProjectSelectionRevealed(false)
-          setHoverVisible(false)
+          setHoverTarget(null)
           setSettingHold(false)
           setPointerActive(false)
         }
@@ -150,25 +198,63 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
   const clientFocus = role === 'client' && clientPage
   const peeking = commandKeyPressed && (running || clientPage)
   const sidebarVisible =
-    (status === 'idle' && !clientPage) ||
-    status === 'error' ||
-    (role === 'host' && selectedPath !== sessionProjectPath) ||
+    (!contentDismissed &&
+      ((status === 'idle' && !clientPage) || status === 'error')) ||
     (role === 'client' && clientSidebarHeld) ||
     held ||
-    hoverVisible ||
-    settingHold ||
-    pointerActive ||
-    navigationFocusWithin ||
     popupOpen ||
     dialogOpen ||
     operationPending ||
     settingsOpen ||
     windowDialogOpen ||
-    peeking ||
-    projectSelectionRevealed ||
     renaming ||
     modeConfirmation ||
-    roleMenuHeld
+    roleMenuHeld ||
+    (!contentDismissed &&
+      ((role === 'host' && selectedPath !== sessionProjectPath) ||
+        hoverTarget !== null ||
+        settingHold ||
+        pointerActive ||
+        navigationFocusWithin ||
+        peeking ||
+        projectSelectionRevealed))
+
+  useLayoutEffect(
+    () => onVisibilityChange?.(sidebarVisible),
+    [onVisibilityChange, sidebarVisible]
+  )
+  const dismissFromScore = useEffectEvent(() => {
+    const hostRunning = role === 'host' && hostNamed && running
+    if (!sidebarVisible || !(clientFocus || hostRunning)) return
+    setContentDismissed(true)
+    resetPointerHold()
+    if (clientFocus && clientSidebarHeld) {
+      dismissingClientFromScore.current = true
+      try {
+        useClientSidebarStore.getState().setOpen(false)
+      } finally {
+        dismissingClientFromScore.current = false
+      }
+    }
+  })
+
+  useEffect(() => {
+    const offScoreClick = onPerformanceScoreClick(() => dismissFromScore())
+    const onContentClick = (event: MouseEvent) => {
+      if (
+        event.button === 0 &&
+        event.detail > 0 &&
+        event.target instanceof Element &&
+        event.target.closest('[data-performance-content]')
+      )
+        dismissFromScore()
+    }
+    window.addEventListener('click', onContentClick, true)
+    return () => {
+      offScoreClick()
+      window.removeEventListener('click', onContentClick, true)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     useClientSidebarStore
@@ -217,7 +303,13 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
         data-testid="sidebar-hover-zone"
         data-sidebar-hover-zone=""
         className="absolute -top-2 -bottom-2 start-0 z-40 w-3.5"
-        onMouseEnter={() => setHoverVisible(true)}
+        onMouseEnter={() => {
+          setContentDismissed(false)
+          setHoverTarget(target => target ?? 'edge')
+        }}
+        onMouseLeave={() =>
+          setHoverTarget(target => (target === 'edge' ? null : target))
+        }
       />
 
       {/* Floating sidebar: always mounted so the slide/fade animates both
@@ -233,20 +325,14 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
         onFocusCapture={event => {
           setNavigationFocusWithin(
             event.currentTarget.contains(event.target) &&
-              (clientFocus ||
-                !!event.target.closest(
-                  '.performance-role-navigation, [role="tablist"]'
-                ))
+              (clientFocus || !!event.target.closest('[role="tablist"]'))
           )
         }}
         onBlurCapture={event => {
           setNavigationFocusWithin(
             event.relatedTarget instanceof Element &&
               event.currentTarget.contains(event.relatedTarget) &&
-              (clientFocus ||
-                !!event.relatedTarget.closest(
-                  '.performance-role-navigation, [role="tablist"]'
-                ))
+              (clientFocus || !!event.relatedTarget.closest('[role="tablist"]'))
           )
         }}
         onKeyDown={event => {
@@ -264,9 +350,7 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
           )
             return
           event.preventDefault()
-          const client = useClientParticipationStore.getState()
-          if (client.snapshot.phase === 'connecting') void client.cancelEntry()
-          else useClientSidebarStore.getState().setOpen(false)
+          useClientSidebarStore.getState().setOpen(false)
         }}
         className={cn(
           'desktop-sidebar-overlay absolute start-3 top-3 z-50 transition-all duration-200 ease-out motion-reduce:transition-none',
@@ -277,34 +361,30 @@ export function HoverSidebar({ held = false }: { held?: boolean }) {
         // The ⌘-peek promise in the module doc: releasing ⌘ keeps the
         // sidebar while the pointer is inside it. The hover strip only
         // covers the left edge, so an entry straight into the popover
-        // (the ⌘-summoned case) must also latch hoverVisible — otherwise
+        // (the ⌘-summoned case) must also record panel hover — otherwise
         // releasing ⌘ retracts the sidebar under the pointer.
         onMouseEnter={event => {
           // React portals bubble through this tree, but their options
           // are physically outside the sidebar and must not latch hover.
           if (event.currentTarget.contains(event.target as Node))
-            setHoverVisible(true)
+            setHoverTarget('panel')
         }}
         // Pointer location is independent of portal/operation holds. A
         // hold ending must hide the panel if the pointer already left.
         onMouseLeave={() => {
-          setHoverVisible(false)
+          setHoverTarget(null)
           setSettingHold(false)
         }}
       >
         {role !== 'host' ? (
-          <ParticipationSidebar
-            onDeferCandidate={candidate =>
-              useClientSidebarStore.getState().setOpen(false, candidate)
-            }
-          />
+          <ParticipationSidebar />
         ) : !hostNamed && status === 'idle' ? (
           <HostNodeSetupSidebar />
         ) : (
           <Sidebar
             variant="overlay"
             visible={sidebarVisible}
-            onFolderSwipe={() => setHoverVisible(true)}
+            onFolderSwipe={() => setHoverTarget('panel')}
             onPopupOpenChange={setPopupOpen}
             onSettingCommitted={() => setSettingHold(true)}
             onDialogOpenChange={setDialogOpen}

@@ -1,4 +1,4 @@
-//! An isolated scsynth NRT read/write probe proves a saved WAV can load as a buffer.
+//! An isolated scsynth NRT read/write probe proves a saved sample can load as a buffer.
 use super::*;
 use crate::project::children::{ChildRegistry, ShutdownOutcome, SupervisedChild};
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
@@ -92,11 +92,11 @@ fn probe(
         .stderr(log);
     let registry = ChildRegistry::new(work.path().join("children"));
     let mut child = SupervisedChild::spawn_group(&registry, binary.to_string_lossy(), &mut command)
-        .map_err(|cause| format!("Cannot start the isolated scsynth WAV probe: {cause}"))?;
+        .map_err(|cause| format!("Cannot start the isolated scsynth sample probe ({cause})"))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
-            break Err("WAV sample probe cancelled or timed out".to_owned());
+            break Err("Sample probe cancelled or timed out".to_owned());
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -106,7 +106,7 @@ fn probe(
     };
     if child.shutdown(Duration::from_secs(2)) != ShutdownOutcome::Confirmed {
         let error = format!(
-            "Isolated scsynth WAV probe cleanup was not confirmed; retained {}",
+            "Isolated scsynth sample probe cleanup was not confirmed. Retained {}",
             work.keep().display()
         );
         report.cleanup.audio_confirmed = false;
@@ -126,7 +126,7 @@ fn probe(
         || fs::metadata(buffer_path).map_or(true, |metadata| metadata.len() <= 44)
     {
         return Err(format!(
-            "SuperCollider did not load and write the WAV buffer: {log}"
+            "SuperCollider did not produce a readable buffer from the sample. {log}"
         ));
     }
     Ok(())
@@ -150,7 +150,7 @@ pub(crate) fn inspect(
     let (Some(binary), Some(plugins)) = (binary, plugins) else {
         report.status = ControlledCheckStatus::NotExecuted;
         report.error =
-            Some("Bundled scsynth or its plugins are unavailable for the WAV buffer check".into());
+            Some("Bundled scsynth or its plugins are unavailable for the sample probe".into());
         return Ok(());
     };
     let mut verified = Vec::new();
@@ -190,10 +190,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn controlled_scsynth_sample_probe_loads_a_real_wav_and_rejects_an_invalid_wav() {
+    fn controlled_scsynth_sample_probe_loads_wav_aiff_and_flac() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("project");
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(root.join("supercollider")).unwrap();
         let mut wav = b"RIFF".to_vec();
         wav.extend(16_036_u32.to_le_bytes());
         wav.extend(b"WAVEfmt ");
@@ -209,8 +209,6 @@ mod tests {
         for _ in 0..8_000 {
             wav.extend(1000_i16.to_le_bytes());
         }
-        let sample = root.join("voice.wav");
-        fs::write(&sample, &wav).unwrap();
         let binary = crate::project::audio::scsynth_binary_path().unwrap();
         let plugins = crate::project::audio::plugins_dir().unwrap();
         let cancelled = AtomicBool::new(false);
@@ -220,8 +218,33 @@ mod tests {
             AudioMode::None,
             String::new(),
         );
-        probe(&root, &binary, &plugins, &sample, &cancelled, &mut report).unwrap();
-        fs::write(&sample, b"not a valid WAV").unwrap();
-        assert!(probe(&root, &binary, &plugins, &sample, &cancelled, &mut report).is_err());
+        let samples: [(&str, &[u8]); 4] = [
+            ("supercollider/voice.wav", &wav),
+            (
+                "supercollider/voice.AIF",
+                include_bytes!("../../../tests/fixtures/pending-audio/tone.aiff"),
+            ),
+            (
+                "supercollider/float.aiff",
+                include_bytes!("../../../tests/fixtures/pending-audio/tone-float.aiff"),
+            ),
+            (
+                "supercollider/voice.flac",
+                include_bytes!("../../../tests/fixtures/pending-audio/tone.flac"),
+            ),
+        ];
+        for (path, bytes) in samples {
+            assert!(is_supercollider_sample(path), "{path}");
+            let sample = root.join(path);
+            fs::write(&sample, bytes).unwrap();
+            probe(&root, &binary, &plugins, &sample, &cancelled, &mut report)
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
+
+        assert!(!is_supercollider_sample("supercollider/recording.m4a"));
+        assert!(!is_supercollider_sample("public/voice.aiff"));
+        let invalid = root.join("supercollider/invalid.wav");
+        fs::write(&invalid, b"not a valid WAV").unwrap();
+        assert!(probe(&root, &binary, &plugins, &invalid, &cancelled, &mut report).is_err());
     }
 }

@@ -24,7 +24,7 @@ export function CreationEntryDetails() {
         <>
           <div className="public-entry-address">
             <bdi dir="ltr" title={url}>
-              {url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+              {url}
             </bdi>
             <button
               type="button"
@@ -61,7 +61,8 @@ export function CreationEntryDetails() {
           <EntryQrImage
             key={`${identity}:${generation}:${url}`}
             url={url}
-            generation={generation}
+            generation={generation ?? ''}
+            role="creation"
           />
         </>
       ) : (

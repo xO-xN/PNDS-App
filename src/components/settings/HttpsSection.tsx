@@ -23,6 +23,7 @@ import { Switch } from '@/components/ui/switch'
 import { SectionTitle } from './SectionTitle'
 import { SettingsGroup } from './SettingsGroup'
 import { SettingsField } from './SettingsField'
+import { blurOnEnter } from './blur-on-enter'
 import type { AccessSectionStatus } from './PerformerAccessSection'
 
 function formatValidity(iso: string): string {
@@ -224,6 +225,7 @@ export function HttpsSection({
               setModified(true)
             }}
             onBlur={() => void flow.current?.commitDomain()}
+            onKeyDown={blurOnEnter}
           />
           {domainError && (
             <p
@@ -260,6 +262,7 @@ export function HttpsSection({
               setModified(true)
             }}
             onBlur={commitPort}
+            onKeyDown={blurOnEnter}
           />
           {portError && (
             <p

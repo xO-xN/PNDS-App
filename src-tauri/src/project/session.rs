@@ -20,7 +20,6 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event as _;
 
 mod stable_entry;
-use stable_entry::PublicEntryCheck;
 pub use stable_entry::PublicEntrySnapshot;
 #[cfg(test)]
 use stable_entry::PublicEntryStatus;
@@ -30,9 +29,12 @@ pub use runtime_health::RuntimeHealthSnapshot;
 #[cfg(test)]
 mod runtime_health_tests;
 #[cfg(test)]
+mod scsynth_tests;
+#[cfg(test)]
 mod spectrum_tests;
 
-use crate::project::audio::{spectrum, ScsynthStatus};
+use crate::project::audio::external_volume::{ExternalVolume, ExternalVolumeSnapshot};
+use crate::project::audio::{spectrum, BootFailure, BootReadiness, ScsynthStatus};
 use crate::project::children::{self, ChildRegistry, ShutdownOutcome, SupervisedChild};
 use crate::project::manifest::{load_manifest, Manifest};
 use crate::project::preflight;
@@ -50,6 +52,8 @@ const OUTPUT_TAIL_LINES: usize = 50;
 /// Allow CoreAudio to settle before an explicitly requested Internal boot.
 /// Startup and Client participation do not launch an audio prewarm.
 const FIRST_BOOT_DELAY: Duration = Duration::from_millis(1500);
+const RUNTIME_CLEANUP_PENDING: &str =
+    "participation.errors.runtimeCleanup: Previous runtime resources still await cleanup; stop and retry";
 /// Issue #93: settle time between the children being reaped and the session
 /// log closing, so the output readers can drain the pipes' last buffered
 /// lines — losing those final lines is exactly what made past teardown
@@ -121,6 +125,9 @@ pub struct SessionSnapshot {
     /// derive from it; `lan_ip` stays the operator's selection fact.
     pub host_address: Option<String>,
     pub osc_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub external_volume: Option<ExternalVolumeSnapshot>,
     pub health: Option<HealthPayload>,
     /// Bounded, Rust-owned runtime checks; normal polls do not publish events.
     #[serde(default)]
@@ -132,27 +139,31 @@ pub struct SessionSnapshot {
     pub applied_ports: Option<super::ports::ProjectPorts>,
     pub error: Option<String>,
     pub output_tail: Vec<String>,
-    /// Master volume percent (§7.5; new N<=2 sessions always start at 80,
-    /// N>2 sessions are fixed at 100).
+    /// Master volume percent for the current session (§7.5).
     pub volume: f32,
     /// Five-stage loading animation dot (1–5); app-behavior「Loading」.
     pub startup_stage: u8,
-    /// §7.1: internal channel plan (N/H/K/B), present for internal sessions.
+    /// §7.1: applied channel plan, present for Internal sessions.
     pub channel_plan: Option<crate::project::audio::ChannelPlan>,
     /// Final CoreAudio output device in use (internal sessions).
     pub output_device: Option<String>,
+    #[specta(optional)]
+    pub output_device_uid: Option<String>,
+    #[specta(optional)]
+    pub audio_input: Option<crate::project::audio::capture::SessionAudioInput>,
+    /// Manifest input count for this Internal run, including runs with input off.
+    #[serde(default)]
+    #[specta(optional)]
+    pub requested_audio_input_channels: u32,
     /// Effective sample rate captured at Internal spawn, independent of pending preferences.
     #[specta(optional)]
     pub applied_sample_rate: Option<u32>,
-    /// #130: the projection start gate (投影开演) — true once the conductor
-    /// has revealed the monitor on the venue screen, false while it holds
-    /// the 简介 (project README) screen. Session-level and
-    /// Rust-authoritative: `reset_run_state` returns it to false on every
-    /// Load/switch, and both windows plus the ⌘⏎ menu accelerator act
-    /// through `SessionManager::toggle_projection_start` so neither can
-    /// drift. Survives the projection window closing (the gate is a
-    /// session fact, not a window fact).
+    /// Operator authorization to show this session in the projection window.
+    /// The window waits for an advertised venue page to report readiness.
     pub projection_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub projection_venue: Option<ProjectionVenue>,
     /// App-owned QR request/image, restored by both window snapshot mirrors.
     #[serde(default)]
     #[specta(optional)]
@@ -175,6 +186,14 @@ pub struct SessionSnapshot {
     /// Independent from `https_entry` (DNS reachable ≠ HTTPS serving);
     /// `off` whenever no mapping was requested or the daemon is absent.
     pub dns_mapping: DnsMappingState,
+}
+
+/// The active project's audience surface on the local performer listener.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectionVenue {
+    pub url: String,
+    pub performance_id: String,
 }
 
 /// Last successful DSP status observation for the current Internal run.
@@ -332,6 +351,7 @@ pub struct StartRequest {
     /// undeclared / start not launched it) injects nothing — the
     /// project reads the variable's absence and stays on the HTTP flow.
     pub performer_url: Option<String>,
+    participation_run_id: Option<String>,
 }
 
 /// #58: the four telematic hub variables one start may inject (TND's
@@ -364,6 +384,7 @@ impl StartRequest {
             hub: None,
             performer_address: None,
             performer_url: None,
+            participation_run_id: None,
             shared_libraries: Default::default(),
         }
     }
@@ -444,6 +465,10 @@ struct LiveEntry {
     domain: String,
     probe_addr: std::net::SocketAddr,
 }
+
+/// Owned HTTPS integration fixtures can trust their own in-process test CA.
+#[cfg(test)]
+struct FixtureHttpsRoots(rustls::RootCertStore);
 
 /// #140: everything a start needs to open the entry gateway — URL,
 /// domain/port and the revalidated chain/key. Computed before any
@@ -573,6 +598,10 @@ pub fn build_score_server_env(request: &StartRequest) -> Vec<(String, String)> {
                 "PNDS_AUDIO_OUTPUT_CHANNELS".to_string(),
                 plan.project_channels.to_string(),
             ));
+            env.push((
+                "PNDS_AUDIO_INPUT_CHANNELS".to_string(),
+                plan.input_channels.to_string(),
+            ));
         }
         AudioMode::External => {
             env.push((
@@ -601,6 +630,9 @@ pub fn build_score_server_env(request: &StartRequest) -> Vec<(String, String)> {
     // from PNDS_HOST_IP; absence = the legacy HTTP flow.
     if let Some(url) = &request.performer_url {
         env.push(("PNDS_PERFORMER_URL".to_string(), url.clone()));
+    }
+    if let Some(run_id) = &request.participation_run_id {
+        env.push(("PNDS_PARTICIPATION_RUN_ID".into(), run_id.clone()));
     }
     if !request.shared_libraries.is_empty() {
         env.push((
@@ -701,23 +733,82 @@ impl RetiredRecordingRun {
     }
 }
 
+struct ScsynthProcess {
+    generation: u64,
+    child: SupervisedChild,
+    port: u16,
+    master_ready: bool,
+}
+
+impl ScsynthProcess {
+    fn new(generation: u64, child: SupervisedChild, port: u16) -> Self {
+        Self {
+            generation,
+            child,
+            port,
+            master_ready: false,
+        }
+    }
+}
+
+enum CleanupChild {
+    ScoreServer(SupervisedChild),
+    Scsynth {
+        process: ScsynthProcess,
+        send_quit: bool,
+    },
+}
+
+impl CleanupChild {
+    fn id(&self) -> u32 {
+        match self {
+            Self::ScoreServer(child) => child.id(),
+            Self::Scsynth { process, .. } => process.child.id(),
+        }
+    }
+}
+
+struct RuntimeTeardown {
+    children: Vec<CleanupChild>,
+    entries: Vec<Arc<crate::participation_host::HostEntry>>,
+    admission: Option<Arc<crate::participation_host::HostEntry>>,
+    gateway: Option<crate::gateway::GatewayHandle>,
+    dns_mapping: Option<Arc<crate::dns::MappingLease>>,
+    analyzer: Option<spectrum::SpectrumAnalyzer>,
+    log_generation: Option<u64>,
+}
+
+/// The start call owns the route and any booting child until handoff or
+/// cleanup. The reservation outlives Stop's retirement of the generation.
+struct ScsynthBoot<'a> {
+    inner: &'a Mutex<SessionInner>,
+    generation: u64,
+}
+
+impl Drop for ScsynthBoot<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.scsynth_boot == Some(self.generation) {
+            inner.scsynth_boot = None;
+            inner.release_runtime_if_settled();
+        }
+    }
+}
+
 struct SessionInner {
     status: SessionStatus,
     /// Shared with in-flight start calls, through startup and bounded cleanup.
     runtime_lease: Option<Arc<crate::project::runtime_gate::RuntimeLease>>,
     teardown_count: u32,
-    cleanup_unconfirmed: bool,
     /// Unknown durable ownership cannot be cleared merely by reaping the
     /// handles we still know about in memory.
     registry_cleanup_unconfirmed: bool,
     /// The node score server and the scsynth engine, held through their
     /// `SupervisedChild` lifecycle (spawn-recorded → bounded shutdown).
     child: Option<SupervisedChild>,
-    /// scsynth process and its OSC port (internal mode only, §7).
-    scsynth: Option<SupervisedChild>,
-    scsynth_port: Option<u16>,
-    /// Whether the App Master Synth has been created (§7.4).
-    master_synth_ready: bool,
+    /// scsynth and its OSC state move together through Internal teardown.
+    scsynth: Option<ScsynthProcess>,
+    scsynth_boot: Option<u64>,
     project_name: Option<String>,
     project_path: Option<String>,
     #[cfg(target_os = "macos")]
@@ -733,6 +824,7 @@ struct SessionInner {
     /// #62: the injected connection address (see `SessionSnapshot`).
     host_address: Option<String>,
     osc_target: Option<String>,
+    external_volume: Option<ExternalVolume>,
     health: Option<HealthPayload>,
     runtime_health: Option<RuntimeHealthSnapshot>,
     creation_audio_stats: Option<CreationAudioStats>,
@@ -740,7 +832,7 @@ struct SessionInner {
     next_analyzer_serial: u64,
     error: Option<String>,
     output_tail: VecDeque<String>,
-    /// Master volume percent; every new session starts at 80 (§7.5).
+    /// Master volume percent; every new session starts at 100 (§7.5).
     volume: f32,
     /// app-behavior「Loading」: five-stage progression (1–5).
     startup_stage: u8,
@@ -748,6 +840,8 @@ struct SessionInner {
     channel_plan: Option<crate::project::audio::ChannelPlan>,
     /// Final output device name for the running internal session.
     output_device: Option<String>,
+    output_device_uid: Option<String>,
+    requested_audio_input_channels: u32,
     applied_sample_rate: Option<u32>,
     /// #130: the projection start gate — see `SessionSnapshot`.
     projection_started: bool,
@@ -762,9 +856,9 @@ struct SessionInner {
     participation_role: Option<crate::lan_discovery::LanNodeRole>,
     host_entry_error: Option<String>,
     supports_client_entry: bool,
-    browser_participation: Option<u32>,
+    supports_client_projection: bool,
+    participation_run_id: Option<String>,
     client_entry_error: Option<String>,
-    public_entry_probe_failures: u8,
     /// #140: the entry state — see `SessionSnapshot`.
     https_entry: HttpsEntryState,
     /// #174: the DNS mapping state — see `SessionSnapshot`.
@@ -778,7 +872,7 @@ struct SessionInner {
     score_run_generation: Option<u64>,
     retired_recording_runs: Vec<RetiredRecordingRun>,
     pending_recording_retirements: HashSet<u64>,
-    cleanup_children: Vec<(SupervisedChild, Duration, &'static str)>,
+    cleanup_children: Vec<CleanupChild>,
     cleanup_entries: Vec<Arc<crate::participation_host::HostEntry>>,
     /// §12: per-session log file.
     logger: Option<crate::project::logs::SessionLogger>,
@@ -798,12 +892,10 @@ impl Default for SessionInner {
             status: SessionStatus::Idle,
             runtime_lease: None,
             teardown_count: 0,
-            cleanup_unconfirmed: false,
             registry_cleanup_unconfirmed: false,
             child: None,
             scsynth: None,
-            scsynth_port: None,
-            master_synth_ready: false,
+            scsynth_boot: None,
             project_name: None,
             project_path: None,
             #[cfg(target_os = "macos")]
@@ -816,6 +908,7 @@ impl Default for SessionInner {
             lan_ip: None,
             host_address: None,
             osc_target: None,
+            external_volume: None,
             health: None,
             runtime_health: None,
             creation_audio_stats: None,
@@ -827,6 +920,8 @@ impl Default for SessionInner {
             startup_stage: 0,
             channel_plan: None,
             output_device: None,
+            output_device_uid: None,
+            requested_audio_input_channels: 0,
             applied_sample_rate: None,
             projection_started: false,
             performer_qr: super::qr::Display::default(),
@@ -835,9 +930,9 @@ impl Default for SessionInner {
             participation_role: None,
             host_entry_error: None,
             supports_client_entry: false,
-            browser_participation: None,
+            supports_client_projection: false,
+            participation_run_id: None,
             client_entry_error: None,
-            public_entry_probe_failures: 0,
             https_entry: HttpsEntryState::default(),
             dns_mapping: DnsMappingState::default(),
             dns_mapping_lease: None,
@@ -870,12 +965,22 @@ impl SessionInner {
         }
     }
 
+    fn is_starting(&self, generation: u64) -> bool {
+        self.generation == generation && self.status == SessionStatus::Starting
+    }
+
+    fn scsynth_port(&self) -> Option<u16> {
+        self.scsynth.as_ref().map(|process| process.port)
+    }
+
     fn has_ready_internal_audio(&self, generation: u64) -> bool {
         self.generation == generation
             && self.status == SessionStatus::Ready
             && self.audio_mode == Some(AudioMode::Internal)
-            && self.scsynth_port.is_some()
-            && self.master_synth_ready
+            && self
+                .scsynth
+                .as_ref()
+                .is_some_and(|process| process.master_ready)
     }
 
     fn has_active_session(&self) -> bool {
@@ -886,20 +991,21 @@ impl SessionInner {
             || self.scsynth.is_some()
             || self.gateway.is_some()
             || self.dns_mapping_lease.is_some()
-            || self.teardown_count > 0
-            || self.cleanup_unconfirmed
             || self.registry_cleanup_unconfirmed
+            || self.has_cleanup_work()
+    }
+
+    fn has_cleanup_work(&self) -> bool {
+        self.teardown_count > 0
+            || self.scsynth_boot.is_some()
             || !self.cleanup_children.is_empty()
             || !self.cleanup_entries.is_empty()
     }
 
     fn release_runtime_if_settled(&mut self) {
         if matches!(self.status, SessionStatus::Idle | SessionStatus::Error)
-            && self.teardown_count == 0
-            && !self.cleanup_unconfirmed
+            && !self.has_cleanup_work()
             && !self.registry_cleanup_unconfirmed
-            && self.cleanup_children.is_empty()
-            && self.cleanup_entries.is_empty()
             && self.child.is_none()
             && self.scsynth.is_none()
             && self.gateway.is_none()
@@ -919,6 +1025,7 @@ impl SessionInner {
             lan_ip: self.lan_ip.clone(),
             host_address: self.host_address.clone(),
             osc_target: self.osc_target.clone(),
+            external_volume: self.external_volume.as_ref().map(ExternalVolume::snapshot),
             health: self.health.clone(),
             runtime_health: self.runtime_health.clone(),
             applied_ports: self
@@ -933,8 +1040,16 @@ impl SessionInner {
             startup_stage: self.startup_stage,
             channel_plan: self.channel_plan.clone(),
             output_device: self.output_device.clone(),
+            output_device_uid: self.output_device_uid.clone(),
+            audio_input: self
+                .scsynth
+                .as_ref()
+                .and_then(|process| process.child.audio_capture())
+                .map(|capture| capture.input.clone()),
+            requested_audio_input_channels: self.requested_audio_input_channels,
             applied_sample_rate: self.applied_sample_rate,
             projection_started: self.projection_started,
+            projection_venue: self.local_projection_venue(),
             performer_qr: self
                 .performer_qr
                 .snapshot()
@@ -946,26 +1061,63 @@ impl SessionInner {
         }
     }
 
-    fn reset_run_state(&mut self) {
-        self.performer_qr.reset();
-        // Resetting presentation never drops process ownership. Replacement
-        // teardown can still use these exact handles if the registry is broken.
+    fn queue_children_for_teardown(&mut self) {
         if let Some(child) = self.child.take() {
             if let Some(generation) = self.score_run_generation.take() {
                 self.pending_recording_retirements.insert(generation);
             }
-            self.cleanup_children.push((
-                child,
-                children::SCORE_SERVER_SHUTDOWN_GRACE_WINDOW,
-                "Score server",
-            ));
+            self.cleanup_children.push(CleanupChild::ScoreServer(child));
         }
-        if let Some(child) = self.scsynth.take() {
-            self.cleanup_children
-                .push((child, children::SCSYNTH_SHUTDOWN_GRACE_WINDOW, "scsynth"));
+        if let Some(process) = self.scsynth.take() {
+            self.cleanup_children.push(CleanupChild::Scsynth {
+                process,
+                send_quit: true,
+            });
         }
-        self.scsynth_port = None;
-        self.master_synth_ready = false;
+    }
+
+    fn take_teardown(&mut self, retry_pending_audio: bool) -> RuntimeTeardown {
+        if let Some(entry) = &self.participation_host {
+            entry.clear_run();
+        }
+        self.teardown_count += 1;
+        self.runtime_sockets.take();
+        self.creation_audio_stats = None;
+        self.queue_children_for_teardown();
+        let children = std::mem::take(&mut self.cleanup_children);
+        let children = if retry_pending_audio {
+            children
+        } else {
+            // A failed boot has already attempted its own shutdown. Keep that
+            // handle for an explicit Stop or Retry instead of waiting twice.
+            let (children, pending) = children.into_iter().partition(|child| {
+                !matches!(
+                    child,
+                    CleanupChild::Scsynth {
+                        send_quit: false,
+                        ..
+                    }
+                )
+            });
+            self.cleanup_children = pending;
+            children
+        };
+        RuntimeTeardown {
+            children,
+            entries: std::mem::take(&mut self.cleanup_entries),
+            admission: self.participation_host.clone(),
+            gateway: self.gateway.take(),
+            dns_mapping: self.dns_mapping_lease.take(),
+            analyzer: self.creation_audio_analyzer.take(),
+            log_generation: self.logger_generation,
+        }
+    }
+
+    fn reset_run_state(&mut self) {
+        self.performer_qr.reset();
+        // Replacement teardown can still use the exact handles even if
+        // the registry is unreadable.
+        self.queue_children_for_teardown();
         self.project_name = None;
         self.project_path = None;
         #[cfg(target_os = "macos")]
@@ -978,13 +1130,14 @@ impl SessionInner {
         self.applied_score_process = None;
         self.participation_role = None;
         self.supports_client_entry = false;
-        self.browser_participation = None;
+        self.supports_client_projection = false;
+        self.participation_run_id = None;
         self.client_entry_error = None;
-        self.public_entry_probe_failures = 0;
         self.audio_mode = None;
         self.lan_ip = None;
         self.host_address = None;
         self.osc_target = None;
+        self.external_volume = None;
         self.health = None;
         self.runtime_health = None;
         self.creation_audio_stats = None;
@@ -994,6 +1147,8 @@ impl SessionInner {
         self.volume = crate::project::audio::DEFAULT_VOLUME_PERCENT;
         self.channel_plan = None;
         self.output_device = None;
+        self.output_device_uid = None;
+        self.requested_audio_input_channels = 0;
         self.applied_sample_rate = None;
         self.startup_stage = 0;
         // #130: every Load/switch re-gates the projection to 简介 — the
@@ -1092,7 +1247,7 @@ impl RuntimeHealthProbes {
             ),
             http: health_agent(),
             audio: None,
-            audio_port: inner.scsynth_port,
+            audio_port: inner.scsynth_port(),
         })
     }
 
@@ -1198,7 +1353,9 @@ impl SessionManager {
             if inner.creation_audio_analyzer.is_some() {
                 return Ok(());
             }
-            let port = inner.scsynth_port.ok_or("Internal audio has no OSC port")?;
+            let port = inner
+                .scsynth_port()
+                .ok_or("Internal audio has no OSC port")?;
             let plan = inner
                 .channel_plan
                 .clone()
@@ -1216,7 +1373,7 @@ impl SessionManager {
         let mut analyzer =
             spectrum::SpectrumAnalyzer::prepare(port, serial, plan.project_channels)?;
         let mut inner = self.lock();
-        if !inner.has_ready_internal_audio(expected) || inner.scsynth_port != Some(port) {
+        if !inner.has_ready_internal_audio(expected) || inner.scsynth_port() != Some(port) {
             return Err("The Internal audio runtime changed while starting the spectrum".into());
         }
         let state = Arc::downgrade(&self.inner);
@@ -1256,11 +1413,8 @@ impl SessionManager {
         if inner.status != SessionStatus::Ready
             || inner.child.is_none()
             || inner.score_run_generation != Some(inner.generation)
-            || inner.teardown_count > 0
-            || inner.cleanup_unconfirmed
             || inner.registry_cleanup_unconfirmed
-            || !inner.cleanup_children.is_empty()
-            || !inner.cleanup_entries.is_empty()
+            || inner.has_cleanup_work()
         {
             return Err("recording.notRunning".into());
         }
@@ -1477,11 +1631,10 @@ impl SessionManager {
             );
         }
 
-        let result = self.start_generation(&app, &app_data_dir, generation, request);
-        if let Err(message) = &result {
-            self.fail_start(&app, generation, message);
+        match self.start_generation(&app, &app_data_dir, generation, request) {
+            Err(message) if self.fail_start(&app, generation, &message) => Err(message),
+            _ => Ok(generation),
         }
-        result.map(|()| generation)
     }
 
     /// The body of `start` for one generation. Never called directly:
@@ -1495,11 +1648,14 @@ impl SessionManager {
         generation: u64,
         mut request: StartRequest,
     ) -> Result<(), String> {
-        let startup_deadline = Instant::now() + HEALTH_TIMEOUT;
+        let mut startup_deadline = Instant::now() + HEALTH_TIMEOUT;
         let retained = {
             let inner = self.lock();
-            if inner.generation != generation || inner.status != SessionStatus::Starting {
+            if !inner.is_starting(generation) {
                 return Ok(());
+            }
+            if inner.scsynth_boot.is_some() || inner.teardown_count > 0 {
+                return Err(RUNTIME_CLEANUP_PENDING.into());
             }
             !inner.cleanup_children.is_empty()
                 || !inner.cleanup_entries.is_empty()
@@ -1507,7 +1663,16 @@ impl SessionManager {
                 || inner.dns_mapping_lease.is_some()
         };
         if retained {
-            Self::teardown_children_generation(&self.inner, Some(generation));
+            Self::teardown_children_generation(&self.inner, generation, true);
+        }
+        {
+            let inner = self.lock();
+            if !inner.is_starting(generation) {
+                return Ok(());
+            }
+            if inner.has_cleanup_work() {
+                return Err(RUNTIME_CLEANUP_PENDING.into());
+            }
         }
         let root = PathBuf::from(&request.path);
         let mut manifest = load_manifest(&root)?;
@@ -1573,16 +1738,13 @@ impl SessionManager {
             if inner.generation != generation || inner.status != SessionStatus::Starting {
                 return Ok(());
             }
-            let settled = inner.teardown_count == 0
-                && inner.cleanup_children.is_empty()
-                && inner.cleanup_entries.is_empty();
             inner.registry_cleanup_unconfirmed = cleanup.is_err();
-            inner.cleanup_unconfirmed = inner.registry_cleanup_unconfirmed || !settled;
             cleanup?;
-            if !settled {
-                return Err("participation.errors.runtimeCleanup: Previous runtime resources still await cleanup; stop and retry".into());
+            if inner.has_cleanup_work() {
+                return Err(RUNTIME_CLEANUP_PENDING.into());
             }
         }
+        crate::project::audio::capture::recover_aggregates(app_data_dir);
         // #62: a declared performer address replaces the injected
         // connection address — the score server's env, the snapshot's
         // `host_address` and every URL the App derives (monitor origin)
@@ -1612,9 +1774,13 @@ impl SessionManager {
             if inner.generation != generation || inner.status != SessionStatus::Starting {
                 return Ok(());
             }
-            inner.browser_participation = manifest.score_server.browser_participation;
-            inner.supports_client_entry =
-                manifest.score_server.supports_performer_url == Some(true);
+            request.participation_run_id = request
+                .participation_role
+                .map(|_| crate::participation_host::random_id())
+                .transpose()?;
+            inner.participation_run_id = request.participation_run_id.clone();
+            inner.supports_client_entry = manifest.score_server.direct_participation == Some(1);
+            inner.supports_client_projection = manifest.score_server.client_projection == Some(1);
             inner.project_name = Some(manifest.name.clone());
             inner.applied_score_ports = Some([
                 manifest.score_server.performer_port,
@@ -1666,13 +1832,18 @@ impl SessionManager {
         // spawns — an unusable entry (broken material, occupied port)
         // fails the start through `fail_start` with nothing running yet.
         // `Ok(None)` = the legacy HTTP flow, unchanged.
+        let entry_roots = crate::gateway::public_root_store();
+        #[cfg(test)]
+        let fixture_roots = app.try_state::<FixtureHttpsRoots>();
+        #[cfg(test)]
+        let entry_roots = fixture_roots.as_ref().map_or(entry_roots, |roots| &roots.0);
         let entry_decision = {
             let prefs = crate::commands::preferences::load_preferences_sync(app)?;
             let entry_launch = resolve_entry_launch(
                 app_data_dir,
                 &prefs,
                 &manifest,
-                crate::https::public_trust_anchors(),
+                &entry_roots.roots,
                 std::time::SystemTime::now(),
             )?;
             // #174: the DNS mapping decision rides the same gate — one
@@ -1746,7 +1917,17 @@ impl SessionManager {
         // N/H/K/B. Unreadable capability or H = 0 fails before anything is
         // spawned; a channel-poor device (H < N) is bridged partially,
         // never an error.
-        let (device, effective_sc_cfg) = if request.mode == AudioMode::Internal {
+        let audio_boot = if request.mode == AudioMode::Internal {
+            let Some(boot) = self.begin_scsynth_boot(generation)? else {
+                return Ok(());
+            };
+            Some(boot)
+        } else {
+            None
+        };
+        let (device, output_uid, effective_sc_cfg, mut capture) = if request.mode
+            == AudioMode::Internal
+        {
             let sc_cfg = manifest
                 .audio
                 .scsynth
@@ -1755,29 +1936,73 @@ impl SessionManager {
             // The output device comes from app-local preferences (app-behavior「音频 Host 行为」)
             // (never the manifest). A missing saved device falls back to
             // the system default with a warning.
-            let prefs = crate::commands::preferences::load_preferences_sync(app)?;
-            // Issue #20: the App's global sample-rate preference is the
-            // sole audio authority — device enumeration and the scsynth
-            // boot below both use this config; a legacy manifest rate is
-            // never read for boot.
-            let sc_cfg = crate::project::audio::with_effective_sample_rate(sc_cfg, &prefs);
+            let sc_cfg = crate::project::audio::with_effective_sample_rate(sc_cfg, &preferences);
             let caps = crate::project::audio::refresh_output_devices(sc_cfg.sample_rate)?;
-            let device = match prefs.output_device {
-                Some(name) => {
-                    if caps.devices.iter().any(|d| d.name == name) {
-                        Some(name)
-                    } else {
-                        log::warn!(
-                            "Saved output device \"{name}\" is not available; falling back to the system default"
-                        );
-                        None
-                    }
+            let requested_inputs = manifest.audio.input_channels.unwrap_or_default();
+            let input_uid = preferences
+                .input_device_uid
+                .as_deref()
+                .filter(|_| requested_inputs > 0);
+            let mut output_name = preferences.output_device.as_deref();
+            let mut output_uid = preferences.output_device_uid.as_deref();
+            let selected_output_missing = !caps.devices.iter().any(|device| {
+                if let Some(uid) = output_uid {
+                    device.uid.as_deref() == Some(uid)
+                } else {
+                    output_name.is_some_and(|name| name == device.name)
                 }
-                None => None,
+            });
+            if input_uid.is_none()
+                && selected_output_missing
+                && (output_name.is_some() || output_uid.is_some())
+            {
+                log::warn!(
+                    "Saved output device is unavailable; falling back to the system default"
+                );
+                output_name = None;
+                output_uid = None;
+            }
+            let cap = crate::project::audio::resolve_output(&caps, output_name, output_uid)
+                .map_err(|error| {
+                    if input_uid.is_some() && !error.starts_with("audio.errors.") {
+                        format!("audio.errors.outputUnavailable: {error}")
+                    } else {
+                        error
+                    }
+                })?;
+            let capture = if let Some(input_uid) = input_uid {
+                let before = Instant::now();
+                let capture = crate::project::audio::capture::open(
+                    app_data_dir,
+                    input_uid,
+                    &cap,
+                    manifest.audio.output_channels,
+                    requested_inputs,
+                    &sc_cfg,
+                    || {
+                        let inner = self.lock();
+                        inner.generation != generation || inner.status != SessionStatus::Starting
+                    },
+                )?;
+                // Time spent on the native permission prompt is separate from the health check.
+                startup_deadline += before.elapsed();
+                let Some(capture) = capture else {
+                    return Ok(());
+                };
+                Some(Arc::new(capture))
+            } else {
+                crate::project::audio::require_unique_engine_device_name(&cap.name)?;
+                None
             };
-            let cap = crate::project::audio::resolve_in_list(&caps, device.as_deref())?;
-            let plan =
-                crate::project::audio::channel_plan(manifest.audio.output_channels, cap.channels);
+            let plan = capture.as_ref().map_or_else(
+                || {
+                    crate::project::audio::channel_plan(
+                        manifest.audio.output_channels,
+                        cap.channels,
+                    )
+                },
+                |capture| capture.plan.clone(),
+            );
             log::info!(
                 "Audio channel plan: N={} H={} K={} B={} (device: {})",
                 plan.project_channels,
@@ -1788,15 +2013,12 @@ impl SessionManager {
             );
             request.channel_plan = Some(plan);
             request.output_device = Some(cap.name.clone());
-            // Issue #100: every spawn carries -H with the RESOLVED name —
-            // the saved preference or the system default it fell back to —
-            // because scsynth's own default-device resolution path is the
-            // #99 ObjC race. A device vanishing between this resolution and
-            // the spawn surfaces as scsynth's clean-exit error (error page,
-            // output in the session log), never a silent fallback.
-            (Some(cap.name), Some(sc_cfg))
+            let device = capture
+                .as_ref()
+                .map_or(cap.name, |capture| capture.identity.engine_name.clone());
+            (Some(device), cap.uid, Some(sc_cfg), capture)
         } else {
-            (None, None)
+            (None, None, None, None)
         };
 
         if let Some(plan) = &request.channel_plan {
@@ -1806,11 +2028,10 @@ impl SessionManager {
             }
             inner.channel_plan = Some(plan.clone());
             inner.output_device = request.output_device.clone();
+            inner.output_device_uid = output_uid;
+            inner.requested_audio_input_channels =
+                manifest.audio.input_channels.unwrap_or_default();
             inner.applied_sample_rate = effective_sc_cfg.as_ref().map(|config| config.sample_rate);
-            // §7.5: multichannel masters are fixed at 100% / 0 dB.
-            if plan.project_channels > 2 {
-                inner.volume = 100.0;
-            }
         }
 
         // §12: open the per-session log file. The session owns it from
@@ -1842,12 +2063,20 @@ impl SessionManager {
             &request.output_device,
         ) {
             log.write_line(&format!(
-                "Audio channel plan: N={} H={} K={} B={} device=\"{device_name}\"",
+                "Audio channel plan: N={} H={} K={} B={} outputStart={} inputs={} device=\"{device_name}\"",
                 plan.project_channels,
                 plan.device_channels,
                 plan.bridged_channels,
-                plan.private_bus_start
+                plan.private_bus_start,
+                plan.hardware_output_start,
+                plan.input_channels
             ));
+            if let Some(capture) = &capture {
+                log.write_line(&format!(
+                    "Audio input: \"{}\" (engine device: \"{}\")",
+                    capture.input.name, capture.identity.engine_name
+                ));
+            }
         }
         // Issue #20: record the authority the session runs at — the App's
         // global setting (or its 48000 fallback), not the manifest rate.
@@ -1888,7 +2117,7 @@ impl SessionManager {
                 generation,
                 live.probe_addr,
                 live.domain.clone(),
-                crate::gateway::public_root_store().clone(),
+                entry_roots.clone(),
             );
             // #174: install the performance DNS mapping for this start
             // (the gate was resolved with the entry launch above). The
@@ -1911,8 +2140,10 @@ impl SessionManager {
                     return Ok(());
                 }
             }
-            self.emit(app);
         }
+        // Publish the prepared project before audio or score-server boot, even
+        // when this run has no HTTPS entry to announce.
+        self.emit(app);
 
         // §8: internal mode boots scsynth first (and waits for /status)
         // before the score server starts. External/none skip this entirely.
@@ -1924,11 +2155,9 @@ impl SessionManager {
                 let sc_cfg = effective_sc_cfg
                     .as_ref()
                     .ok_or("internal mode requires a resolved scsynth config")?;
-                // §7.2: scsynth opens exactly K hardware output channels.
-                let k = request
+                let plan = request
                     .channel_plan
                     .as_ref()
-                    .map(|plan| plan.bridged_channels)
                     .ok_or("internal mode requires a resolved channel plan")?;
                 // Issue #92 (2026-08-30 field revision): the bundled scsynth
                 // 3.14.1 dies probabilistically on macOS 26 — an ObjC runtime
@@ -1948,49 +2177,38 @@ impl SessionManager {
                 // path before the retry spawns.
                 std::thread::sleep(FIRST_BOOT_DELAY);
                 let logger_inner = Arc::clone(&self.inner);
-                let (mut sc_child, port) = crate::project::audio::boot_with_transient_retries(
+                let boot = crate::project::audio::boot_with_transient_retries(
                     crate::project::audio::SESSION_BOOT_TRANSIENT_RETRIES,
                     crate::project::audio::TRANSIENT_RETRY_DELAY,
-                    || Self::boot_scsynth(app_data_dir, sc_cfg, k, device.as_deref()),
-                    |failure| Self::log_transient_retry(&logger_inner, failure),
-                )
-                .map_err(|failure| {
-                    // The final failure's shape and the dead child's last
-                    // words land in the session log before the teardown
-                    // closes it — the first field diagnosis had no such
-                    // record, which is how the zero-output premise went
-                    // unchallenged.
-                    Self::log_boot_failure(&logger_inner, &failure);
-                    failure.message
-                })?;
-                // §12: hand the handle to the session immediately. Every
-                // failure below this point is now covered by the teardown
-                // in `fail_start` instead of leaking a live scsynth.
-                if let Some(stdout) = sc_child.child().stdout.take() {
-                    self.spawn_output_reader(stdout, "scsynth", generation);
-                }
-                if let Some(stderr) = sc_child.child().stderr.take() {
-                    self.spawn_output_reader(stderr, "scsynth", generation);
-                }
-                {
-                    let mut inner = self.lock();
-                    if inner.generation != generation || inner.status != SessionStatus::Starting {
-                        drop(inner);
-                        // Audio boot can finish after Stop or replacement. Its
-                        // handle belongs to that retired attempt, never the new
-                        // run; retain it only if its own cleanup is unconfirmed.
-                        let window = children::SCSYNTH_SHUTDOWN_GRACE_WINDOW;
-                        if sc_child.shutdown(window) == ShutdownOutcome::Unconfirmed {
-                            let mut inner = self.lock();
-                            inner.cleanup_unconfirmed = true;
-                            inner.cleanup_children.push((sc_child, window, "scsynth"));
+                    || {
+                        self.boot_scsynth(
+                            generation,
+                            app_data_dir,
+                            sc_cfg,
+                            plan,
+                            device.as_deref(),
+                            capture.as_ref(),
+                        )
+                    },
+                    |failure| Self::log_transient_retry(&logger_inner, generation, failure),
+                );
+                let port = match boot {
+                    Ok(Some(port)) => port,
+                    Ok(None) => return Ok(()),
+                    Err(failure) => {
+                        // Log the failed child's last words before teardown closes this run's log.
+                        Self::log_boot_failure(&logger_inner, generation, &failure);
+                        let inner = self.lock();
+                        if inner.generation != generation || inner.status != SessionStatus::Starting
+                        {
+                            return Ok(());
                         }
-                        return Ok(());
+                        return Err(failure.message);
                     }
-                    inner.scsynth_port = Some(port);
-                    inner.scsynth = Some(sc_child);
-                    inner.startup_stage = 2;
-                }
+                };
+                // Drop our route reference before releasing the boot slot.
+                drop(capture.take());
+                drop(audio_boot);
                 self.emit(app);
                 Some(format!("127.0.0.1:{port}"))
             }
@@ -2012,6 +2230,8 @@ impl SessionManager {
                 return Ok(());
             }
             inner.osc_target = request.resolved_osc_target.clone();
+            inner.external_volume =
+                (request.mode == AudioMode::External).then(ExternalVolume::default);
         }
 
         let node = node_binary_path()?;
@@ -2029,7 +2249,9 @@ impl SessionManager {
             .stderr(Stdio::piped())
             .env_remove("PNDS_SHARED_LIBRARIES")
             .env_remove("PNDS_PERFORMER_URL")
+            .env_remove("PNDS_PARTICIPATION_RUN_ID")
             .env_remove("PNDS_RUNTIME_PORTS")
+            .env_remove("PNDS_AUDIO_INPUT_CHANNELS")
             .envs(env.iter().map(|(k, v)| (k, v)));
 
         // §12: spawn + ownership record (pid + entry marker) in one step —
@@ -2114,9 +2336,14 @@ impl SessionManager {
     /// Tears down whatever this generation already spawned, clears the
     /// handles, and only then publishes the `error` snapshot — so the
     /// state the user retries from is provably clean.
-    fn fail_start<R: tauri::Runtime>(&self, app: &AppHandle<R>, generation: u64, message: &str) {
+    fn fail_start<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        generation: u64,
+        message: &str,
+    ) -> bool {
         let inner = Arc::clone(&self.inner);
-        Self::fail_generation(app, &inner, generation, message.to_string());
+        Self::fail_generation(app, &inner, generation, message.to_string())
     }
 
     /// §12: the **single** failure exit for a generation, shared by the
@@ -2129,14 +2356,14 @@ impl SessionManager {
         inner: &Arc<Mutex<SessionInner>>,
         generation: u64,
         message: String,
-    ) {
+    ) -> bool {
         {
             let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.generation != generation {
-                return;
+                return false;
             }
         }
-        Self::teardown_children_generation(inner, Some(generation));
+        Self::teardown_children_generation(inner, generation, false);
         use tauri::Manager as _;
         if let Some(recording) = app.try_state::<crate::recording::RecordingManager>() {
             Self::reconcile_retired_recording(inner, &recording);
@@ -2159,7 +2386,7 @@ impl SessionManager {
             // #174: the mapping is revoked (daemon-side) by the teardown
             // above; the reported state clears with the failed run.
             guard.dns_mapping = DnsMappingState::default();
-        });
+        })
     }
 
     /// Pipes one child's stdout/stderr into the in-memory output tail and,
@@ -2294,6 +2521,9 @@ impl SessionManager {
                 return;
             }
             mutate(&mut guard.https_entry);
+            if let Some(entry) = &guard.participation_host {
+                entry.update_performer_url(guard.performer_url());
+            }
         }
         Self::emit_static(app, inner);
     }
@@ -2577,12 +2807,12 @@ impl SessionManager {
         create_master: F,
     ) -> bool
     where
-        F: FnOnce(u16, u32, u32, f32) -> Result<(), String>,
+        F: FnOnce(u16, &crate::project::audio::ChannelPlan, f32) -> Result<(), String>,
     {
         let (sc_port, volume, plan, current_generation) = {
             let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
             (
-                guard.scsynth_port,
+                guard.scsynth_port(),
                 guard.volume,
                 guard.channel_plan.clone(),
                 guard.generation,
@@ -2594,17 +2824,11 @@ impl SessionManager {
             return false;
         }
         // §8 steps 8–9 (internal): the master stage runs after the project
-        // group (§7.4). Without it the private buses reach nothing — fail
-        // loudly. N > 2 masters are fixed at unity gain (§7.5).
+        // group (§7.4) and bridges each intended hardware output.
         let needs_master_stage = matches!((sc_port, &plan), (Some(_), Some(_)));
         if let (Some(port), Some(plan)) = (sc_port, &plan) {
-            let gain = if plan.project_channels > 2 {
-                1.0
-            } else {
-                crate::project::audio::volume_percent_to_gain(volume)
-            };
-            if let Err(e) = create_master(port, plan.bridged_channels, plan.private_bus_start, gain)
-            {
+            let gain = crate::project::audio::volume_percent_to_gain(volume);
+            if let Err(e) = create_master(port, plan, gain) {
                 Self::fail_generation(
                     app,
                     inner,
@@ -2634,12 +2858,9 @@ impl SessionManager {
         // move, so a stop/retry that replaced this generation in the
         // meantime (generation or status moved) is rejected — the session
         // stays exactly as the winner left it.
-        if !Self::check_public_entry(app, inner, generation, PublicEntryCheck::Starting) {
-            return false;
-        }
         Self::transition(app, inner, generation, SessionStatus::Ready, |guard| {
-            if needs_master_stage {
-                guard.master_synth_ready = true;
+            if let Some(process) = guard.scsynth.as_mut().filter(|_| needs_master_stage) {
+                process.master_ready = true;
             }
             guard.startup_stage = 4;
         })
@@ -2652,15 +2873,19 @@ impl SessionManager {
         pid: u32,
         generation: u64,
     ) {
-        let mut last_entry_probe = Instant::now();
-        let mut probes = {
+        let (mut probes, capture) = {
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.generation != generation || guard.status != SessionStatus::Ready {
                 return;
             }
             let probes = RuntimeHealthProbes::new(&guard);
             guard.runtime_health = probes.as_ref().map(|probes| probes.monitor.snapshot());
-            probes
+            let capture = guard
+                .scsynth
+                .as_ref()
+                .and_then(|process| process.child.audio_capture())
+                .map(|capture| capture.identity.clone());
+            (probes, capture)
         };
         loop {
             std::thread::sleep(HEALTH_POLL_INTERVAL);
@@ -2677,7 +2902,7 @@ impl SessionManager {
                     guard
                         .scsynth
                         .as_mut()
-                        .and_then(|child| child.try_wait().ok().flatten())
+                        .and_then(|process| process.child.try_wait().ok().flatten())
                         .map(|status| format!("Audio server exited unexpectedly ({status})."))
                 });
             if let Some(message) = failure {
@@ -2692,6 +2917,14 @@ impl SessionManager {
             drop(guard);
             if let Some(probes) = probes.as_mut() {
                 if let Some(kind) = probes.monitor.take_due(Instant::now()) {
+                    if kind == ProbeKind::Audio {
+                        if let Some(capture) = &capture {
+                            if let Err(message) = capture.verify() {
+                                Self::fail_generation(app, inner, generation, message);
+                                return;
+                            }
+                        }
+                    }
                     // All HTTP/UDP I/O is outside the session lock. Only one
                     // bounded probe runs per turn; delayed timers never queue.
                     let (result, observation) = probes.poll(kind);
@@ -2707,18 +2940,6 @@ impl SessionManager {
                         return;
                     }
                 }
-            }
-            let probe_due = last_entry_probe.elapsed() >= Duration::from_secs(2);
-            if probe_due {
-                last_entry_probe = Instant::now();
-            }
-            if !Self::check_public_entry(
-                app,
-                inner,
-                generation,
-                PublicEntryCheck::Running { probe_due },
-            ) {
-                return;
             }
         }
     }
@@ -2779,7 +3000,7 @@ impl SessionManager {
                     "outputDevice": guard.output_device,
                     "sampleRate": guard.applied_sample_rate,
                     "scorePid": guard.child.as_ref().map(SupervisedChild::id),
-                    "audioPid": guard.scsynth.as_ref().map(SupervisedChild::id),
+                    "audioPid": guard.scsynth.as_ref().map(|process| process.child.id()),
                     "runtimeHealth": snapshot,
                     "health": guard.health,
                 });
@@ -2881,6 +3102,9 @@ impl SessionManager {
         }
         mutate(&mut guard);
         guard.status = to;
+        if to == SessionStatus::Ready {
+            guard.publish_host_run();
+        }
         if opens_generation {
             guard.generation = generation;
         }
@@ -2931,19 +3155,21 @@ impl SessionManager {
     /// scsynth binary upgrade decision.
     fn log_transient_retry(
         inner: &Arc<Mutex<SessionInner>>,
+        generation: u64,
         failure: &crate::project::audio::BootFailure,
     ) {
         log::warn!(
             "scsynth transient startup crash ({}); auto-retrying",
             failure.describe()
         );
-        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(log) = guard.logger.as_mut() {
-            log.write_line(&format!(
+        Self::write_session_log_line(
+            inner,
+            Some(generation),
+            &format!(
                 "scsynth transient startup crash ({}); auto-retrying",
                 failure.describe()
-            ));
-        }
+            ),
+        );
     }
 
     /// Issue #92 (2026-08-30 revision): the FINAL boot failure — after the
@@ -2954,10 +3180,14 @@ impl SessionManager {
     /// machine-readable trace of what a crashed scsynth said was nothing.
     fn log_boot_failure(
         inner: &Arc<Mutex<SessionInner>>,
+        generation: u64,
         failure: &crate::project::audio::BootFailure,
     ) {
         log::warn!("scsynth boot failed ({})", failure.describe());
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.logger_generation != Some(generation) {
+            return;
+        }
         if let Some(log) = guard.logger.as_mut() {
             log.write_line(&format!("scsynth boot failed ({})", failure.describe()));
             for line in &failure.output_tail {
@@ -2966,72 +3196,189 @@ impl SessionManager {
         }
     }
 
-    /// Boots scsynth on a fresh dynamic UDP port with K hardware output
-    /// channels (§7.2) and waits for /status (§8 step 4). On failure the
-    /// attempt is classified for the transient-crash gate (issue #92) and
-    /// the child is shut down through the supervised §12 escalation; an
-    /// unconfirmed kill records the pid so the next start's targeted cleanup
-    /// can free the audio device.
+    fn begin_scsynth_boot(&self, generation: u64) -> Result<Option<ScsynthBoot<'_>>, String> {
+        let mut inner = self.lock();
+        if !inner.is_starting(generation) {
+            return Ok(None);
+        }
+        if inner.has_cleanup_work() || inner.registry_cleanup_unconfirmed {
+            return Err(RUNTIME_CLEANUP_PENDING.into());
+        }
+        inner.scsynth_boot = Some(generation);
+        Ok(Some(ScsynthBoot {
+            inner: &self.inner,
+            generation,
+        }))
+    }
+
+    /// Run one boot attempt on a fresh port and settle the child before
+    /// allowing the transient-crash policy to make another attempt.
     fn boot_scsynth(
+        &self,
+        generation: u64,
         app_data_dir: &Path,
         sc_cfg: &crate::project::manifest::ScsynthConfig,
-        k: u32,
+        plan: &crate::project::audio::ChannelPlan,
         device: Option<&str>,
-    ) -> Result<(SupervisedChild, u16), crate::project::audio::BootFailure> {
-        let port = allocate_udp_port().map_err(crate::project::audio::BootFailure::other)?;
-        let binary = crate::project::audio::scsynth_binary_path()
-            .map_err(crate::project::audio::BootFailure::other)?;
-        let plugins = crate::project::audio::plugins_dir()
-            .map_err(crate::project::audio::BootFailure::other)?;
-        // §12: the ownership record is DEFERRED until the boot proves
-        // healthy — a failed boot kills the child right here (below), and a
-        // concurrent preflight's orphan cleanup must not see a boot in
-        // flight. `shutdown` records on its own when a kill stays
-        // unconfirmed.
+        capture: Option<&Arc<crate::project::audio::capture::CaptureRoute>>,
+    ) -> Result<Option<u16>, BootFailure> {
+        let cancelled = || !self.lock().is_starting(generation);
+        if cancelled() {
+            return Ok(None);
+        }
+        if let Some(capture) = capture {
+            capture.identity.verify().map_err(BootFailure::other)?;
+        }
+        let port = allocate_udp_port().map_err(BootFailure::other)?;
+        let binary = crate::project::audio::scsynth_binary_path().map_err(BootFailure::other)?;
+        let plugins = crate::project::audio::plugins_dir().map_err(BootFailure::other)?;
+        // The aggregate needs a durable engine owner as soon as it is used.
+        // Other boots defer registration until the engine proves healthy.
         let registry = ChildRegistry::new(app_data_dir.to_path_buf());
         let mut cmd =
-            crate::project::audio::scsynth_command(&binary, sc_cfg, k, port, &plugins, device);
+            crate::project::audio::scsynth_command(&binary, sc_cfg, plan, port, &plugins, device);
         // §12 marker: the resolved path is part of the spawned command line
         // in both the packaged and the dev layout, so a later targeted
         // cleanup matches exactly this scsynth — never a performer's own.
-        let marker = binary.to_string_lossy().into_owned();
-        let mut child =
-            SupervisedChild::spawn_deferred(&registry, marker, &mut cmd).map_err(|e| {
-                crate::project::audio::BootFailure::other(format!("Failed to start scsynth: {e}"))
-            })?;
-        let pid = child.id();
-
-        let wait = match crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}")) {
-            Ok(client) => crate::project::audio::wait_for_scsynth(&client, child.child()),
-            Err(e) => Err(crate::project::audio::BootWaitFailure::Osc(e)),
+        let marker = capture
+            .and_then(|capture| capture.aggregate_marker())
+            .unwrap_or_else(|| binary.to_string_lossy().into_owned());
+        let (child, registration) = {
+            // Stop and replacement serialize with this spawn, including every retry.
+            let inner = self.lock();
+            if !inner.is_starting(generation) {
+                return Ok(None);
+            }
+            let mut child = SupervisedChild::spawn_deferred(&registry, marker, &mut cmd)
+                .map_err(|error| BootFailure::other(format!("Failed to start scsynth: {error}")))?;
+            let registration = capture.map_or(Ok(()), |capture| {
+                child.hold_audio_capture(Arc::clone(capture))
+            });
+            (child, registration)
         };
-        if let Err(wait_failure) = wait {
-            let failure =
-                crate::project::audio::classify_boot_failure(&wait_failure, child.child());
-            // §12 bounded shutdown: an unconfirmed kill keeps (here:
-            // creates) the ownership record for the next start's cleanup.
-            child.shutdown(children::SCSYNTH_SHUTDOWN_GRACE_WINDOW);
-            return Err(failure);
+        let mut process = ScsynthProcess::new(generation, child, port);
+        let pid = process.child.id();
+        let boot = (|| {
+            registration.map_err(|message| {
+                BootFailure::other(format!("audio.errors.ownership: {message}"))
+            })?;
+            let client = crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}"))
+                .map_err(BootFailure::other)?;
+            let readiness =
+                crate::project::audio::wait_for_scsynth(&client, process.child.child(), cancelled)
+                    .map_err(|error| {
+                        crate::project::audio::classify_boot_failure(&error, process.child.child())
+                    })?;
+            if readiness == BootReadiness::Ready {
+                if let Some(capture) = capture {
+                    capture.identity.verify().map_err(BootFailure::other)?;
+                }
+                process.child.register();
+            }
+            Ok(readiness)
+        })();
+        let accepted = self.finish_scsynth_boot(process, boot, Self::shutdown_scsynth_child)?;
+        if accepted.is_some() {
+            let device = device.unwrap_or("system default");
+            log::info!("scsynth ready on UDP port {port} (pid {pid}, device: {device})");
         }
-        child.register();
-        log::info!(
-            "scsynth ready on UDP port {port} (pid {pid}, device: {})",
-            device.unwrap_or("system default")
+        Ok(accepted)
+    }
+
+    fn finish_scsynth_boot(
+        &self,
+        mut process: ScsynthProcess,
+        boot: Result<BootReadiness, BootFailure>,
+        shutdown: impl FnOnce(&mut SupervisedChild) -> ShutdownOutcome,
+    ) -> Result<Option<u16>, BootFailure> {
+        let generation = process.generation;
+        if matches!(boot, Ok(BootReadiness::Ready)) {
+            let mut inner = self.lock();
+            if inner.is_starting(generation) && inner.scsynth_boot == Some(generation) {
+                let port = process.port;
+                let child = process.child.child();
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+                inner.scsynth = Some(process);
+                inner.startup_stage = 2;
+                drop(inner);
+                if let Some(stdout) = stdout {
+                    self.spawn_output_reader(stdout, "scsynth", generation);
+                }
+                if let Some(stderr) = stderr {
+                    self.spawn_output_reader(stderr, "scsynth", generation);
+                }
+                return Ok(Some(port));
+            }
+        }
+        let shutdown = Self::retire_scsynth(&self.inner, process, false, shutdown);
+        let Err(mut failure) = boot else {
+            return Ok(None);
+        };
+        if !self.lock().is_starting(generation) {
+            return Ok(None);
+        }
+
+        if shutdown == ShutdownOutcome::Unconfirmed {
+            failure.message.insert_str(0, "audio.errors.cleanup: ");
+            failure.exit = None;
+        }
+        Err(failure)
+    }
+
+    fn retire_scsynth(
+        inner: &Arc<Mutex<SessionInner>>,
+        mut process: ScsynthProcess,
+        send_quit: bool,
+        shutdown: impl FnOnce(&mut SupervisedChild) -> ShutdownOutcome,
+    ) -> ShutdownOutcome {
+        // An exited child or a previously attempted teardown cannot authorize
+        // an OSC message to a port that another process may now own.
+        if send_quit && matches!(process.child.try_wait(), Ok(None)) {
+            let port = process.port;
+            if let Ok(client) =
+                crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}"))
+            {
+                crate::project::audio::quit_scsynth(&client, process.master_ready);
+            }
+        }
+        let outcome = shutdown(&mut process.child);
+        Self::log_child_shutdown(
+            inner,
+            process.child.id(),
+            "scsynth",
+            Some(process.generation),
+            outcome,
         );
-        Ok((child, port))
+        if outcome == ShutdownOutcome::Unconfirmed {
+            let mut guard = inner.lock().unwrap_or_else(|error| error.into_inner());
+            guard.cleanup_children.push(CleanupChild::Scsynth {
+                process,
+                send_quit: false,
+            });
+        }
+        outcome
+    }
+
+    fn shutdown_scsynth_child(child: &mut SupervisedChild) -> ShutdownOutcome {
+        child.shutdown(children::SCSYNTH_SHUTDOWN_GRACE_WINDOW)
     }
 
     /// §8 steps 8–9 (internal): create the App master group with K mono
-    /// instances bridging private bus B+i to hardware bus i (§7.4).
-    fn create_master_stage(port: u16, k: u32, b: u32, gain: f32) -> Result<(), String> {
+    /// instances bridging private bus B+i to hardware bus P+i (§7.4).
+    fn create_master_stage(
+        port: u16,
+        plan: &crate::project::audio::ChannelPlan,
+        gain: f32,
+    ) -> Result<(), String> {
         let client = crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}"))?;
         let synthdef = crate::project::audio::master_synthdef_path()?;
-        crate::project::audio::create_master_stage(&client, &synthdef, k, b, gain)
+        crate::project::audio::create_master_stage(&client, &synthdef, plan, gain)
     }
 
     /// Stops the node score server and scsynth (§12): node SIGTERM with a
-    /// grace window, master synth release, scsynth quit. Handles are always
-    /// cleared, so the session is provably child-free afterwards (§12).
+    /// grace window, master synth release, scsynth quit. Keep every handle
+    /// whose exit could not be confirmed for the next Stop or Retry (§12).
     ///
     /// Issue #93: the two children have separate grace windows — the score
     /// server is bounded at 2s (healthy projects exit in 0.01–0.2s; a
@@ -3049,69 +3396,38 @@ impl SessionManager {
     /// re-runs the targeted orphan cleanup before its port preflight. Both
     /// rules live in `SupervisedChild::shutdown` — teardown only sequences
     /// the two children and mirrors the outcomes into the logs.
-    fn teardown_children(inner: &Arc<Mutex<SessionInner>>) {
-        Self::teardown_children_generation(inner, None);
-    }
-
-    fn teardown_children_generation(inner: &Arc<Mutex<SessionInner>>, expected: Option<u64>) {
-        let (
-            node_child,
-            sc_child,
-            sc_port,
-            master_ready,
-            gateway,
-            admission,
-            dns_mapping_lease,
-            log_generation,
-            mut cleanup_children,
-            mut cleanup_entries,
-        ) = {
+    fn teardown_children_generation(
+        inner: &Arc<Mutex<SessionInner>>,
+        generation: u64,
+        retry_pending_audio: bool,
+    ) {
+        let teardown = {
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-            if expected.is_some_and(|generation| guard.generation != generation) {
+            if guard.generation != generation {
                 return;
             }
-            guard.teardown_count += 1;
-            guard.runtime_sockets.take();
-            guard.creation_audio_analyzer = None;
-            guard.creation_audio_stats = None;
-            if guard.child.is_some() {
-                if let Some(generation) = guard.score_run_generation.take() {
-                    guard.pending_recording_retirements.insert(generation);
-                }
-            }
-            (
-                guard.child.take(),
-                guard.scsynth.take(),
-                guard.scsynth_port.take(),
-                std::mem::take(&mut guard.master_synth_ready),
-                // #140: the entry closes FIRST — phones see a clean
-                // disconnect instead of routing into whatever comes
-                // next, and no stale entry outlives the session.
-                guard.gateway.take(),
-                guard.participation_host.clone(),
-                // #174: the generation that holds the daemon's DNS
-                // mapping — only that holder may revoke it.
-                guard.dns_mapping_lease.take(),
-                // Issue #93: teardown may only touch the log of the session
-                // it is tearing down. A start() that interleaves during the
-                // kill windows installs the NEXT session's log — every write
-                // and the close below are gated on this captured generation
-                // so a dying generation's teardown can never close a newer
-                // session's log.
-                guard.logger_generation,
-                std::mem::take(&mut guard.cleanup_children),
-                std::mem::take(&mut guard.cleanup_entries),
-            )
+            guard.take_teardown(retry_pending_audio)
         };
-        let had_pending_cleanup = !cleanup_children.is_empty() || !cleanup_entries.is_empty();
-        let had_children =
-            node_child.is_some() || sc_child.is_some() || !cleanup_children.is_empty();
+        Self::finish_teardown(inner, teardown);
+    }
+
+    fn finish_teardown(inner: &Arc<Mutex<SessionInner>>, teardown: RuntimeTeardown) {
+        let RuntimeTeardown {
+            children,
+            entries: mut cleanup_entries,
+            admission,
+            gateway,
+            dns_mapping,
+            analyzer,
+            log_generation,
+        } = teardown;
+        let had_children = !children.is_empty();
+        drop(analyzer);
         let mut unconfirmed_entries = Vec::new();
         let mut unconfirmed_children = Vec::new();
         Self::write_session_log_line(inner, log_generation, "Session ending — stopping processes");
 
-        // Revoke old HTTP/WS routes before the score-server port can be
-        // reused. Metadata then explicitly reports an ended performance.
+        // Clear the stopped run and recover the control listener if it failed.
         if let Some(entry) = admission {
             if !cleanup_entries
                 .iter()
@@ -3122,10 +3438,6 @@ impl SessionManager {
         }
         for entry in cleanup_entries {
             if let Err(error) = entry.stop() {
-                inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .cleanup_unconfirmed = true;
                 log::error!("PNDS Client entry cleanup failed: {error}");
                 unconfirmed_entries.push(entry);
             }
@@ -3141,37 +3453,32 @@ impl SessionManager {
         // daemon clears it, the domain turns NXDOMAIN (never the public
         // address), and ordinary forwarding continues. Best-effort: the
         // lease bounds any residue if the daemon is gone.
-        if let Some(lease) = dns_mapping_lease {
+        if let Some(lease) = dns_mapping {
             Self::write_session_log_line(inner, log_generation, "Revoking the DNS mapping");
             lease.revoke();
             Self::write_session_log_line(inner, log_generation, "DNS mapping revocation attempted");
         }
 
-        if let Some(node) = node_child {
-            cleanup_children.push((
-                node,
-                children::SCORE_SERVER_SHUTDOWN_GRACE_WINDOW,
-                "Score server",
-            ));
-        }
         // Retained handles carry the original process identity, never a guessed PID.
         // Node remains before scsynth so its graceful release can still use audio.
-        for (mut child, window, label) in cleanup_children {
-            if !Self::stop_child_and_log(inner, &mut child, window, label, log_generation) {
-                unconfirmed_children.push((child, window, label));
-            }
-        }
-        if let Some(mut sc) = sc_child {
-            if let Some(port) = sc_port {
-                if let Ok(client) =
-                    crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}"))
-                {
-                    crate::project::audio::quit_scsynth(&client, master_ready);
+        for child in children {
+            match child {
+                CleanupChild::ScoreServer(mut child) => {
+                    let outcome = child.shutdown(children::SCORE_SERVER_SHUTDOWN_GRACE_WINDOW);
+                    Self::log_child_shutdown(
+                        inner,
+                        child.id(),
+                        "Score server",
+                        log_generation,
+                        outcome,
+                    );
+                    if outcome == ShutdownOutcome::Unconfirmed {
+                        unconfirmed_children.push(CleanupChild::ScoreServer(child));
+                    }
                 }
-            }
-            let window = children::SCSYNTH_SHUTDOWN_GRACE_WINDOW;
-            if !Self::stop_child_and_log(inner, &mut sc, window, "scsynth", log_generation) {
-                unconfirmed_children.push((sc, window, "scsynth"));
+                CleanupChild::Scsynth { process, send_quit } => {
+                    Self::retire_scsynth(inner, process, send_quit, Self::shutdown_scsynth_child);
+                }
             }
         }
 
@@ -3186,23 +3493,24 @@ impl SessionManager {
         }
         {
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.cleanup_children.extend(unconfirmed_children);
+            guard.cleanup_entries.extend(unconfirmed_entries);
+            guard.teardown_count -= 1;
+            let settled = !guard.has_cleanup_work();
+            let cleanup_confirmed = settled && !guard.registry_cleanup_unconfirmed;
             if guard.logger_generation == log_generation {
                 if let Some(ref mut log) = guard.logger {
-                    log.write_line("All processes stopped");
+                    log.write_line(if cleanup_confirmed {
+                        "All processes stopped"
+                    } else {
+                        "Runtime cleanup still pending"
+                    });
                     log.close();
                 }
                 guard.logger = None;
                 guard.logger_generation = None;
             }
-            guard.cleanup_children.extend(unconfirmed_children);
-            guard.cleanup_entries.extend(unconfirmed_entries);
-            guard.teardown_count -= 1;
-            if guard.teardown_count == 0
-                && guard.cleanup_children.is_empty()
-                && guard.cleanup_entries.is_empty()
-                && (had_pending_cleanup || !guard.pending_recording_retirements.is_empty())
-            {
-                guard.cleanup_unconfirmed = guard.registry_cleanup_unconfirmed;
+            if settled {
                 let retired: Vec<_> = guard.pending_recording_retirements.drain().collect();
                 for generation in retired {
                     guard.retired_recording_runs.push(RetiredRecordingRun {
@@ -3214,41 +3522,31 @@ impl SessionManager {
         }
     }
 
-    /// Issue #93: shuts one child down through the supervised §12 escalation
-    /// and mirrors the outcome into both the App log and the session log
+    /// Issue #93: mirrors the shutdown outcome in the App and session logs
     /// (gated on `log_generation` so a concurrent newer session's log is
     /// never touched). The registry discipline (clear on confirm, keep on
     /// unconfirmed) is `SupervisedChild::shutdown`'s own.
-    fn stop_child_and_log(
+    fn log_child_shutdown(
         inner: &Arc<Mutex<SessionInner>>,
-        child: &mut SupervisedChild,
-        window: std::time::Duration,
+        pid: u32,
         label: &str,
         log_generation: Option<u64>,
-    ) -> bool {
-        let pid = child.id();
-        let outcome = child.shutdown(window);
-        let confirmed = outcome == ShutdownOutcome::Confirmed;
+        outcome: ShutdownOutcome,
+    ) {
         let line = match outcome {
             ShutdownOutcome::Confirmed => {
                 log::info!("{label} stopped (pid {pid})");
                 format!("{label} stopped (pid {pid})")
             }
             ShutdownOutcome::Unconfirmed => {
-                inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .cleanup_unconfirmed = true;
-                log::warn!(
-                    "{label} (pid {pid}) could not be confirmed dead; keeping its ownership record for the next start"
+                let line = format!(
+                    "{label} (pid {pid}) could not be confirmed dead; keeping its handle for the next cleanup"
                 );
-                format!(
-                    "{label} (pid {pid}) could not be confirmed dead; keeping its ownership record for the next start"
-                )
+                log::warn!("{line}");
+                line
             }
         };
         Self::write_session_log_line(inner, log_generation, &line);
-        confirmed
     }
 
     /// Issue #93: appends one line to the session log, but only while that
@@ -3353,33 +3651,34 @@ impl SessionManager {
         // user's pending selection across the stop barrier. The direct
         // `any → Idle` of an idempotent stop. Either way a new generation
         // opens, retiring every supervisor of the old one.
-        let opened = if had_resources {
-            Self::transition(
-                app,
-                &self.inner,
-                generation,
-                SessionStatus::Stopping,
-                |inner| {
+        let mut teardown = None;
+        Self::transition(
+            app,
+            &self.inner,
+            generation,
+            if had_resources {
+                SessionStatus::Stopping
+            } else {
+                SessionStatus::Idle
+            },
+            |inner| {
+                // Claim only the run this transition retires.
+                teardown = Some(inner.take_teardown(true));
+                if had_resources {
                     inner.audio_mode = None;
                     inner.lan_ip = None;
                     inner.host_address = None;
-                },
-            )
-        } else {
-            Self::transition(app, &self.inner, generation, SessionStatus::Idle, |inner| {
-                inner.reset_run_state();
-            })
-        };
-        if expected.is_some() && !opened {
+                } else {
+                    inner.reset_run_state();
+                }
+            },
+        );
+        let Some(teardown) = teardown else {
             return Ok(false);
-        }
+        };
 
         let inner = Arc::clone(&self.inner);
-        if expected.is_some() {
-            Self::teardown_children_generation(&inner, Some(generation));
-        } else {
-            Self::teardown_children(&inner);
-        }
+        Self::finish_teardown(&inner, teardown);
         use tauri::Manager as _;
         if let Some(recording) = app.try_state::<crate::recording::RecordingManager>() {
             Self::reconcile_retired_recording(&inner, &recording);
@@ -3397,10 +3696,8 @@ impl SessionManager {
         Ok(stopped)
     }
 
-    /// §7.5: set the master volume (percent 0-100, dB-linear). Applied live
-    /// via OSC when an internal session is running. For N > 2 projects the
-    /// master is fixed at 100% / 0 dB: 100 is a successful no-op, anything
-    /// else is a diagnosable error.
+    /// §7.5: set the session's master volume (0–100, dB-linear). A ready
+    /// Internal master applies the gain to all bridged outputs.
     pub fn set_master_volume<R: tauri::Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -3408,29 +3705,14 @@ impl SessionManager {
     ) -> Result<(), String> {
         let percent = percent.clamp(0.0, 100.0);
         {
-            let inner = self.lock();
-            if let Some(plan) = &inner.channel_plan {
-                if plan.project_channels > 2 {
-                    if (percent - 100.0).abs() > f32::EPSILON {
-                        return Err(format!(
-                            "Master volume is fixed at 100% (0 dB) for {}-channel projects; adjust the monitoring level downstream",
-                            plan.project_channels
-                        ));
-                    }
-                    return Ok(());
-                }
-            }
-        }
-        let (port, apply) = {
             let mut inner = self.lock();
-            inner.volume = percent;
-            // §8 step 10: master_synth_ready flips in the same critical
-            // section as `ready`, so this single flag is the live-audio gate
-            // (none/external sessions never set it).
-            (inner.scsynth_port, inner.master_synth_ready)
-        };
-        if apply {
-            if let Some(port) = port {
+            // Send and record the gain under the same run's lock.
+            if let Some(process) = inner
+                .scsynth
+                .as_ref()
+                .filter(|process| process.master_ready)
+            {
+                let port = process.port;
                 let client =
                     crate::project::audio::OscClient::connect(&format!("127.0.0.1:{port}"))?;
                 crate::project::audio::set_master_gain(
@@ -3438,9 +3720,60 @@ impl SessionManager {
                     crate::project::audio::volume_percent_to_gain(percent),
                 )?;
             }
+            inner.volume = percent;
         }
         self.emit(app);
         Ok(())
+    }
+
+    fn lock_ready_external_run(
+        &self,
+        generation: &str,
+    ) -> Result<MutexGuard<'_, SessionInner>, String> {
+        let inner = self.lock();
+        if inner.status != SessionStatus::Ready
+            || inner.audio_mode != Some(AudioMode::External)
+            || inner.generation.to_string() != generation
+        {
+            return Err("The External volume session is no longer current".into());
+        }
+        Ok(inner)
+    }
+
+    /// A delayed fader gesture can only send on the External run it came from.
+    pub fn set_external_master_volume<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        expected_generation: &str,
+        percent: f32,
+    ) -> Result<SessionSnapshot, String> {
+        if !(0.0..=100.0).contains(&percent) {
+            return Err("External volume must be between 0 and 100 percent".into());
+        }
+        let (target, client) = {
+            let inner = self.lock_ready_external_run(expected_generation)?;
+            let target = inner.osc_target.clone().ok_or("No applied OSC target")?;
+            let client = inner
+                .external_volume
+                .as_ref()
+                .and_then(ExternalVolume::client);
+            (target, client)
+        };
+        // Name resolution can block. Recheck run ownership before the UDP write.
+        let client = client.map_or_else(|| ExternalVolume::connect(&target), Ok);
+        let snapshot = {
+            let mut inner = self.lock_ready_external_run(expected_generation)?;
+            let volume = inner
+                .external_volume
+                .as_mut()
+                .ok_or("The External volume state is unavailable")?;
+            if let Err(error) = volume.set_percent(percent, client) {
+                log::warn!("External volume send failed: {error}");
+            }
+            inner.snapshot()
+        };
+        self.emit(app);
+        Ok(snapshot)
     }
 
     /// v1.5.0 (#130): flips the projection start gate (投影开演 ⇄ 撤回).
@@ -3565,15 +3898,10 @@ impl SessionManager {
         if let Some(pid) = inner.child.as_ref().map(|c| c.id()) {
             pids.insert(pid);
         }
-        if let Some(pid) = inner.scsynth.as_ref().map(|c| c.id()) {
-            pids.insert(pid);
+        if let Some(process) = &inner.scsynth {
+            pids.insert(process.child.id());
         }
-        pids.extend(
-            inner
-                .cleanup_children
-                .iter()
-                .map(|(child, _, _)| child.id()),
-        );
+        pids.extend(inner.cleanup_children.iter().map(CleanupChild::id));
         pids
     }
 
@@ -3710,7 +4038,7 @@ mod tests {
 
     /// A supervised `sleep` child recorded in `dir`'s registry — the test
     /// stand-in for a session child (node score server / scsynth).
-    fn supervised_sleep(dir: &Path, seconds: u32) -> SupervisedChild {
+    pub(super) fn supervised_sleep(dir: &Path, seconds: u32) -> SupervisedChild {
         let registry = ChildRegistry::new(dir.to_path_buf());
         let mut cmd = Command::new("sleep");
         cmd.arg(seconds.to_string());
@@ -3773,6 +4101,7 @@ mod tests {
         assert_eq!(get("PNDS_OSC_TARGET"), Some("127.0.0.1:49328"));
         assert_eq!(get("PNDS_AUDIO_OUTPUT_BUS"), Some("16"));
         assert_eq!(get("PNDS_AUDIO_OUTPUT_CHANNELS"), Some("16"));
+        assert_eq!(get("PNDS_AUDIO_INPUT_CHANNELS"), Some("0"));
         assert_eq!(get("PNDS_HOST_IP"), Some("192.168.1.10"));
         // Channel-poor bridge: 16ch project on a 2ch device → B = K = 2, N = 16.
         request.channel_plan = Some(crate::project::audio::channel_plan(16, 2));
@@ -3784,6 +4113,25 @@ mod tests {
         };
         assert_eq!(get("PNDS_AUDIO_OUTPUT_BUS"), Some("2"));
         assert_eq!(get("PNDS_AUDIO_OUTPUT_CHANNELS"), Some("16"));
+    }
+
+    #[test]
+    fn env_internal_capture_uses_actual_input_count_and_private_bus_offset() {
+        let mut request = StartRequest::new(
+            "/p".into(),
+            crate::types::AudioMode::Internal,
+            "192.168.1.10".into(),
+            None,
+        );
+        request.resolved_osc_target = Some("127.0.0.1:49328".into());
+        request.channel_plan =
+            Some(crate::project::audio::capture::input_channel_plan(2, 2, 2, 2, 2, 8).unwrap());
+        let env = build_score_server_env(&request)
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(env["PNDS_AUDIO_INPUT_CHANNELS"], "2");
+        assert_eq!(env["PNDS_AUDIO_OUTPUT_BUS"], "6");
+        assert_eq!(env["PNDS_AUDIO_OUTPUT_CHANNELS"], "2");
     }
 
     #[test]
@@ -3978,39 +4326,68 @@ mod tests {
     }
 
     #[test]
-    fn multichannel_volume_is_fixed_at_unity() {
+    fn multichannel_volume_updates_the_master_group_and_resets_between_runs() {
+        use rosc::{OscMessage, OscPacket, OscType};
+
         let app = tauri::test::mock_app().handle().clone();
-        // tauri-specta emits resolve their registry entry at call time;
-        // mount the real event set on the mock app.
         crate::events::events_builder().mount_events(&app);
         let manager = SessionManager::default();
-        {
-            let mut inner = manager.lock();
-            inner.channel_plan = Some(crate::project::audio::channel_plan(16, 16));
-            inner.volume = 100.0;
+        for device_channels in [16, 4] {
+            let receiver = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+            receiver
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            {
+                let mut inner = manager.lock();
+                inner.status = SessionStatus::Ready;
+                inner.audio_mode = Some(AudioMode::Internal);
+                inner.scsynth = Some(ScsynthProcess::exited_fixture(
+                    inner.generation,
+                    receiver.local_addr().unwrap().port(),
+                    true,
+                ));
+                inner.channel_plan = Some(crate::project::audio::channel_plan(16, device_channels));
+            }
+            assert_eq!(manager.snapshot().volume, 100.0);
+            for percent in [80.0, 0.0, 80.0] {
+                manager.set_master_volume(&app, percent).unwrap();
+                let mut bytes = [0; 128];
+                let size = receiver.recv(&mut bytes).unwrap();
+                let (_, packet) = rosc::decoder::decode_udp(&bytes[..size]).unwrap();
+                assert_eq!(
+                    packet,
+                    OscPacket::Message(OscMessage {
+                        addr: "/n_set".into(),
+                        args: vec![
+                            OscType::Int(crate::project::audio::MASTER_GROUP_ID),
+                            OscType::String("gain".into()),
+                            OscType::Float(crate::project::audio::volume_percent_to_gain(percent)),
+                        ],
+                    })
+                );
+                assert_eq!(manager.snapshot().volume, percent);
+            }
+            manager.lock().reset_run_state();
+            assert_eq!(manager.snapshot().volume, 100.0);
         }
-        // Non-100 is a diagnosable error.
-        let err = manager.set_master_volume(&app, 50.0).unwrap_err();
-        assert!(err.contains("fixed at 100%"), "unexpected: {err}");
-        assert!(err.contains("16"), "unexpected: {err}");
-        // 100 is a successful no-op.
-        manager.set_master_volume(&app, 100.0).unwrap();
-        assert_eq!(manager.snapshot().volume, 100.0);
     }
 
     #[test]
-    fn stereo_volume_updates_normally() {
+    fn stereo_volume_starts_at_100_and_resets_between_runs() {
         let app = tauri::test::mock_app().handle().clone();
         // tauri-specta emits resolve their registry entry at call time;
         // mount the real event set on the mock app.
         crate::events::events_builder().mount_events(&app);
         let manager = SessionManager::default();
+        assert_eq!(manager.snapshot().volume, 100.0);
         {
             let mut inner = manager.lock();
             inner.channel_plan = Some(crate::project::audio::channel_plan(2, 2));
         }
         manager.set_master_volume(&app, 40.0).unwrap();
         assert_eq!(manager.snapshot().volume, 40.0);
+        manager.lock().reset_run_state();
+        assert_eq!(manager.snapshot().volume, 100.0);
     }
 
     /// #130: the projection gate — ready-gated toggling, session-level
@@ -4248,7 +4625,7 @@ mod tests {
             let scsynth = supervised_sleep(dir.path(), 31);
             let expected: HashSet<u32> = [node.id(), scsynth.id()].into_iter().collect();
             inner.child = Some(node);
-            inner.scsynth = Some(scsynth);
+            inner.scsynth = Some(ScsynthProcess::new(inner.generation, scsynth, 0));
             inner.status = SessionStatus::Ready;
             expected
         };
@@ -4288,11 +4665,11 @@ mod tests {
             manager.with_inactive_project(&other, publish).unwrap();
             assert!(published.get());
         }
-        for (teardown_count, cleanup_unconfirmed) in [(1, false), (0, true)] {
+        for (teardown_count, registry_cleanup_unconfirmed) in [(1, false), (0, true)] {
             let mut inner = manager.lock();
             inner.status = SessionStatus::Error;
             inner.teardown_count = teardown_count;
-            inner.cleanup_unconfirmed = cleanup_unconfirmed;
+            inner.registry_cleanup_unconfirmed = registry_cleanup_unconfirmed;
             drop(inner);
             assert!(manager.with_inactive_project(&installed, publish).is_err());
         }
@@ -4312,7 +4689,7 @@ mod tests {
         {
             let mut inner = manager.lock();
             inner.status = SessionStatus::Idle;
-            inner.cleanup_unconfirmed = false;
+            inner.registry_cleanup_unconfirmed = false;
         }
         manager
             .with_inactive_project(&installed, || {
@@ -4336,7 +4713,11 @@ mod tests {
             inner.project_path = Some(dir.path().to_string_lossy().into_owned());
             inner.status = SessionStatus::Error;
             inner.child = Some(supervised_sleep(dir.path(), 30));
-            inner.scsynth = Some(supervised_sleep(dir.path(), 31));
+            inner.scsynth = Some(ScsynthProcess::new(
+                inner.generation,
+                supervised_sleep(dir.path(), 31),
+                0,
+            ));
         }
         let published = std::cell::Cell::new(false);
         let result = manager.with_inactive_project(dir.path(), || {
@@ -4373,6 +4754,7 @@ mod tests {
 
         std::fs::write(source.join("s.js"), "// replacement performance B").unwrap();
         pack_project_at(&source, Some(&archive), true, env!("CARGO_PKG_VERSION")).unwrap();
+        let creation = crate::commands::creation::CreationState::default();
         for status in [
             SessionStatus::Starting,
             SessionStatus::Ready,
@@ -4383,11 +4765,15 @@ mod tests {
                 inner.status = status;
                 inner.project_path = Some(installed.to_string_lossy().into_owned());
             }
-            let result = install_bundle_for_session(&bundles, &archive, &manager);
+            let result = install_bundle_for_session(&bundles, &archive, &manager, None, None);
             assert!(
                 result.is_err(),
                 "live install must be protected in {status}"
             );
+            assert!(crate::project::bundle::reclaim_bundle_dir_for_session(
+                &bundles, &installed, &manager, &creation,
+            )
+            .is_err());
             assert_eq!(
                 std::fs::read_to_string(installed.join("s.js")).unwrap(),
                 "// installed performance A"
@@ -4397,7 +4783,7 @@ mod tests {
         // Opening a different installed slot does not interrupt the live tree.
         let other_archive = dir.path().join("other.pnds");
         let mut other_manifest = manifest.clone();
-        other_manifest.id = "other-fixture".into();
+        other_manifest.version = "2.0.0".into();
         std::fs::write(
             source.join("manifest.json"),
             serde_json::to_vec(&other_manifest).unwrap(),
@@ -4410,7 +4796,8 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
         )
         .unwrap();
-        let other = install_bundle_for_session(&bundles, &other_archive, &manager).unwrap();
+        let other =
+            install_bundle_for_session(&bundles, &other_archive, &manager, None, None).unwrap();
         assert_ne!(other, installed);
         assert_eq!(
             std::fs::read_to_string(installed.join("s.js")).unwrap(),
@@ -4419,7 +4806,7 @@ mod tests {
 
         manager.stop(&app).unwrap();
         assert_eq!(
-            install_bundle_for_session(&bundles, &archive, &manager).unwrap(),
+            install_bundle_for_session(&bundles, &archive, &manager, None, None).unwrap(),
             installed
         );
         assert_eq!(
@@ -4448,7 +4835,7 @@ mod tests {
         // Simulate the supervisor's failure path: teardown, then the
         // error snapshot.
         let inner = std::sync::Arc::clone(&manager.inner);
-        SessionManager::teardown_children(&inner);
+        SessionManager::teardown_children_generation(&inner, 0, false);
 
         let snapshot = manager.snapshot();
         assert_eq!(snapshot.status, SessionStatus::Error);
@@ -4481,8 +4868,7 @@ mod tests {
             let mut inner = manager.lock();
             inner.generation += 1;
             inner.child = Some(node);
-            inner.scsynth = Some(scsynth);
-            inner.scsynth_port = Some(57110);
+            inner.scsynth = Some(ScsynthProcess::new(inner.generation, scsynth, 0));
             inner.status = SessionStatus::Starting;
             inner.startup_stage = 3;
             inner.generation
@@ -4507,7 +4893,10 @@ mod tests {
         {
             let guard = manager.lock();
             assert!(guard.scsynth.is_none(), "scsynth handle must be cleared");
-            assert!(guard.scsynth_port.is_none(), "scsynth port must be cleared");
+            assert!(
+                guard.scsynth_port().is_none(),
+                "scsynth port must be cleared"
+            );
         }
         for pid in [node_pid, sc_pid] {
             let alive = Command::new("/bin/kill")
@@ -4536,7 +4925,11 @@ mod tests {
             inner.generation += 1;
             inner.status = SessionStatus::Starting;
             inner.startup_stage = 3;
-            inner.scsynth_port = Some(57110);
+            inner.scsynth = Some(ScsynthProcess::exited_fixture(
+                inner.generation,
+                57110,
+                false,
+            ));
             inner.channel_plan = Some(crate::project::audio::channel_plan(2, 2));
             inner.generation
         };
@@ -4544,7 +4937,8 @@ mod tests {
         let inner = std::sync::Arc::clone(&manager.inner);
         let observed = std::sync::Mutex::new(SessionStatus::Idle);
         let reached_ready =
-            SessionManager::complete_startup(&app, &inner, generation, |_port, _k, _b, _gain| {
+            SessionManager::complete_startup(&app, &inner, generation, |_port, _plan, gain| {
+                assert_eq!(gain, 1.0, "the stereo master starts at unity gain");
                 *observed.lock().unwrap() = manager.lock().status;
                 Ok(())
             });
@@ -4558,7 +4952,7 @@ mod tests {
         let guard = manager.lock();
         assert_eq!(guard.status, SessionStatus::Ready);
         assert_eq!(guard.startup_stage, 4);
-        assert!(guard.master_synth_ready);
+        assert!(guard.scsynth.as_ref().unwrap().master_ready);
     }
 
     /// §8: a master-stage failure fails the whole generation — from
@@ -4575,14 +4969,18 @@ mod tests {
             inner.generation += 1;
             inner.status = SessionStatus::Starting;
             inner.startup_stage = 3;
-            inner.scsynth_port = Some(57110);
+            inner.scsynth = Some(ScsynthProcess::exited_fixture(
+                inner.generation,
+                57110,
+                false,
+            ));
             inner.channel_plan = Some(crate::project::audio::channel_plan(2, 2));
             inner.generation
         };
 
         let inner = std::sync::Arc::clone(&manager.inner);
         let reached_ready =
-            SessionManager::complete_startup(&app, &inner, generation, |_port, _k, _b, _gain| {
+            SessionManager::complete_startup(&app, &inner, generation, |_port, _plan, _gain| {
                 Err("synthdef load timed out".to_string())
             });
 
@@ -4594,7 +4992,7 @@ mod tests {
             Some("Audio master stage failed: synthdef load timed out")
         );
         assert_eq!(snapshot.startup_stage, 0);
-        assert!(!manager.lock().master_synth_ready);
+        assert!(manager.lock().scsynth.is_none());
     }
 
     /// None mode has no App-side master stage (§9): health ready is the
@@ -4616,7 +5014,7 @@ mod tests {
 
         let inner = std::sync::Arc::clone(&manager.inner);
         let reached_ready =
-            SessionManager::complete_startup(&app, &inner, generation, |_port, _k, _b, _gain| {
+            SessionManager::complete_startup(&app, &inner, generation, |_port, _plan, _gain| {
                 panic!("none mode must not touch scsynth")
             });
 
@@ -4624,7 +5022,7 @@ mod tests {
         let snapshot = manager.snapshot();
         assert_eq!(snapshot.status, SessionStatus::Ready);
         assert_eq!(snapshot.startup_stage, 4);
-        assert!(!manager.lock().master_synth_ready);
+        assert!(manager.lock().scsynth.is_none());
     }
 
     /// §12: a dying old generation must never overwrite the retry that
@@ -4669,7 +5067,7 @@ mod tests {
     /// app manager — runtime-agnostic — and are invoked synchronously
     /// during emit, so a committed transition's snapshot is already in the
     /// vec by the time the call returns.
-    fn app_with_snapshot_recorder() -> (
+    pub(super) fn app_with_snapshot_recorder() -> (
         tauri::AppHandle<tauri::test::MockRuntime>,
         Arc<Mutex<Vec<SessionSnapshot>>>,
     ) {
@@ -5001,6 +5399,7 @@ mod tests {
         {
             let mut inner = manager.lock();
             inner.logger = Some(logger);
+            inner.logger_generation = Some(7);
         }
         let failure = crate::project::audio::BootFailure {
             message: "Audio engine exited during startup (signal: 5 (SIGTRAP)). See output below."
@@ -5011,7 +5410,8 @@ mod tests {
         };
 
         let inner = std::sync::Arc::clone(&manager.inner);
-        SessionManager::log_transient_retry(&inner, &failure);
+        SessionManager::log_transient_retry(&inner, 6, &failure);
+        SessionManager::log_transient_retry(&inner, 7, &failure);
 
         manager.lock().logger.as_mut().unwrap().close();
         let content = std::fs::read_to_string(&log_path).unwrap();
@@ -5020,6 +5420,10 @@ mod tests {
                 "scsynth transient startup crash (signal 5, 0 output lines); auto-retrying"
             ),
             "session log must record the retry: {content}"
+        );
+        assert_eq!(
+            content.matches("scsynth transient startup crash").count(),
+            1
         );
     }
 
@@ -5038,6 +5442,7 @@ mod tests {
         {
             let mut inner = manager.lock();
             inner.logger = Some(logger);
+            inner.logger_generation = Some(7);
         }
         let failure = crate::project::audio::BootFailure {
             message: "Audio engine exited during startup (signal: 6 (SIGABRT)). See output below."
@@ -5051,7 +5456,7 @@ mod tests {
         };
 
         let inner = std::sync::Arc::clone(&manager.inner);
-        SessionManager::log_boot_failure(&inner, &failure);
+        SessionManager::log_boot_failure(&inner, 7, &failure);
 
         manager.lock().logger.as_mut().unwrap().close();
         let content = std::fs::read_to_string(&log_path).unwrap();
@@ -5172,7 +5577,7 @@ mod tests {
         }
 
         let inner = std::sync::Arc::clone(&manager.inner);
-        SessionManager::teardown_children(&inner);
+        SessionManager::teardown_children_generation(&inner, 4, true);
         reader.join().unwrap();
 
         {
@@ -5324,8 +5729,12 @@ mod tests {
             let node = supervised_sleep(dir.path(), 30);
             let pid = node.id();
             inner.child = Some(node);
-            inner.scsynth = Some(supervised_sleep(dir.path(), 0));
             inner.generation += 1;
+            inner.scsynth = Some(ScsynthProcess::new(
+                inner.generation,
+                supervised_sleep(dir.path(), 0),
+                0,
+            ));
             inner.status = SessionStatus::Ready;
             (pid, inner.generation)
         };
@@ -5431,7 +5840,7 @@ mod tests {
         {
             let guard = manager.lock();
             assert_eq!(guard.startup_stage, 4);
-            assert!(!guard.master_synth_ready, "none mode has no master stage");
+            assert!(guard.scsynth.is_none(), "none mode has no master stage");
         }
         let snapshot = manager.snapshot();
         assert_eq!(snapshot.status, SessionStatus::Ready);
@@ -5610,7 +6019,10 @@ mod tests {
     /// protected storage through the #139 pipeline, returning the test
     /// anchors it installed (the resolution call sites trust exactly
     /// these — never the system, never Mozilla).
-    fn import_entry_material(dir: &Path, domain: &str) -> Vec<webpki::types::TrustAnchor<'static>> {
+    pub(super) fn import_entry_material(
+        dir: &Path,
+        domain: &str,
+    ) -> Vec<webpki::types::TrustAnchor<'static>> {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -6340,7 +6752,7 @@ mod tests {
         (inner.generation, probe_addr)
     }
 
-    fn wait_entry_ready(manager: &SessionManager) {
+    pub(super) fn wait_entry_ready(manager: &SessionManager) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let status = manager.lock().https_entry.status;

@@ -2,6 +2,9 @@
 use super::*;
 use std::io::Seek;
 
+mod integration;
+pub use integration::*;
+
 const CATALOG: &str = "pending-media.json";
 const BODIES: &str = "pending-media";
 pub(in crate::project::creation) const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
@@ -43,6 +46,8 @@ pub enum PendingMediaRemoval {
 #[serde(deny_unknown_fields)]
 struct MediaCatalog {
     entries: Vec<CreationPendingMedia>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_integration: Option<integration::CompletedMediaIntegration>,
 }
 
 impl CreationAccess {
@@ -110,7 +115,11 @@ impl CreationAccess {
         if entry.version != version {
             return Err(MaterialError::VersionConflict);
         }
-        let retained = Self::pending_recovery_retains_media(&directory, id)?;
+        let retained = Self::pending_recovery_media_ids(&directory)?.contains(id)
+            || catalog
+                .last_integration
+                .as_ref()
+                .is_some_and(|record| record.originals.iter().any(|original| original.id == id));
         let bodies = open_directory_at(&directory, BODIES)?;
         if audio_format(&entry.name).is_some() {
             verify_audio(&mut open_media_body(&directory, id)?, entry)?;
@@ -325,6 +334,24 @@ pub(in crate::project::creation) fn update_pending_media_originals(
         return Ok(());
     }
     let mut catalog = load_catalog(directory)?;
+    apply_media_originals(directory, &mut catalog, originals, restore)?;
+    if publish {
+        save_catalog(directory, &catalog)?;
+    }
+    Ok(())
+}
+
+fn save_catalog(directory: &File, catalog: &MediaCatalog) -> Result<(), MaterialError> {
+    let bytes = serde_json::to_vec(catalog).map_err(|_| MaterialError::Storage)?;
+    publish_bytes(directory, CATALOG, &bytes)
+}
+
+fn apply_media_originals(
+    directory: &File,
+    catalog: &mut MediaCatalog,
+    originals: &[CreationPendingMedia],
+    restore: bool,
+) -> Result<(), MaterialError> {
     for original in originals {
         let audio = audio_format(&original.name).is_some();
         if audio {
@@ -343,16 +370,12 @@ pub(in crate::project::creation) fn update_pending_media_originals(
         }
         if restore {
             if present.is_none() {
-                check_budget(&catalog, u64::from(original.size), audio)?;
+                check_budget(catalog, u64::from(original.size), audio)?;
                 catalog.entries.push(original.clone());
             }
         } else {
             catalog.entries.retain(|entry| entry.id != original.id);
         }
-    }
-    if publish {
-        let bytes = serde_json::to_vec(&catalog).map_err(|_| MaterialError::Storage)?;
-        publish_bytes(directory, CATALOG, &bytes)?;
     }
     Ok(())
 }
@@ -368,9 +391,17 @@ pub(in crate::project::creation) fn reclaim_retired_media_originals(
     let Ok(bodies) = open_directory_at(directory, BODIES) else {
         return;
     };
+    let Ok(work_recovery) = CreationAccess::pending_recovery_media_ids(directory) else {
+        return;
+    };
     for original in previous.iter().filter(|original| {
         !current.iter().any(|entry| entry.id == original.id)
             && !catalog.entries.iter().any(|entry| entry.id == original.id)
+            && !catalog
+                .last_integration
+                .as_ref()
+                .is_some_and(|record| record.originals.iter().any(|entry| entry.id == original.id))
+            && !work_recovery.contains(&original.id)
     }) {
         let _ = unlink(&bodies, &original.id);
     }
@@ -395,6 +426,9 @@ pub(in crate::project::creation) fn audio_format(
     {
         "wav" => Some(("audio/wav", ".wav")),
         "mp3" => Some(("audio/mpeg", ".mp3")),
+        "aif" | "aiff" => Some(("audio/aiff", ".aiff")),
+        "flac" => Some(("audio/flac", ".flac")),
+        "m4a" => Some(("audio/mp4", ".m4a")),
         _ => None,
     }
 }
@@ -461,6 +495,9 @@ fn validate_audio_signature(copy: &mut File, mime: &str) -> Result<(), MaterialE
         "audio/mpeg" => {
             header.starts_with(b"ID3") || (header[0] == 0xff && header[1] & 0xe0 == 0xe0)
         }
+        "audio/aiff" => header.starts_with(b"FORM") && matches!(&header[8..], b"AIFF" | b"AIFC"),
+        "audio/flac" => header.starts_with(b"fLaC"),
+        "audio/mp4" => &header[4..8] == b"ftyp",
         _ => false,
     };
     matches.then_some(()).ok_or(MaterialError::InvalidAudio)
@@ -546,34 +583,58 @@ fn find_media(
 
 fn load_catalog(directory: &File) -> Result<MediaCatalog, MaterialError> {
     let catalog: MediaCatalog = read_private(directory, CATALOG, 128 * 1024)?.unwrap_or_default();
-    let mut ids = std::collections::BTreeSet::new();
+    let mut pending_ids = std::collections::BTreeSet::new();
     if catalog.entries.len() > MATERIAL_COUNT
         || catalog_size(&catalog, false) > IMAGE_COLLECTION_LIMIT
         || catalog_size(&catalog, true) > AUDIO_COLLECTION_LIMIT
-        || catalog.entries.iter().any(|media| {
-            let supported = if let Some(mime) = image_mime(&media.name) {
-                mime == media.mime
-                    && media.duration_ms.is_none()
-                    && media.width.is_some() == media.height.is_some()
-                    && media.width.is_none_or(|value| value > 0)
-                    && media.height.is_none_or(|value| value > 0)
-                    && u64::from(media.size) <= IMAGE_LIMIT
-            } else if let Some((mime, _)) = audio_format(&media.name) {
-                mime == media.mime
-                    && media.width.is_none()
-                    && media.height.is_none()
-                    && media.duration_ms.is_some_and(|duration| duration > 0)
-                    && u64::from(media.size) <= AUDIO_LIMIT
-            } else {
-                false
-            };
-            !supported
-                || !valid_id(&media.id)
-                || !ids.insert(&media.id)
-                || !valid_name(&media.name)
-                || media.version.len() != 64
-                || !media.version.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || catalog
+            .entries
+            .iter()
+            .any(|entry| !pending_ids.insert(&entry.id))
+        || catalog.last_integration.as_ref().is_some_and(|record| {
+            let mut recovered_ids = std::collections::BTreeSet::new();
+            !valid_id(&record.id)
+                || record.originals.len() > MATERIAL_COUNT
+                || record.originals.iter().any(|original| {
+                    !recovered_ids.insert(&original.id)
+                        || catalog
+                            .entries
+                            .iter()
+                            .any(|entry| entry.id == original.id && entry != original)
+                })
         })
+        || catalog
+            .entries
+            .iter()
+            .chain(
+                catalog
+                    .last_integration
+                    .iter()
+                    .flat_map(|record| &record.originals),
+            )
+            .any(|media| {
+                let supported = if let Some(mime) = image_mime(&media.name) {
+                    mime == media.mime
+                        && media.duration_ms.is_none()
+                        && media.width.is_some() == media.height.is_some()
+                        && media.width.is_none_or(|value| value > 0)
+                        && media.height.is_none_or(|value| value > 0)
+                        && u64::from(media.size) <= IMAGE_LIMIT
+                } else if let Some((mime, _)) = audio_format(&media.name) {
+                    mime == media.mime
+                        && media.width.is_none()
+                        && media.height.is_none()
+                        && media.duration_ms.is_some_and(|duration| duration > 0)
+                        && u64::from(media.size) <= AUDIO_LIMIT
+                } else {
+                    false
+                };
+                !supported
+                    || !valid_id(&media.id)
+                    || !valid_name(&media.name)
+                    || media.version.len() != 64
+                    || !media.version.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     {
         return Err(MaterialError::InvalidRecord);
     }

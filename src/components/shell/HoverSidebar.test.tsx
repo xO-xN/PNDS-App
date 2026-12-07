@@ -1,6 +1,7 @@
 import { beforeEach as beforeHostTest } from 'vitest'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import {
+  folderTab,
   render,
   screen,
   fireEvent,
@@ -10,6 +11,10 @@ import {
 import userEvent from '@testing-library/user-event'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act } from '@testing-library/react'
+import { listen } from '@tauri-apps/api/event'
+import { NativeProjectPage } from '@/components/NativeProjectPage'
+import { ClientScoreView } from './ClientScoreView'
+import { selectPerformanceProject } from '@/lib/performance-selection'
 import { useSessionStore } from '@/store/session-store'
 import { useKeyboardStore } from '@/store/keyboard-store'
 import { useProjectStore, type PreflightRequest } from '@/store/project-store'
@@ -23,7 +28,10 @@ import {
   type ClientHostInfo,
   type Manifest,
 } from '@/lib/tauri-bindings'
-import { HoverSidebarHarness as HoverSidebar } from '@/test/desktop-harness'
+import {
+  HoverSidebarHarness as HoverSidebar,
+  MonitorHarness,
+} from '@/test/desktop-harness'
 // Existing workflows run after an explicit Host choice and node naming.
 beforeHostTest(() => {
   usePerformanceRoleStore.getState().resetRole()
@@ -98,11 +106,23 @@ it('reveals a same-Host candidate, remembers deferral, and reveals a later perfo
     pageUrl: 'http://pnds-a.localhost/?pndsClientPass=1',
     error: null,
   }
-  useClientParticipationStore.setState({ snapshot: open })
+  useClientParticipationStore.setState({
+    snapshot: useClientParticipationStore.getInitialState().snapshot,
+  })
+  vi.mocked(commands.setMainControlsVisible).mockClear()
   const user = userEvent.setup()
   try {
     render(<HoverSidebar />)
     const panel = screen.getByTestId('sidebar-popover')
+    await waitFor(() =>
+      expect(commands.setMainControlsVisible).toHaveBeenLastCalledWith(
+        true,
+        expect.any(Number),
+        1,
+        34
+      )
+    )
+    act(() => useClientParticipationStore.setState({ snapshot: open }))
     const toggle = screen.getByRole('button', { name: 'Host: Studio Mac' })
     expect(toggle).toHaveAttribute('aria-controls', panel.id)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
@@ -110,6 +130,14 @@ it('reveals a same-Host candidate, remembers deferral, and reveals a later perfo
       screen.getByRole('button', { name: 'Exit performance' })
     )
     expect(panel).toHaveAttribute('inert')
+    await waitFor(() =>
+      expect(commands.setMainControlsVisible).toHaveBeenLastCalledWith(
+        false,
+        expect.any(Number),
+        0,
+        34
+      )
+    )
 
     const host = {
       ...confirmedHost,
@@ -134,7 +162,7 @@ it('reveals a same-Host candidate, remembers deferral, and reveals a later perfo
     act(() => useClientParticipationStore.setState({ snapshot: changed }))
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(panel).not.toHaveAttribute('inert')
-    await user.click(screen.getByRole('button', { name: 'Later' }))
+    await user.click(toggle)
     expect(toggle).toHaveFocus()
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(panel).toHaveAttribute('inert')
@@ -157,6 +185,14 @@ it('reveals a same-Host candidate, remembers deferral, and reveals a later perfo
     expect(panel).toHaveAttribute('inert')
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await waitFor(() =>
+      expect(commands.setMainControlsVisible).toHaveBeenLastCalledWith(
+        true,
+        expect.any(Number),
+        1,
+        34
+      )
+    )
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
 
@@ -267,6 +303,257 @@ describe('HoverSidebar ⌘-peek pointer latch', () => {
   const expectHidden = () =>
     expect(screen.getByTestId('sidebar-popover')).toHaveClass('opacity-0')
 
+  it('dismisses on a primary click in the running monitor and restores the selected card on reveal', async () => {
+    useProjectStore.setState({ currentProject: { path: '/other', manifest } })
+    useSessionStore.setState({
+      sessionLanIp: '192.0.2.10',
+      health: {
+        status: 'ready',
+        projectId: manifest.id,
+        audioMode: 'none',
+        audio: { status: 'disabled', target: null, error: null },
+        scoreServer: { performerPort: 6868, monitorPort: 6869, error: null },
+      },
+    })
+    await act(async () => {
+      render(<MonitorHarness />)
+    })
+    const content = screen.getByTestId('monitor-host')
+    const delivered = vi.fn()
+    content.addEventListener('click', delivered)
+    fireEvent.click(screen.getByTestId('sidebar-popover'), { detail: 1 })
+    fireEvent.click(screen.getByRole('contentinfo'), { detail: 1 })
+    fireEvent.click(content, { button: 2, detail: 1 })
+    fireEvent.click(content, { detail: 0 })
+    fireEvent.mouseDown(content, { button: 0 })
+    expectVisible()
+    delivered.mockClear()
+
+    expect(fireEvent.click(content, { detail: 1 })).toBe(true)
+    expect(delivered).toHaveBeenCalledOnce()
+    expectHidden()
+    expect(useProjectStore.getState().currentProject?.path).toBe('/other')
+    expect(useSessionStore.getState().sessionProjectPath).toBe('/p')
+
+    const zone = screen.getByTestId('sidebar-hover-zone')
+    fireEvent.mouseEnter(zone)
+    fireEvent.mouseLeave(zone)
+    expectVisible()
+
+    fireEvent.click(content, { detail: 1 })
+    expectHidden()
+    act(() =>
+      useProjectStore.setState({ currentProject: { path: '/next', manifest } })
+    )
+    expectVisible()
+  })
+
+  async function renderWithNativeMonitor() {
+    const target = {
+      generation: '1',
+      role: 'monitor' as const,
+      url: 'http://192.0.2.10:6869/',
+      navigation: 'sidebar-monitor',
+    }
+    await act(async () => {
+      render(
+        <>
+          <NativeProjectPage target={target} title="Score" />
+          <HoverSidebar />
+        </>
+      )
+    })
+    const callback = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === 'project-media-view-event')?.[1]
+    expect(callback).toBeDefined()
+    return (data: Record<string, unknown>) =>
+      act(() =>
+        callback?.({
+          payload: {
+            label: 'main',
+            navigation: target.navigation,
+            kind: 'input',
+            data,
+          },
+        } as never)
+      )
+  }
+
+  it.each([false, true])(
+    'dismisses when clicking the native score with interactive focus %s',
+    async interacting => {
+      const report = await renderWithNativeMonitor()
+      report({ interacting, pointerInside: true })
+      act(() => useKeyboardStore.getState().setCommandKeyPressed(true))
+      expectVisible()
+      vi.mocked(commands.postProjectMediaMessage).mockClear()
+
+      report({ scoreClicked: true })
+      expectHidden()
+      expect(commands.postProjectMediaMessage).not.toHaveBeenCalled()
+      expect(useKeyboardStore.getState().commandKeyPressed).toBe(true)
+      releaseCommandKey()
+      expectHidden()
+      act(() => useKeyboardStore.getState().setCommandKeyPressed(true))
+      expectVisible()
+    }
+  )
+
+  it('dismisses a pinned Client sidebar on a click in its current native score', async () => {
+    const previous = useClientParticipationStore.getState().snapshot
+    const pageUrl = 'http://pnds-a.localhost/?pndsClientPass=1'
+    usePerformanceRoleStore.setState({ role: 'client' })
+    useSessionStore.getState().resetSession()
+    useClientSidebarStore.setState({ choice: null, visible: false })
+    useClientParticipationStore.setState({
+      snapshot: {
+        ...useClientParticipationStore.getInitialState().snapshot,
+        phase: 'open',
+        host: confirmedHost,
+        activeHost: confirmedHost,
+        pageUrl,
+      },
+    })
+    try {
+      await act(async () => {
+        render(
+          <>
+            <ClientScoreView pageUrl={pageUrl} />
+            <HoverSidebar />
+          </>
+        )
+      })
+      const callback = vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === 'client-view-input-event')?.[1]
+      expect(callback).toBeDefined()
+      const clickScore = (clickedScorePage: string) =>
+        act(() =>
+          callback?.({
+            payload: { command: null, edge: null, clickedScorePage },
+          } as never)
+        )
+      const toggle = screen.getByRole('button', { name: 'Host: Studio Mac' })
+      await userEvent.click(toggle)
+      expectVisible()
+      const sidebarControl = screen
+        .getByTestId('sidebar-popover')
+        .querySelector('button')
+      expect(sidebarControl).not.toBeNull()
+      act(() => sidebarControl?.focus())
+      const focusToggle = vi.spyOn(toggle, 'focus')
+
+      clickScore('http://pnds-old.localhost/')
+      expectVisible()
+      clickScore(pageUrl)
+      expectHidden()
+      expect(focusToggle).not.toHaveBeenCalled()
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(useClientParticipationStore.getState().snapshot.pageUrl).toBe(
+        pageUrl
+      )
+
+      await userEvent.click(toggle)
+      expectVisible()
+    } finally {
+      act(() => {
+        useClientParticipationStore.setState({ snapshot: previous })
+        useClientSidebarStore.setState({ choice: null, visible: false })
+      })
+    }
+  })
+
+  it('hides once loading finishes if the pointer only crossed the edge strip', async () => {
+    useSessionStore.setState({
+      sessionStatus: 'starting',
+      commandPending: true,
+    })
+    await act(async () => {
+      render(<HoverSidebar />)
+    })
+    const zone = screen.getByTestId('sidebar-hover-zone')
+    fireEvent.mouseEnter(zone)
+    fireEvent.mouseLeave(zone, { relatedTarget: document.body })
+    expectVisible()
+
+    act(() =>
+      useSessionStore.setState({
+        sessionStatus: 'ready',
+        commandPending: false,
+      })
+    )
+    expectHidden()
+  })
+
+  it('releases native edge hover when the pointer retreats into the score', async () => {
+    const report = await renderWithNativeMonitor()
+    const panel = screen.getByTestId('sidebar-popover')
+    expectHidden()
+    report({ edge: 'left' })
+    expectVisible()
+    report({ edge: null })
+    expectHidden()
+
+    report({ edge: 'left' })
+    fireEvent.mouseEnter(panel)
+    report({ edge: null })
+    expectVisible()
+    fireEvent.mouseLeave(panel)
+    expectHidden()
+  })
+
+  it('hides after native Command release at the selection boundary', async () => {
+    const report = await renderWithNativeMonitor()
+    report({ command: true, pointerInside: true })
+    await act(() => selectPerformanceProject(1))
+    expectVisible()
+
+    report({ command: false })
+    expectHidden()
+  })
+
+  it('does not re-open the sidebar if Command is released during the focus query', async () => {
+    const report = await renderWithNativeMonitor()
+    let resolveFocus!: (
+      result: Awaited<ReturnType<typeof commands.focusedWindowLabel>>
+    ) => void
+    vi.mocked(commands.focusedWindowLabel).mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveFocus = resolve
+      })
+    )
+    report({ command: true, pointerInside: true })
+    const selection = selectPerformanceProject(1)
+    report({ command: false })
+    await act(async () => {
+      resolveFocus({ status: 'ok', data: 'main' })
+      await selection
+    })
+    expectHidden()
+  })
+
+  it('keeps B visible after native Command release while A runs', async () => {
+    useProjectStore.setState({ recentProjectPaths: ['/p', '/other'] })
+    vi.mocked(commands.preflightProject).mockResolvedValueOnce({
+      status: 'ok',
+      data: manifest,
+    })
+    const report = await renderWithNativeMonitor()
+    report({ command: true, pointerInside: true })
+    await act(() => selectPerformanceProject(1))
+    await waitFor(() =>
+      expect(useProjectStore.getState().currentProject?.path).toBe('/other')
+    )
+
+    report({ command: false })
+    expect(useKeyboardStore.getState().projectSelectionRevealed).toBe(false)
+    expectVisible()
+    expect(useSessionStore.getState().sessionProjectPath).toBe('/p')
+    expect(commands.startProject).not.toHaveBeenCalled()
+    expect(commands.stopProject).not.toHaveBeenCalled()
+  })
+
   it.each(['ready', 'error'] as const)(
     'keeps a different card visible during preflight and after it becomes %s, until the running card is reselected',
     outcome => {
@@ -357,9 +644,13 @@ describe('HoverSidebar ⌘-peek pointer latch', () => {
 
   it('the left-edge strip still reveals on hover and hides on leave', () => {
     render(<HoverSidebar />)
-    fireEvent.mouseEnter(screen.getByTestId('sidebar-hover-zone'))
+    const zone = screen.getByTestId('sidebar-hover-zone')
+    const panel = screen.getByTestId('sidebar-popover')
+    fireEvent.mouseEnter(zone)
     expectVisible()
-    fireEvent.mouseLeave(screen.getByTestId('sidebar-popover'))
+    fireEvent.mouseOut(zone, { relatedTarget: panel })
+    expectVisible()
+    fireEvent.mouseLeave(panel)
     expectHidden()
   })
 
@@ -396,17 +687,6 @@ describe('HoverSidebar ⌘-peek pointer latch', () => {
       await waitFor(() =>
         expect(screen.queryByRole('menu')).not.toBeInTheDocument()
       )
-      if (cancellation === 'escape') {
-        await waitFor(() =>
-          expect(
-            screen.getByRole('button', {
-              name: 'Switch performance role: PNDS Host',
-            })
-          ).toHaveFocus()
-        )
-        expectVisible()
-        await user.click(outside)
-      }
       await waitFor(expectHidden)
       expect(panel).toHaveAttribute('inert')
       expect(commands.stopProject).not.toHaveBeenCalled()
@@ -465,21 +745,21 @@ describe('HoverSidebar ⌘-peek pointer latch', () => {
       )
       const panel = screen.getByTestId('sidebar-popover')
       const outside = screen.getByRole('button', { name: 'Score surface' })
-      const home = screen.getByRole('tab', { name: 'Home' })
-      const utilities = screen.getByRole('tab', { name: 'Utilities' })
-      await user.click(home)
+      const home = folderTab('Home')
+      const utilities = folderTab('Utilities')
+      act(() => home.focus())
       fireEvent.mouseOut(home, { relatedTarget: outside })
       fireEvent.mouseOver(outside, { relatedTarget: home })
       releaseCommandKey()
 
       expectVisible()
       expect(home).toHaveFocus()
-      await user.keyboard('{ArrowRight}')
-      expect(home).toHaveFocus()
-      expect(utilities).toHaveAttribute('tabindex', '-1')
-      expect(home).toHaveAttribute('tabindex', '0')
-      expect(home).toHaveAttribute('aria-selected', 'true')
-      expect(utilities).toHaveAttribute('aria-selected', 'false')
+      await user.keyboard('{End}')
+      expect(utilities).toHaveFocus()
+      expect(utilities).toHaveAttribute('tabindex', '0')
+      expect(home).toHaveAttribute('tabindex', '-1')
+      expect(home).toHaveAttribute('aria-selected', 'false')
+      expect(utilities).toHaveAttribute('aria-selected', 'true')
       expectVisible()
 
       if (release === 'outside focus') {
@@ -580,7 +860,10 @@ describe('HoverSidebar ⌘-peek pointer latch', () => {
     )
     render(<HoverSidebar />)
     fireEvent.mouseEnter(screen.getByTestId('sidebar-popover'))
-    const close = screen.getByRole('button', { name: 'Close' })
+    const close = screen.getByRole('button', { name: 'Stop performance' })
+    fireEvent.click(close)
+    expect(commands.stopProject).not.toHaveBeenCalled()
+    expect(close).toHaveAccessibleName('Confirm stop')
     fireEvent.click(close)
     fireEvent.mouseLeave(screen.getByTestId('sidebar-popover'))
 

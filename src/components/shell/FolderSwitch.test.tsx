@@ -1,9 +1,12 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
+  folderTab,
+  openFolderPicker,
   act,
   cleanup,
   fireEvent,
+  mockBoundingClientRect,
   render,
   screen,
   waitFor,
@@ -50,7 +53,7 @@ afterEach(async () => {
   await new Promise(resolve => setTimeout(resolve, 0))
 })
 
-const tab = (name: string) => screen.getByRole('tab', { name })
+const tab = folderTab
 const tabStops = () =>
   screen.getAllByRole('tab').filter(item => item.tabIndex === 0)
 
@@ -118,6 +121,7 @@ describe('manual performance folder stepper', () => {
   it('browses Home, user folders and Utilities without a separate tools or return control', async () => {
     const user = userEvent.setup()
     render(<Sidebar variant="static" />)
+    openFolderPicker()
     expect(
       screen.getByRole('tablist', { name: 'Performance folder' })
     ).toBeVisible()
@@ -148,18 +152,18 @@ describe('manual performance folder stepper', () => {
     expect(
       screen.queryByRole('button', { name: /Return to/ })
     ).not.toBeInTheDocument()
-    await user.click(home)
+    await user.click(tab('Home'))
     expect(useProjectStore.getState().activeFolderId).toBeNull()
-    expect(tab('Home')).toBe(home)
+    expect(tab('Home')).toHaveAttribute('aria-selected', 'true')
     expectBrowseOnly()
     expect(commands.savePreferences).not.toHaveBeenCalled()
   })
 
-  it('keeps ordinary navigation keys idle and retains explicit Enter or Space activation', async () => {
+  it('browses with arrows and Home/End and retains explicit Enter or Space activation', async () => {
     const user = userEvent.setup()
     const view = render(<Sidebar variant="static" />)
     tab('Home').focus()
-    await user.keyboard('{ArrowRight}{ArrowLeft}{Home}{End}')
+    await user.keyboard('{ArrowRight}{End}{Home}')
     expect(tab('Home')).toHaveFocus()
     expect(tabStops()).toEqual([tab('Home')])
     expect(useProjectStore.getState().activeFolderId).toBeNull()
@@ -175,14 +179,15 @@ describe('manual performance folder stepper', () => {
     expectBrowseOnly()
   })
 
-  it('keeps ordinary horizontal keys idle under RTL as well', async () => {
+  it('reverses horizontal arrow navigation under RTL', async () => {
     vi.spyOn(i18n, 'dir').mockReturnValue('rtl')
     const user = userEvent.setup()
     render(<Sidebar variant="static" />)
+    openFolderPicker()
     expect(screen.getByRole('tablist')).toHaveAttribute('dir', 'rtl')
     tab('Home').focus()
     await user.keyboard('{ArrowLeft}')
-    expect(tab('Home')).toHaveFocus()
+    expect(tab('Opening')).toHaveFocus()
     await user.keyboard('{ArrowRight}')
     expect(tab('Home')).toHaveFocus()
     expect(useProjectStore.getState().activeFolderId).toBeNull()
@@ -201,7 +206,7 @@ describe('manual performance folder stepper', () => {
       fireEvent.keyDown(current, { key: 'ArrowRight', metaKey: true })
       expect(keydown).toHaveBeenCalledOnce()
       expect(keydown.mock.calls[0]?.[0].defaultPrevented).toBe(false)
-      expect(useProjectStore.getState().activeFolderId).toBeNull()
+      expect(useProjectStore.getState().activeFolderId).toBe('a')
       expectBrowseOnly()
     } finally {
       window.removeEventListener('keydown', keydown)
@@ -238,7 +243,6 @@ describe('manual performance folder stepper', () => {
   })
 
   it('keeps every custom folder reachable and reveals an initially selected last tab without an entrance animation', async () => {
-    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView')
     useProjectStore.setState({
       projectFolders: Array.from({ length: 40 }, (_, index) => ({
         id: `folder-${index}`,
@@ -249,14 +253,14 @@ describe('manual performance folder stepper', () => {
     })
     const user = userEvent.setup()
     render(<Sidebar variant="static" />)
+    openFolderPicker()
     expect(screen.getAllByRole('tab')).toHaveLength(42)
     const selected = tab('Set 39')
     expect(selected).toHaveAttribute('aria-selected', 'true')
     expect(selected).not.toHaveAttribute('data-liquid')
-    expect(scrollIntoView.mock.contexts).toContain(selected)
+    expect(selected).toHaveFocus()
     await user.click(tab('Utilities'))
     expect(tab('Utilities')).toHaveFocus()
-    expect(scrollIntoView.mock.contexts).toContain(tab('Utilities'))
     expect(useProjectStore.getState().activeFolderId).toBe(UTILITIES_FOLDER_ID)
   })
 
@@ -273,7 +277,7 @@ describe('manual performance folder stepper', () => {
     await user.click(outside)
     act(() => useProjectStore.getState().setActiveFolderId('b'))
     expect(outside).toHaveFocus()
-    expect(tabStops()).toEqual([tab('Finale')])
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
     expectBrowseOnly()
   })
 
@@ -353,19 +357,18 @@ describe('manual performance folder stepper', () => {
       useProjectStore.getState().setActiveFolderId('a')
       render(<Sidebar variant={variant} />)
       const heading = screen.getByRole('heading', { name: 'Opening' })
-      await user.dblClick(
-        within(heading).getByRole('button', { name: 'Opening' })
-      )
+      await user.hover(within(heading).getByRole('button', { name: 'Opening' }))
+      await user.dblClick(screen.getByRole('tab', { name: 'Opening' }))
       const input = screen.getByTestId('folder-name-input')
       expect(input).toHaveFocus()
       expect(input).toHaveValue('Opening')
       expect(input).toHaveProperty('selectionStart', 0)
       expect(input).toHaveProperty('selectionEnd', 'Opening'.length)
       expect(heading).toContainElement(input)
-      expect(
-        screen.getByTestId('sidebar-browser-controls')
-      ).not.toContainElement(input)
-      expect(screen.getByRole('tablist')).toBeVisible()
+      expect(screen.getByTestId('sidebar-browser-controls')).toContainElement(
+        input
+      )
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
       await user.clear(input)
       await user.type(input, 'Encore{Enter}')
       expect(screen.queryByTestId('folder-name-input')).not.toBeInTheDocument()
@@ -395,14 +398,15 @@ describe('manual performance folder stepper', () => {
         <button type="button">Score surface</button>
       </>
     )
-    await user.dblClick(screen.getByRole('button', { name: 'Opening' }))
+    await user.hover(screen.getByRole('button', { name: 'Opening' }))
+    await user.dblClick(screen.getByRole('tab', { name: 'Opening' }))
     const input = screen.getByTestId('folder-name-input')
     await user.clear(input)
     await user.type(input, '  Encore  ')
     const outside = screen.getByRole('button', { name: 'Score surface' })
     await user.click(outside)
     expect(screen.getByRole('heading', { name: 'Encore' })).toBeVisible()
-    expect(tab('Encore')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
     expect(outside).toHaveFocus()
     expect(useProjectStore.getState().activeFolderId).toBe('a')
     expectBrowseOnly()
@@ -412,7 +416,8 @@ describe('manual performance folder stepper', () => {
     const user = userEvent.setup()
     useProjectStore.getState().setActiveFolderId('a')
     render(<Sidebar variant="static" />)
-    await user.dblClick(screen.getByRole('button', { name: 'Opening' }))
+    await user.hover(screen.getByRole('button', { name: 'Opening' }))
+    await user.dblClick(screen.getByRole('tab', { name: 'Opening' }))
     const input = screen.getByTestId('folder-name-input')
     await user.clear(input)
     await user.type(input, 'Encore{Escape}')
@@ -429,7 +434,8 @@ describe('manual performance folder stepper', () => {
     const user = userEvent.setup()
     useProjectStore.getState().setActiveFolderId('a')
     render(<Sidebar variant="static" />)
-    await user.dblClick(screen.getByRole('button', { name: 'Opening' }))
+    await user.hover(screen.getByRole('button', { name: 'Opening' }))
+    await user.dblClick(screen.getByRole('tab', { name: 'Opening' }))
     let input = screen.getByTestId('folder-name-input')
     await user.clear(input)
     await user.type(input, 'Finale{Enter}')
@@ -437,7 +443,8 @@ describe('manual performance folder stepper', () => {
     expect(warning).toHaveBeenCalledExactlyOnceWith(
       i18n.t('sidebar.folderNameTaken', { name: 'Finale' })
     )
-    await user.dblClick(screen.getByRole('button', { name: 'Opening' }))
+    await user.hover(screen.getByRole('button', { name: 'Opening' }))
+    await user.dblClick(screen.getByRole('tab', { name: 'Opening' }))
     input = screen.getByTestId('folder-name-input')
     await user.clear(input)
     await user.type(input, '  {Enter}')
@@ -465,7 +472,8 @@ describe('manual performance folder stepper', () => {
       useSessionStore.setState({ sessionStatus: status })
       render(<Sidebar variant="static" />)
       const heading = screen.getByRole('heading', { name })
-      await user.dblClick(within(heading).queryByRole('button') ?? heading)
+      await user.hover(heading)
+      await user.dblClick(screen.getByRole('tab', { name }))
       expect(screen.queryByTestId('folder-name-input')).not.toBeInTheDocument()
       expect(useProjectStore.getState().renameTarget).toBeNull()
       expect(useProjectStore.getState().activeFolderId).toBe(folderId)
@@ -567,7 +575,7 @@ describe('manual performance folder stepper', () => {
     { viewportHeight: 720, selectorTop: 620 },
     { viewportHeight: 300, selectorTop: 200 },
   ])(
-    'keeps the actual menu above the bottom selector in a $viewportHeight px viewport',
+    'keeps folder management within the available window in a $viewportHeight px viewport',
     async ({ viewportHeight, selectorTop }) => {
       mockFolderMenuLayout(viewportHeight, selectorTop)
       render(<Sidebar variant="static" />)
@@ -587,7 +595,7 @@ describe('manual performance folder stepper', () => {
         expect(position).not.toBeNull()
         const top = Number(position?.[2])
         expect(top).toBeGreaterThanOrEqual(8)
-        expect(top + menu.offsetHeight).toBeLessThanOrEqual(selectorTop - 8)
+        expect(top + menu.offsetHeight).toBeLessThanOrEqual(viewportHeight - 8)
       })
       const availableHeight = Number.parseFloat(
         wrapper.style.getPropertyValue('--radix-popper-available-height')
@@ -625,3 +633,252 @@ describe('manual performance folder stepper', () => {
     )
   })
 })
+
+it('manages the collapsed current folder and returns focus after confirming deletion', async () => {
+  const user = userEvent.setup()
+  useProjectStore.getState().setActiveFolderId('a')
+  render(<Sidebar variant="static" />)
+  const heading = screen.getByRole('button', { name: 'Opening' })
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+  const menu = await openFolderContextMenu(heading)
+  await user.click(within(menu).getByTestId('menu-delete-folder'))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Home' })).toHaveFocus()
+  )
+  expect(useProjectStore.getState().projectFolders.map(f => f.id)).toEqual([
+    'b',
+    UTILITIES_FOLDER_ID,
+  ])
+  expectBrowseOnly()
+})
+
+it('opens the current heading into full names and closes with Escape', async () => {
+  const user = userEvent.setup()
+  const name = 'Opening Set — Improvised Electronics and Prepared Piano'
+  useProjectStore.getState().renameFolder('a', name)
+  render(<Sidebar variant="static" />)
+  await user.click(screen.getByRole('button', { name: 'Home' }))
+  const named = screen.getByRole('tab', { name })
+  expect(named).toHaveTextContent(name)
+  await user.click(named)
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name })).toHaveFocus()
+  )
+  expectBrowseOnly()
+})
+
+it.each(['static', 'overlay'] as const)(
+  'opens the %s folder row on mouse hover without taking focus',
+  async variant => {
+    const user = userEvent.setup()
+    useProjectStore.setState({ activeFolderId: UTILITIES_FOLDER_ID })
+    render(
+      <>
+        <Sidebar variant={variant} />
+        <input aria-label="Notes" />
+      </>
+    )
+    const notes = screen.getByRole('textbox', { name: 'Notes' })
+    await user.click(notes)
+    const heading = screen.getByRole('button', { name: 'Utilities' })
+    expect(heading.querySelector('svg')).toHaveClass('lucide-wrench')
+    fireEvent.pointerOver(heading, { pointerType: 'touch' })
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    await user.hover(heading)
+    expect(
+      screen.getByRole('tab', { name: 'Utilities' })
+    ).toHaveAccessibleDescription('1 project card')
+    expect(notes).toHaveFocus()
+    await user.click(screen.getByRole('tab', { name: 'Home' }))
+    await user.click(notes)
+    expect(
+      screen.getByRole('button', { name: 'Home' }).querySelector('svg')
+    ).toHaveClass('lucide-folder')
+    expectBrowseOnly()
+  }
+)
+
+it('counts the visible cards in each folder, grouping installed versions and showing empty folders', async () => {
+  useProjectStore.setState({
+    recentProjectPaths: [
+      '/home-v1',
+      '/home-v2',
+      '/loose',
+      '/one',
+      '/one-v2',
+      '/tool',
+    ],
+    projectFolders: [
+      { id: 'a', name: 'Opening', projectPaths: ['/one', '/one-v2'] },
+      { id: 'b', name: 'Finale', projectPaths: [] },
+      { id: UTILITIES_FOLDER_ID, name: 'Utilities', projectPaths: ['/tool'] },
+    ],
+  })
+  useProjectStore.getState().rememberBundleIdentities([
+    { path: '/home-v1', id: 'home', version: '1.0.0', name: 'Home score' },
+    { path: '/home-v2', id: 'home', version: '2.0.0', name: 'Home score' },
+    { path: '/one', id: 'one', version: '1.0.0', name: 'Opening score' },
+    { path: '/one-v2', id: 'one', version: '2.0.0', name: 'Opening score' },
+  ])
+  render(<Sidebar variant="static" />)
+  await userEvent.hover(screen.getByRole('button', { name: 'Home' }))
+  for (const [name, count] of [
+    ['Home', 2],
+    ['Opening', 1],
+    ['Finale', 0],
+    ['Utilities', 1],
+  ] as const) {
+    expect(tab(name).querySelector('.folder-card-count')).toHaveTextContent(
+      String(count)
+    )
+    expect(tab(name)).toHaveAccessibleDescription(
+      count === 1 ? '1 project card' : count + ' project cards'
+    )
+  }
+})
+
+it('animates the chosen folder name back to the heading when clicking outside', async () => {
+  const user = userEvent.setup()
+  render(
+    <>
+      <Sidebar variant="static" />
+      <button type="button">Score surface</button>
+    </>
+  )
+  const finale = tab('Finale')
+  await user.click(finale)
+  // Just after wrapping, the visible name can belong to a copy of the tab.
+  const rail = screen.getByRole('tablist')
+  Object.defineProperty(rail, 'clientWidth', { value: 240 })
+  mockBoundingClientRect(rail, { top: 0, left: 0, width: 240 })
+  const copy = rail.querySelector('[aria-hidden="true"][data-folder-id="b"]')
+  const label = copy?.querySelector('.folder-label')
+  if (!copy || !label) throw new Error('Expected a repeated Finale tab')
+  mockBoundingClientRect(finale, { top: 0, left: 500, width: 60 })
+  mockBoundingClientRect(copy, { top: 0, left: 90, width: 60 })
+  mockBoundingClientRect(label, { top: 0, left: 100, width: 40 })
+
+  const descriptor = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'animate'
+  )
+  const animate = vi.fn(() => ({ cancel: vi.fn() }))
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  })
+  try {
+    const outside = screen.getByRole('button', { name: 'Score surface' })
+    await user.click(outside)
+    const heading = screen.getByRole('button', { name: 'Finale' })
+    expect(animate.mock.contexts).toContain(heading.querySelector('bdi'))
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: 'translateX(120px)' }, { transform: 'none' }],
+      expect.any(Object)
+    )
+    expect(outside).toHaveFocus()
+  } finally {
+    if (descriptor)
+      Object.defineProperty(Element.prototype, 'animate', descriptor)
+    else Reflect.deleteProperty(Element.prototype, 'animate')
+  }
+})
+
+it('settles a wheel scroll on the nearest rendered name with unequal folder widths', async () => {
+  render(<Sidebar variant="static" />)
+  openFolderPicker()
+  const rail = screen.getByRole('tablist')
+  const widths = new Map([
+    ['__home__', 52],
+    ['a', 152],
+    ['b', 65],
+    [UTILITIES_FOLDER_ID, 74],
+  ])
+  Object.defineProperty(rail, 'clientWidth', { value: 240 })
+  rail.getBoundingClientRect = () => new DOMRect(0, 0, 240, 32)
+  rail.scrollTo = (options: ScrollToOptions | number = {}) => {
+    if (typeof options !== 'number') rail.scrollLeft = options.left ?? 0
+  }
+  let start = 0
+  for (const button of rail.querySelectorAll('button')) {
+    const left = start
+    const width = widths.get(button.dataset.folderId ?? '') ?? 52
+    button.getBoundingClientRect = () =>
+      new DOMRect(left - rail.scrollLeft, 0, width, 32)
+    start += width
+  }
+  const finale = screen.getByRole('tab', { name: 'Finale' })
+  const rect = finale.getBoundingClientRect()
+  const centered = rail.scrollLeft + rect.left + rect.width / 2 - 120
+  fireEvent.wheel(rail, { deltaX: 40 })
+  rail.scrollLeft = centered - 12
+  fireEvent.scroll(rail)
+  await waitFor(() =>
+    expect(useProjectStore.getState().activeFolderId).toBe('b')
+  )
+  expect(Math.abs(rail.scrollLeft - centered)).toBeLessThan(1)
+  expectBrowseOnly()
+})
+
+it.each(['ltr', 'rtl'] as const)(
+  'loops a short %s rail through both ends during a continuous wheel gesture',
+  async direction => {
+    vi.spyOn(i18n, 'dir').mockReturnValue(direction)
+    useProjectStore.setState({ projectFolders: [] })
+    render(<Sidebar variant="static" />)
+    openFolderPicker()
+    const rail = screen.getByRole('tablist')
+    const sign = direction === 'rtl' ? -1 : 1
+    Object.defineProperty(rail, 'clientWidth', { value: 240 })
+    mockBoundingClientRect(rail, { top: 0, left: 0, width: 240 })
+    rail.scrollTo = (options: ScrollToOptions | number = {}) => {
+      if (typeof options !== 'number') rail.scrollLeft = options.left ?? 0
+    }
+    for (const [index, button] of Array.from(
+      rail.querySelectorAll('button')
+    ).entries()) {
+      const left = direction === 'rtl' ? 240 - (index + 1) * 60 : index * 60
+      button.getBoundingClientRect = () =>
+        new DOMRect(left - rail.scrollLeft, 0, 60, 28)
+    }
+    // Trigger a layout after installing the geometry that jsdom cannot measure.
+    await act(async () => rail.append(document.createTextNode('')))
+    const home = rail.scrollLeft
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    expect(tabStops()).toEqual([tab('Home')])
+
+    const scroll = vi.spyOn(rail, 'scrollTo')
+    rail.scrollLeft = home + sign * 0.25
+    await act(async () => rail.append(document.createTextNode('')))
+    expect(scroll).not.toHaveBeenCalled()
+    rail.scrollLeft = home
+
+    for (const delta of [-540, 660]) {
+      for (let i = 0; i < 3; i++)
+        fireEvent.wheel(rail, { deltaX: (sign * delta) / 3 })
+      expect(rail.scrollLeft).toBe(home + sign * (delta < 0 ? 60 : 0))
+      await waitFor(() =>
+        expect(useProjectStore.getState().activeFolderId).toBe(
+          delta < 0 ? UTILITIES_FOLDER_ID : null
+        )
+      )
+    }
+    // With only two folders the same neighbor is visible on both sides.
+    const beforeHome = tab('Home').previousElementSibling
+    if (!(beforeHome instanceof HTMLButtonElement))
+      throw new Error('Missing left copy')
+    fireEvent.click(beforeHome)
+    expect(rail.scrollLeft).toBe(home - sign * 60)
+    expect(tabStops()).toEqual([tab('Utilities')])
+    // Held arrows can start another step before the idle timer recenters the rail.
+    for (let step = 0; step < 12; step++) {
+      fireEvent.keyDown(rail, { key: 'ArrowRight' })
+      expect(tabStops()).toEqual([tab(step % 2 === 0 ? 'Home' : 'Utilities')])
+      expect(Math.abs(rail.scrollLeft - home)).toBeLessThanOrEqual(120)
+    }
+    expectBrowseOnly()
+  }
+)

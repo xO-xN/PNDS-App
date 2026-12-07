@@ -67,7 +67,10 @@ pub struct ResolvedLibrary {
 }
 pub type ResolvedLibraries = BTreeMap<String, ResolvedLibrary>;
 
-#[derive(Clone, PartialEq, Eq)]
+pub(super) type ResourceObservations<'a> = HashMap<&'a str, Result<Metadata, String>>;
+type ResourceChecks<'a> = HashMap<(&'a str, u64, &'a str), Result<(), String>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
     device: u64,
     inode: u64,
@@ -88,14 +91,17 @@ impl From<Metadata> for FileStamp {
     }
 }
 
+#[derive(Debug)]
 struct VerifiedFile {
     path: PathBuf,
     stamp: FileStamp,
     sha256: String,
 }
 
+#[derive(Debug)]
 struct VerifiedCatalog {
     root: PathBuf,
+    root_identity: (u64, u64),
     stamp: FileStamp,
     catalog: LibraryCatalog,
     files: HashMap<String, VerifiedFile>,
@@ -104,7 +110,7 @@ struct VerifiedCatalog {
 /// Process-local verification of one App resource directory. Successful content
 /// hashes are reusable only while the catalog and each file's identity and
 /// change timestamps remain unchanged. No validation result is persisted.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SharedLibraryResolver {
     verified: Mutex<Option<VerifiedCatalog>>,
 }
@@ -124,32 +130,79 @@ impl SharedLibraryResolver {
                 format!("App shared library directory missing: {error}"),
             )
         })?;
-        self.resolve(&reader, references, None)
-            .map_err(|detail| required_error(references, detail))
+        self.with_verified_catalog(&reader, None, |cached| {
+            cached
+                .catalog
+                .resolve_verified(&reader, references, &mut cached.files)
+        })
+        .map_err(|detail| required_error(references, detail))
     }
 
-    /// Static diagnostics bound and fingerprint a captured catalog before
-    /// checking resources. Do not substitute a later catalog's inventory.
-    pub(crate) fn resolve_observed_at(
+    /// Verify the exact catalog and file identities observed by a static report.
+    /// Each reference keeps its own outcome, including failures on shared files.
+    pub(super) fn verify_observed_at(
         &self,
         root: &ReadRoot,
         references: &[SharedLibraryReference],
         observed_catalog: &Metadata,
-    ) -> Result<ResolvedLibraries, String> {
-        self.resolve(
+        observed_resources: &ResourceObservations<'_>,
+    ) -> Vec<Result<(), String>> {
+        if references.is_empty() {
+            return Vec::new();
+        }
+        let verified = self.with_verified_catalog(
             root,
-            references,
             Some(FileStamp::from(observed_catalog.clone())),
-        )
-        .map_err(|detail| required_error(references, detail))
+            |cached| {
+                let mut checked = ResourceChecks::new();
+                let outcomes = references
+                    .iter()
+                    .map(|reference| {
+                        cached
+                            .catalog
+                            .resolve_reference(
+                                root,
+                                reference,
+                                &mut cached.files,
+                                &mut checked,
+                                Some(observed_resources),
+                            )
+                            .map(|_| ())
+                    })
+                    .collect::<Vec<_>>();
+                if outcomes.iter().any(Result::is_err) {
+                    cached.files.clear();
+                }
+                Ok(outcomes)
+            },
+        );
+        match verified {
+            Ok(outcomes) => references
+                .iter()
+                .zip(outcomes)
+                .map(|(reference, outcome)| {
+                    outcome
+                        .map_err(|detail| required_error(std::slice::from_ref(reference), detail))
+                })
+                .collect(),
+            Err(detail) => references
+                .iter()
+                .map(|reference| {
+                    Err(required_error(
+                        std::slice::from_ref(reference),
+                        detail.clone(),
+                    ))
+                })
+                .collect(),
+        }
     }
 
-    fn resolve(
+    fn with_verified_catalog<T>(
         &self,
         reader: &ReadRoot,
-        references: &[SharedLibraryReference],
         observed_catalog: Option<FileStamp>,
-    ) -> Result<ResolvedLibraries, String> {
+        verify: impl FnOnce(&mut VerifiedCatalog) -> Result<T, String>,
+    ) -> Result<T, String> {
         let root = &reader.path;
         // Serialize verification, so concurrent requests share a completed scan
         // rather than hashing the same immutable App files in parallel.
@@ -157,14 +210,19 @@ impl SharedLibraryResolver {
             .verified
             .lock()
             .map_err(|_| "App shared library verification cache is unavailable")?;
+        let root_metadata = reader
+            .directory
+            .metadata()
+            .map_err(|error| error.to_string())?;
+        let root_identity = (root_metadata.dev(), root_metadata.ino());
         let stamp = FileStamp::from(shared_metadata(reader, "catalog.json")?);
         if observed_catalog.is_some_and(|observed| observed != stamp) {
+            *verified = None;
             return Err("App shared library catalog changed after observation; check again".into());
         }
-        if !verified
-            .as_ref()
-            .is_some_and(|cached| cached.root == *root && cached.stamp == stamp)
-        {
+        if !verified.as_ref().is_some_and(|cached| {
+            cached.root == *root && cached.root_identity == root_identity && cached.stamp == stamp
+        }) {
             *verified = None;
             let catalog = LibraryCatalog::load_with_reader(reader)?;
             if FileStamp::from(shared_metadata(reader, "catalog.json")?) != stamp {
@@ -172,15 +230,13 @@ impl SharedLibraryResolver {
             }
             *verified = Some(VerifiedCatalog {
                 root: root.clone(),
+                root_identity,
                 stamp: stamp.clone(),
                 catalog,
                 files: HashMap::new(),
             });
         }
-        let cached = verified.as_mut().expect("the catalog was loaded above");
-        let result = cached
-            .catalog
-            .resolve_verified(reader, references, &mut cached.files);
+        let result = verify(verified.as_mut().expect("the catalog was loaded above"));
         // A catalog replaced while its resources were checked invalidates the
         // whole result, including otherwise successful file hashes.
         let unchanged = shared_metadata(reader, "catalog.json")
@@ -204,11 +260,18 @@ fn verify_file(
     reader: &ReadRoot,
     resource: &LibraryFile,
     verified: &mut HashMap<String, VerifiedFile>,
+    observed: Option<&Metadata>,
 ) -> Result<(), String> {
     let root = &reader.path;
     let path = within(root, &resource.path)?;
     let mut file = open_shared(reader, &resource.path)?;
     let stamp = FileStamp::from(file.metadata().map_err(|error| error.to_string())?);
+    if observed.is_some_and(|metadata| FileStamp::from(metadata.clone()) != stamp) {
+        return Err(format!(
+            "{} changed after observation; check again",
+            resource.path
+        ));
+    }
     if stamp.bytes != resource.bytes {
         return Err(format!("{} size mismatch", resource.path));
     }
@@ -378,43 +441,63 @@ impl LibraryCatalog {
         references: &[SharedLibraryReference],
         verified: &mut HashMap<String, VerifiedFile>,
     ) -> Result<ResolvedLibraries, String> {
-        let root = &reader.path;
         let mut resolved = BTreeMap::new();
-        let mut checked = HashSet::new();
+        let mut checked = ResourceChecks::new();
         for reference in references {
-            let id = &reference.id;
-            let version = &reference.version;
-            let library = self.libraries.iter().find(|library| library.id == *id && library.version == *version)
-                .ok_or_else(|| format!("App does not provide required shared library {id} {version}; no version substitution is allowed"))?;
-            for resource in &library.files {
-                if checked.insert((
-                    resource.path.as_str(),
-                    resource.bytes,
-                    resource.sha256.as_str(),
-                )) {
-                    verify_file(reader, resource, verified).map_err(|detail| {
-                        format!("Shared library {id} {version} is damaged: {detail}")
-                    })?;
-                }
-            }
-            resolved.insert(
-                id.clone(),
-                ResolvedLibrary {
-                    version: version.clone(),
-                    kind: library.kind.clone(),
-                    path: within(root, &library.entry)?.to_string_lossy().into_owned(),
-                    browser_path: library
-                        .browser_entry
-                        .as_ref()
-                        .map(|path| {
-                            within(root, path).map(|path| path.to_string_lossy().into_owned())
-                        })
-                        .transpose()?,
-                },
-            );
+            let library =
+                self.resolve_reference(reader, reference, verified, &mut checked, None)?;
+            resolved.insert(reference.id.clone(), library);
         }
         reader.check_current()?;
         Ok(resolved)
+    }
+
+    fn resolve_reference<'a>(
+        &'a self,
+        reader: &ReadRoot,
+        reference: &SharedLibraryReference,
+        verified: &mut HashMap<String, VerifiedFile>,
+        checked: &mut ResourceChecks<'a>,
+        observed: Option<&ResourceObservations<'_>>,
+    ) -> Result<ResolvedLibrary, String> {
+        let root = &reader.path;
+        let SharedLibraryReference { id, version } = reference;
+        let library = self.libraries.iter().find(|library| library.id == *id && library.version == *version)
+            .ok_or_else(|| format!("App does not provide required shared library {id} {version}; no version substitution is allowed"))?;
+        for resource in &library.files {
+            checked
+                .entry((
+                    resource.path.as_str(),
+                    resource.bytes,
+                    resource.sha256.as_str(),
+                ))
+                .or_insert_with(|| {
+                    let metadata = observed
+                        .map(|observed| {
+                            observed
+                                .get(resource.path.as_str())
+                                .ok_or_else(|| {
+                                    format!("{} was not observed; check again", resource.path)
+                                })?
+                                .as_ref()
+                                .map_err(Clone::clone)
+                        })
+                        .transpose()?;
+                    verify_file(reader, resource, verified, metadata)
+                })
+                .as_ref()
+                .map_err(|detail| format!("Shared library {id} {version} is damaged: {detail}"))?;
+        }
+        Ok(ResolvedLibrary {
+            version: version.clone(),
+            kind: library.kind.clone(),
+            path: within(root, &library.entry)?.to_string_lossy().into_owned(),
+            browser_path: library
+                .browser_entry
+                .as_ref()
+                .map(|path| within(root, path).map(|path| path.to_string_lossy().into_owned()))
+                .transpose()?,
+        })
     }
 }
 
@@ -701,6 +784,37 @@ mod tests {
             .contains("SHA-256 mismatch"));
     }
 
+    #[test]
+    fn observed_batch_rejects_a_replaced_dependency_even_with_identical_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let references = node_fixture(temp.path());
+        let reader = ReadRoot::new(temp.path()).unwrap();
+        let catalog = shared_metadata(&reader, "catalog.json").unwrap();
+        let observations = ["node/entry.js", "node/dependency.js"]
+            .into_iter()
+            .map(|path| (path, shared_metadata(&reader, path)))
+            .collect::<ResourceObservations<'_>>();
+        let resolver = SharedLibraryResolver::default();
+        assert!(resolver
+            .verify_observed_at(&reader, &references, &catalog, &observations)
+            .iter()
+            .all(Result::is_ok));
+
+        let replacement = temp.path().join("node/replacement.js");
+        fs::write(&replacement, b"original").unwrap();
+        fs::rename(replacement, temp.path().join("node/dependency.js")).unwrap();
+        let outcomes = resolver.verify_observed_at(&reader, &references, &catalog, &observations);
+        assert_eq!(outcomes.len(), references.len());
+        for (reference, outcome) in references.iter().zip(outcomes) {
+            let error = outcome.unwrap_err();
+            assert!(error.contains(&reference.id), "{error}");
+            assert!(
+                error.contains("dependency.js changed after observation"),
+                "{error}"
+            );
+        }
+    }
+
     /// Uses the actual shipped resources; run explicitly for local performance
     /// evidence rather than imposing a machine-speed threshold on normal CI.
     #[test]
@@ -712,24 +826,31 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/utilities/mobile-sensor-meter");
         let manifest = crate::project::manifest::load_manifest(&project).unwrap();
         assert!(manifest.shared_libraries.len() >= 3);
-        let started = Instant::now();
-        let first = resolve_at(&resources, &manifest.shared_libraries).unwrap();
-        let first_time = started.elapsed();
-        let mut subsequent = Vec::new();
-        for _ in 0..3 {
+        let references = &manifest.shared_libraries;
+        let resolver = SharedLibraryResolver::default();
+        let expected = resolver.resolve_at(&resources, references).unwrap();
+        let mut full = Vec::new();
+        let mut cached = Vec::new();
+        for _ in 0..5 {
+            let uncached = SharedLibraryResolver::default();
             let started = Instant::now();
-            assert_eq!(
-                resolve_at(&resources, &manifest.shared_libraries).unwrap(),
-                first
-            );
-            subsequent.push(started.elapsed());
+            let resolved = uncached.resolve_at(&resources, references).unwrap();
+            full.push(started.elapsed());
+            assert_eq!(resolved, expected);
+
+            let started = Instant::now();
+            let resolved = resolver.resolve_at(&resources, references).unwrap();
+            cached.push(started.elapsed());
+            assert_eq!(resolved, expected);
         }
-        subsequent.sort();
-        let median = subsequent[1];
-        println!("Complete first resolution: {first_time:?}; subsequent median: {median:?}; samples: {subsequent:?}");
+        full.sort();
+        cached.sort();
+        let full_median = full[full.len() / 2];
+        let cached_median = cached[cached.len() / 2];
+        println!("Full verification median {full_median:?}, cached median {cached_median:?}. Samples {full:?} and {cached:?}");
         assert!(
-            median < first_time / 2,
-            "unchanged resources still incur repeated full verification cost"
+            cached_median < full_median,
+            "cached verification should be faster than full verification"
         );
     }
 

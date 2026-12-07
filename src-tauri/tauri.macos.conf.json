@@ -11,6 +11,7 @@
         "resizable": true,
         "fullscreen": false,
         "maximized": false,
+        "visible": false,
         "center": true,
         "decorations": true,
         "alwaysOnTop": false,
@@ -23,11 +24,7 @@
           "state": "active"
         },
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
-        "trafficLightPosition": {
-          "x": 28,
-          "y": 34
-        }
+        "hiddenTitle": true
       }
     ]
   }

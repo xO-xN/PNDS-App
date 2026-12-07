@@ -20,6 +20,7 @@ mod media_artifacts;
 mod pending;
 mod retirement;
 pub use compilation::*;
+pub(super) use media_artifacts::media_digest;
 pub use pending::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

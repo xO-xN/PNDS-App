@@ -88,6 +88,7 @@ fn template_verification_accepts_a_historical_annotated_tag_and_preserves_the_pr
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -123,6 +124,7 @@ fn template_verification_accepts_a_historical_annotated_tag_and_preserves_the_pr
             "main",
             (target.path().to_str().unwrap(), None),
             official.path().to_str().unwrap(),
+            AudioMode::Internal,
         )
         .unwrap(),
         GithubTemplateVerification::Ready {
@@ -175,6 +177,7 @@ fn template_verification_refuses_wrong_branch_modified_files_legacy_and_added_hi
             default_branch,
             (target_url, None),
             official_url,
+            AudioMode::Internal,
         )
         .unwrap()
     };
@@ -189,8 +192,16 @@ fn template_verification_refuses_wrong_branch_modified_files_legacy_and_added_hi
             SnapshotMismatch,
         ),
         (
-            snapshot(&target, "1.7.1", b"unpublished version"),
+            snapshot(&target, "9.9.9", b"unpublished version"),
             SnapshotMismatch,
+        ),
+        (
+            template_tree(
+                &target,
+                Some(br#"{"template":"Blank","version":"1.7.0","audioMode":"external"}"#),
+                b"published content",
+            ),
+            NotOfficialTemplate,
         ),
     ];
     for (tree, expected) in cases {
@@ -218,6 +229,57 @@ fn template_verification_refuses_wrong_branch_modified_files_legacy_and_added_hi
 }
 
 #[test]
+fn template_verification_accepts_both_internal_1_7_0_snapshots_and_the_interim_tag() {
+    let temp = tempfile::tempdir().unwrap();
+    let official = initialize(&temp.path().join("official.git"), "main", true).unwrap();
+    let target = initialize(&temp.path().join("target.git"), "main", true).unwrap();
+    let snapshots = [
+        (
+            "1.7.0",
+            "pnds-blank-v1.7.0",
+            br#"{"template":"Blank","version":"1.7.0"}"#.as_slice(),
+        ),
+        (
+            "1.7.1",
+            "pnds-blank-v1.7.1",
+            br#"{"template":"Blank","version":"1.7.1","audioMode":"internal"}"#.as_slice(),
+        ),
+        (
+            "1.7.0",
+            "pnds-blank-v1.7.0-audio-modes",
+            br#"{"template":"Blank","version":"1.7.0","audioMode":"internal"}"#.as_slice(),
+        ),
+    ];
+    let mut parent = None;
+    for (_, tag, marker) in snapshots {
+        let tree = template_tree(&official, Some(marker), tag.as_bytes());
+        let head = commit(&official, tree, tag, parent);
+        official
+            .tag_lightweight(tag, official.find_commit(head).unwrap().as_object(), false)
+            .unwrap();
+        parent = Some(head);
+    }
+    for (version, tag, marker) in snapshots {
+        let tree = template_tree(&target, Some(marker), tag.as_bytes());
+        let root = commit(&target, tree, "generated", None);
+        assert_eq!(
+            verify_template_repository(
+                Some("main"),
+                "main",
+                (target.path().to_str().unwrap(), None),
+                official.path().to_str().unwrap(),
+                AudioMode::Internal,
+            )
+            .unwrap(),
+            GithubTemplateVerification::Ready {
+                remote_head: root.to_string(),
+                template_version: version.into(),
+            }
+        );
+    }
+}
+
+#[test]
 fn template_verification_eligibility_follows_the_original_blank_source() {
     for (source, eligible) in [
         ("PNDS App embedded blank-project", true),
@@ -226,19 +288,22 @@ fn template_verification_eligibility_follows_the_original_blank_source() {
         let (_temp, root, mut access, identity) = setup();
         let marker = root.join("docs/template-source.json");
         fs::create_dir(root.join("docs")).unwrap();
-        let provenance = |source| {
-            serde_json::json!({ "template": "Blank", "version": "1.6.0", "source": source })
+        let provenance = |source, audio_mode| {
+            serde_json::json!({ "template": "Blank", "version": "1.7.0", "source": source, "audioMode": audio_mode })
                 .to_string()
         };
-        fs::write(&marker, provenance(source)).unwrap();
+        fs::write(&marker, provenance(source, "external")).unwrap();
         save(&mut access, &identity, "Initial version");
         fs::write(
             &marker,
-            provenance(if eligible {
-                "edited"
-            } else {
-                "PNDS App embedded blank-project"
-            }),
+            provenance(
+                if eligible {
+                    "edited"
+                } else {
+                    "PNDS App embedded blank-project"
+                },
+                "none",
+            ),
         )
         .unwrap();
         let head = save(&mut access, &identity, "Save an edited project");
@@ -246,6 +311,10 @@ fn template_verification_eligibility_follows_the_original_blank_source() {
             .github_context(&identity, &Protection::default())
             .unwrap();
         assert_eq!(context.can_verify_template(&head).unwrap(), eligible);
+        assert_eq!(
+            context.blank_template_mode(&head).unwrap(),
+            eligible.then_some(AudioMode::External)
+        );
     }
 }
 

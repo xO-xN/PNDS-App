@@ -1481,7 +1481,7 @@ export async function runAssistantRequest(
     for (const reference of media) {
       const content = JSON.stringify({
         fileReference: reference,
-        note: 'Creator-selected pending media. Only saved metadata is available; original bytes stay on this Mac. If the Work goal clearly uses this exact source, call adopt_creation_material with its id, version and chosen project path, omitting text. Use the actual adopted path in the performer or SuperCollider loading code. For a WAV sample, place it under supercollider/ and reference it from the sample loader. For page audio, use the actual static root and preload the saved route so the isolated check can verify the bytes. Start playback only via the intended performer interaction. If the intended use or source is ambiguous, ask the creator first.',
+        note: 'Creator-selected pending media. Only saved metadata is available; original bytes stay on this Mac. If the Work goal clearly uses this exact source, call adopt_creation_material with its id, version and chosen project path, omitting text. Use the actual adopted path in the performer or SuperCollider loading code. Place WAV, AIFF or FLAC samples under supercollider/ and reference them from the sample loader. An M4A file needs a WAV copy for SuperCollider. For page audio, use the actual static root and preload the saved route so the isolated check can verify the bytes. Start playback only via the intended performer interaction. If the intended use or source is ambiguous, ask the creator first.',
       })
       toolCharacters += content.length
       if (stage) stage.toolCharacters += content.length
@@ -2331,10 +2331,11 @@ export async function runAssistantRequest(
             )
           if (call.name === 'complete_pending_integration' && !refusal) {
             const completed = JSON.parse(content)
-            if (completed.status === 'integrated')
-              materials?.retire(
-                (args.sources as { id: string }[]).map(source => source.id)
-              )
+            const documents = completed.receipt?.sources as
+              | { id: string }[]
+              | undefined
+            if (completed.status === 'integrated' && documents)
+              materials?.retire(documents.map(source => source.id))
           }
           for (const control of task.controls ?? []) {
             const index = proposals.findIndex(

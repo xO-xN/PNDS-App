@@ -22,7 +22,10 @@ export function ControllerMidiSettings({
   const [failed, setFailed] = useState(false)
 
   return (
-    <SettingsGroup title={t('controllerMapping.midiInputs')}>
+    <SettingsGroup
+      title={t('controllerMapping.midiInputs')}
+      className="controller-settings-fields"
+    >
       {ports?.map(port => {
         const id = `controller-midi-port-${port.id}`
         const checked = enabledPorts.includes(port.id)
@@ -71,12 +74,12 @@ export function ControllerMidiSettings({
         )
       })}
       {ports?.length === 0 && (
-        <p className="settings-helper-text">
+        <p className="controller-settings-message">
           {t('controllerMapping.midiNoInputs')}
         </p>
       )}
       {(failed || readFailed) && (
-        <p role="alert" className="settings-helper-text">
+        <p role="alert" className="controller-settings-message">
           {t('controllerMapping.midiFailed')}
         </p>
       )}

@@ -1,5 +1,6 @@
 use super::*;
 use crate::project::handoff::AGENT_ENTRY;
+use crate::types::AudioMode;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 
@@ -16,12 +17,34 @@ pub struct NewProjectOptions {
     pub description: String,
     pub locale: String,
     #[serde(default)]
+    pub audio_mode: Option<AudioMode>,
+    #[serde(default)]
     pub git_name: Option<String>,
     #[serde(default)]
     pub git_email: Option<String>,
 }
 
-const TEMPLATE_VERSION: &str = "1.7.0";
+const TEMPLATE_VERSION: &str = "1.7.2";
+
+pub(super) const DIRECT_PARTICIPATION_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "lib/pnds-direct.cjs",
+        include_bytes!("../../../resources/direct-participation/server.cjs"),
+    ),
+    (
+        "public/pnds-venue.js",
+        include_bytes!("../../../resources/direct-participation/venue.js"),
+    ),
+];
+
+pub(super) fn github_snapshot_tag(version: &str, mode: Option<AudioMode>) -> String {
+    match (version, mode) {
+        // The original Internal 1.7.0 tag identifies the tree without an audio mode marker.
+        ("1.7.0", Some(AudioMode::Internal)) => "pnds-blank-v1.7.0-audio-modes".into(),
+        _ => format!("pnds-blank-v{version}"),
+    }
+}
+
 const ASSETS: &[(&str, &[u8])] = &[
     (
         "recording/adapter.cjs",
@@ -50,10 +73,6 @@ const ASSETS: &[(&str, &[u8])] = &[
     (
         "players/policy.js",
         include_bytes!("../../../resources/blank-project/players/policy.js"),
-    ),
-    (
-        "audio/controller.js",
-        include_bytes!("../../../resources/blank-project/audio/controller.js"),
     ),
     (
         "lib/monitor-view.js",
@@ -87,6 +106,18 @@ const ASSETS: &[(&str, &[u8])] = &[
         "pnds.preview.json",
         include_bytes!("../../../resources/blank-project/pnds.preview.json"),
     ),
+];
+
+const OSC_ASSETS: &[(&str, &[u8])] = &[(
+    "audio/osc.js",
+    include_bytes!("../../../resources/blank-project/audio/osc.js"),
+)];
+
+const INTERNAL_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "audio/controller.js",
+        include_bytes!("../../../resources/blank-project/audio/controller.js"),
+    ),
     (
         "supercollider/source/pndsBlank.scd",
         include_bytes!("../../../resources/blank-project/supercollider/source/pndsBlank.scd"),
@@ -99,12 +130,21 @@ const ASSETS: &[(&str, &[u8])] = &[
     ),
 ];
 
+const EXTERNAL_ASSETS: &[(&str, &[u8])] = &[(
+    "audio/controller.js",
+    include_bytes!("../../../resources/blank-project/audio/external.js"),
+)];
+
 pub(super) fn is_blank_source(path: &str, bytes: &[u8], name: &str) -> bool {
     if modules::is_default_source(path, bytes) {
         return true;
     }
     if ASSETS
         .iter()
+        .chain(DIRECT_PARTICIPATION_ASSETS)
+        .chain(OSC_ASSETS)
+        .chain(INTERNAL_ASSETS)
+        .chain(EXTERNAL_ASSETS)
         .any(|(asset, expected)| *asset == path && *expected == bytes)
     {
         return true;
@@ -159,8 +199,7 @@ impl CreationAccess {
         protection: &Protection,
     ) -> Result<CreationWorkspace, CreationError> {
         self.create_generated(options, protection, Some(resources), |root, options| {
-            let id = project_id(&options.folder_name)?;
-            write_project(root, options, &id, false)
+            write_blank(root, options).map(drop)
         })
     }
 
@@ -172,54 +211,58 @@ impl CreationAccess {
         generate: impl FnOnce(&File, &NewProjectOptions) -> Result<(), CreationError>,
     ) -> Result<CreationWorkspace, CreationError> {
         validate(options)?;
-        let parent = fs::canonicalize(&options.parent).map_err(io_error)?;
-        local_git::require_no_parent_repository(&parent)?;
-        let held = File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&parent)
-            .map_err(io_error)?;
-        let target = parent.join(&options.folder_name);
-        if matches!(
-            protection.source(&target),
-            CreationSource::Bundle | CreationSource::Utility
-        ) {
-            return Err(CreationError::new(
-                CreationErrorCode::Permission,
-                "Choose a source-project location outside installed bundles and utilities",
-            ));
-        }
-        match fs::symlink_metadata(&target) {
-            Ok(_) => {
-                return Err(CreationError::new(
-                    CreationErrorCode::TargetExists,
-                    target.to_string_lossy(),
-                ))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        let staging = tempfile::Builder::new()
-            .prefix(".pnds-create-")
-            .tempdir_in(&parent)
-            .map_err(io_error)?;
-        check_directory_identity(&parent, &held)?;
-        let staged = File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(staging.path())
-            .map_err(io_error)?;
-        generate(&staged, options)?;
-        check_directory_identity(staging.path(), &staged)?;
-        // A newly created project owns an empty transcript, even when its path
-        // has an older App-local migration backup. Publish it with the tree.
-        initialize_empty_chat(&staged, &target)?;
-        crate::project::bundle::validate_packable_with_libraries(staging.path(), libraries)
-            .map_err(|detail| CreationError::new(CreationErrorCode::InvalidProject, detail))?;
-        let initial_git_head = local_git::initialize_generated(staging.path(), options)?;
-        check_directory_identity(&parent, &held)?;
-        check_directory_identity(staging.path(), &staged)?;
-        publish_staged_directory(&held, staging, &target)?;
+        let name = options
+            .git_name
+            .as_deref()
+            .unwrap_or(if options.author.trim().is_empty() {
+                "PNDS Creator"
+            } else {
+                &options.author
+            });
+        self.prepare_generated(
+            Path::new(&options.parent),
+            &options.folder_name,
+            (name, options.git_email.as_deref().unwrap_or("")),
+            protection,
+            libraries,
+            |staged, _| generate(staged, options),
+        )
+    }
+
+    pub(super) fn prepare_generated(
+        &mut self,
+        parent: &Path,
+        folder_name: &str,
+        git_identity: (&str, &str),
+        protection: &Protection,
+        libraries: Option<&Path>,
+        generate: impl FnOnce(&File, &Path) -> Result<(), CreationError>,
+    ) -> Result<CreationWorkspace, CreationError> {
+        let (target, initial_git_head) = create_staged_project(
+            parent,
+            folder_name,
+            |parent, target| {
+                local_git::require_no_parent_repository(parent)?;
+                if matches!(
+                    protection.source(target),
+                    CreationSource::Bundle | CreationSource::Utility
+                ) {
+                    return Err(CreationError::new(
+                        CreationErrorCode::Permission,
+                        "Choose a source-project location outside installed bundles and utilities",
+                    ));
+                }
+                Ok(())
+            },
+            |staged, path, target| {
+                generate(staged, path)?;
+                check_directory_identity(path, staged)?;
+                // This transcript supersedes any older App-local migration backup.
+                initialize_empty_chat(staged, target)?;
+                validate_generated(path, libraries)?;
+                local_git::initialize_generated(path, git_identity)
+            },
+        )?;
         let mut workspace = self.prepare(&target, protection).map_err(|error| {
             CreationError::new(
                 error.code,
@@ -233,6 +276,99 @@ impl CreationAccess {
         workspace.initial_git_head = Some(initial_git_head);
         Ok(workspace)
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlankProject {
+    pub project_path: String,
+    pub project_id: String,
+    pub template_version: &'static str,
+    pub audio_mode: AudioMode,
+}
+
+/// Create the saved Blank files without adopting an App workspace.
+pub fn init_blank_project(
+    options: &NewProjectOptions,
+    resources: &Path,
+) -> Result<BlankProject, CreationError> {
+    validate(options)?;
+    let (target, project_id) = create_staged_project(
+        Path::new(&options.parent),
+        &options.folder_name,
+        |_, _| Ok(()),
+        |staged, path, _| {
+            let id = write_blank(staged, options)?;
+            check_directory_identity(path, staged)?;
+            validate_generated(path, Some(resources))?;
+            Ok(id)
+        },
+    )?;
+    Ok(BlankProject {
+        project_path: target.to_string_lossy().into_owned(),
+        project_id,
+        template_version: TEMPLATE_VERSION,
+        audio_mode: options.audio_mode.unwrap_or(AudioMode::Internal),
+    })
+}
+
+fn write_blank(root: &File, options: &NewProjectOptions) -> Result<String, CreationError> {
+    let id = project_id(&options.folder_name)?;
+    write_project(root, options, &id, false)?;
+    Ok(id)
+}
+
+fn validate_generated(path: &Path, libraries: Option<&Path>) -> Result<(), CreationError> {
+    crate::project::bundle::validate_packable_with_libraries(path, libraries)
+        .map_err(|detail| CreationError::new(CreationErrorCode::InvalidProject, detail))?;
+    Ok(())
+}
+
+fn create_staged_project<T>(
+    parent: &Path,
+    folder_name: &str,
+    check_location: impl FnOnce(&Path, &Path) -> Result<(), CreationError>,
+    write_stage: impl FnOnce(&File, &Path, &Path) -> Result<T, CreationError>,
+) -> Result<(PathBuf, T), CreationError> {
+    if !valid_folder_name(folder_name) {
+        return Err(CreationError::new(
+            CreationErrorCode::InvalidProject,
+            "Enter a single kebab-case folder name",
+        ));
+    }
+    let parent = fs::canonicalize(parent).map_err(io_error)?;
+    let target = parent.join(folder_name);
+    check_location(&parent, &target)?;
+    let held = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&parent)
+        .map_err(io_error)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) => {
+            return Err(CreationError::new(
+                CreationErrorCode::TargetExists,
+                target.to_string_lossy(),
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".pnds-create-")
+        .tempdir_in(&parent)
+        .map_err(io_error)?;
+    check_directory_identity(&parent, &held)?;
+    let staged = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(staging.path())
+        .map_err(io_error)?;
+    let result = write_stage(&staged, staging.path(), &target)?;
+    check_directory_identity(&parent, &held)?;
+    check_directory_identity(staging.path(), &staged)?;
+    publish_staged_directory(&held, staging, &target)?;
+    Ok((target, result))
 }
 
 pub(super) fn initialize_empty_chat(staged: &File, target: &Path) -> Result<(), CreationError> {
@@ -289,17 +425,20 @@ pub(super) fn publish_staged_directory(
     Ok(())
 }
 
-fn validate(options: &NewProjectOptions) -> Result<(), CreationError> {
-    let id = &options.folder_name;
-    let single_line =
-        |text: &str| text.chars().count() <= 128 && !text.contains(['\r', '\n', '\0']);
-    if id.is_empty()
-        || id.chars().count() > 64
-        || !id
+fn valid_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 64
+        && name
             .chars()
             .all(|char| (char.is_alphanumeric() && !char.is_uppercase()) || char == '-')
-        || id.starts_with('-')
-        || id.ends_with('-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
+fn validate(options: &NewProjectOptions) -> Result<(), CreationError> {
+    let single_line =
+        |text: &str| text.chars().count() <= 128 && !text.contains(['\r', '\n', '\0']);
+    if !valid_folder_name(&options.folder_name)
         || options.name.trim().is_empty()
         || !single_line(&options.name)
         || !single_line(&options.author)
@@ -408,7 +547,28 @@ fn write_project(
 ) -> Result<(), CreationError> {
     let name = options.name.trim();
     let author = options.author.trim();
-    let manifest = serde_json::json!({ "schemaVersion": 2, "id": id, "name": name, "version": "0.1.0", "description": options.description, "sharedLibraries": [{ "id": "express", "version": "5.3.0" }, { "id": "socket.io", "version": "4.8.4" }, { "id": "osc-min", "version": "2.1.2" }], "scoreServer": { "entry": "server.js", "workingDirectory": ".", "performerPort": 6868, "monitorPort": 6869, "runtimePorts": 1, "supportsPerformerUrl": true, "browserParticipation": 1 }, "audio": { "defaultMode": "internal", "supportedModes": ["internal", "external", "none"], "outputChannels": 2, "synthdefs": ["supercollider/synthdefs/pndsBlank.scsyndef"], "scsynth": { "blockSize": 64, "audioBusChannels": 128 } } });
+    let mode = options.audio_mode.unwrap_or(AudioMode::Internal);
+    let mut audio = serde_json::json!({ "defaultMode": mode, "supportedModes": [mode] });
+    if mode == AudioMode::Internal {
+        audio["outputChannels"] = 2.into();
+        audio["synthdefs"] = serde_json::json!(["supercollider/synthdefs/pndsBlank.scsyndef"]);
+        audio["scsynth"] = serde_json::json!({ "blockSize": 64, "audioBusChannels": 128 });
+    }
+    let mut libraries = vec![
+        serde_json::json!({ "id": "express", "version": "5.3.0" }),
+        serde_json::json!({ "id": "socket.io", "version": "4.8.4" }),
+    ];
+    let mut dependencies = serde_json::json!({ "express": "5.3.0", "socket.io": "4.8.4" });
+    if mode != AudioMode::None {
+        libraries.push(serde_json::json!({ "id": "osc-min", "version": "2.1.2" }));
+        dependencies["osc-min"] = "2.1.2".into();
+    }
+    let manifest = serde_json::json!({
+        "schemaVersion": 2, "id": id, "name": name, "version": "0.1.0", "description": options.description,
+        "sharedLibraries": libraries,
+        "scoreServer": { "entry": "server.js", "workingDirectory": ".", "performerPort": 6868, "monitorPort": 6869, "runtimePorts": 1, "supportsPerformerUrl": true, "directParticipation": 1, "clientProjection": 1 },
+        "audio": audio
+    });
     write(
         root,
         "manifest.json",
@@ -418,7 +578,12 @@ fn write_project(
         )
         .as_bytes(),
     )?;
-    let mut package = serde_json::json!({ "name": id, "version": "0.1.0", "private": true, "type": "module", "author": author, "description": options.description, "engines": { "node": ">=24 <25" }, "scripts": { "start": "node server.js" }, "dependencies": { "express": "5.3.0", "socket.io": "4.8.4", "osc-min": "2.1.2" } });
+    let mut package = serde_json::json!({
+        "name": id, "version": "0.1.0", "private": true, "type": "module",
+        "author": author, "description": options.description, "engines": { "node": ">=24 <25" },
+        "scripts": { "start": "node server.js", "preview:score": "node server.js --preview-score" },
+        "dependencies": dependencies
+    });
     if is_github_template {
         package["scripts"]["init:pnds"] = serde_json::json!("node scripts/init-pnds.mjs");
     }
@@ -432,7 +597,17 @@ fn write_project(
         .as_bytes(),
     )?;
     modules::write_default_module(root, "players")?;
-    for (path, bytes) in ASSETS {
+    let (osc_assets, audio_assets) = match mode {
+        AudioMode::Internal => (OSC_ASSETS, INTERNAL_ASSETS),
+        AudioMode::External => (OSC_ASSETS, EXTERNAL_ASSETS),
+        AudioMode::None => (&[][..], &[][..]),
+    };
+    for (path, bytes) in ASSETS
+        .iter()
+        .chain(DIRECT_PARTICIPATION_ASSETS)
+        .chain(osc_assets)
+        .chain(audio_assets)
+    {
         write(root, path, bytes)?
     }
     super::modules::write_default_module(root, "monitor-state")?;
@@ -469,22 +644,46 @@ fn write_project(
     }
     write(root, "README.md", markdown.as_bytes())?;
     let agent_hint = translated("creation.newProject.agentHint");
+    let audio_hint =
+        translated("creation.newProject.agentAudioMode").replace("{{mode}}", mode.as_str());
     let conventions = include_str!("../../../resources/creator-project-conventions.md");
     write(
         root,
         "AGENTS.md",
-        format!("# {name}\n\n{agent_hint}\n\n{conventions}\n{AGENT_ENTRY}").as_bytes(),
+        format!("# {name}\n\n{agent_hint}\n\n{audio_hint}\n\n{conventions}\n{AGENT_ENTRY}")
+            .as_bytes(),
     )?;
     let guide = if chinese {
         include_str!("../../../resources/blank-project/docs/implementation.zh-CN.md")
     } else {
         include_str!("../../../resources/blank-project/docs/implementation.en.md")
     };
+    let audio_guide = match (mode, chinese) {
+        (AudioMode::Internal, true) => {
+            include_str!("../../../resources/blank-project/docs/audio-internal.zh-CN.md")
+        }
+        (AudioMode::Internal, false) => {
+            include_str!("../../../resources/blank-project/docs/audio-internal.en.md")
+        }
+        (AudioMode::External, true) => {
+            include_str!("../../../resources/blank-project/docs/audio-external.zh-CN.md")
+        }
+        (AudioMode::External, false) => {
+            include_str!("../../../resources/blank-project/docs/audio-external.en.md")
+        }
+        (AudioMode::None, true) => {
+            include_str!("../../../resources/blank-project/docs/audio-none.zh-CN.md")
+        }
+        (AudioMode::None, false) => {
+            include_str!("../../../resources/blank-project/docs/audio-none.en.md")
+        }
+    };
     write(
         root,
         "docs/implementation.md",
         guide
             .replace("{{templateVersion}}", TEMPLATE_VERSION)
+            .replace("{{audioGuide}}", audio_guide.trim_end())
             .as_bytes(),
     )?;
     write(
@@ -525,7 +724,7 @@ fn write_project(
     } else {
         "PNDS App embedded blank-project"
     };
-    let source = serde_json::json!({"template":"Blank","version":TEMPLATE_VERSION,"source":origin});
+    let source = serde_json::json!({"template":"Blank","version":TEMPLATE_VERSION,"source":origin,"audioMode":mode});
     write(
         root,
         "docs/template-source.json",

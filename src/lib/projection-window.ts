@@ -39,6 +39,12 @@ import { isSessionRunning, useSessionStore } from '@/store/session-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useCreationStore } from '@/store/creation-store'
 import { commands } from '@/lib/tauri-bindings'
+import { usePerformanceRoleStore } from '@/store/performance-role-store'
+import {
+  restartHostProjectionVenue,
+  toggleClientProjection,
+} from '@/lib/projection-participation'
+import { useProjectionStore } from '@/store/projection-store'
 
 /** Create-time geometry: a venue-screen-shaped default. */
 const PROJECTION_WIDTH = 1280
@@ -231,6 +237,15 @@ export async function toggleProjectionFullscreen(): Promise<void> {
  * a ready session, so an error here is a race, never a user path.
  */
 export function toggleProjectionGate(): void {
+  if (useCreationStore.getState().active) return
+  if (usePerformanceRoleStore.getState().role === 'client') {
+    toggleClientProjection()
+    return
+  }
+  if (useProjectionStore.getState().venue?.phase === 'failed') {
+    restartHostProjectionVenue()
+    return
+  }
   void commands.toggleProjectionStart().then(result => {
     if (result.status === 'error') {
       logger.warn('Failed to toggle the projection gate', {

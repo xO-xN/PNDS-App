@@ -66,7 +66,7 @@ export function CreationHome({
             onClick={() => void useCreationStore.getState().pick()}
           >
             <FolderOpen aria-hidden="true" />
-            {t('creation.openFolder')}
+            {t('creation.openFolderOrBundle')}
           </Button>
           <Button
             type="button"

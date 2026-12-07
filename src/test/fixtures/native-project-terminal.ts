@@ -13,6 +13,9 @@ import i18n from '@/i18n/config'
 import { commands, expectOk } from '@/lib/tauri-bindings'
 import { onProjectTerminalVisibility } from '@/lib/events'
 import { createTerminalInputLatencyProbe } from '@/test/fixtures/terminal-input-latency'
+import { projectTerminalPaths } from '@/lib/project-terminal-paths'
+import { projectTerminalFileLinks } from '@/lib/project-terminal-links'
+import type { TerminalActivity } from '@/lib/project-terminal-activity'
 
 const fixture = globalThis as typeof globalThis & {
   __PNDS_TERMINAL_CONFIG__: { project: string; interactive: boolean }
@@ -68,11 +71,16 @@ const reportFailure = (error: unknown) => {
     await commands.openCreationProject(fixture.__PNDS_TERMINAL_CONFIG__.project)
   )
   const started = performance.now()
+  const activityEvents: { sessionId: string; activity: TerminalActivity }[] = []
   const surface = await openProjectTerminalWithRecovery(
     parent,
     workspace.project.identity,
     fixture.__PNDS_TERMINAL_CONFIG__.interactive ? undefined : theme,
-    observe
+    observe,
+    (sessionId, activity) => {
+      if (!fixture.__PNDS_TERMINAL_CONFIG__.interactive)
+        activityEvents.push({ sessionId, activity })
+    }
   )
   if (!surface) {
     state.textContent = i18n.t('projectTerminal.recovery.cancelled')
@@ -169,7 +177,7 @@ const reportFailure = (error: unknown) => {
   ).join('')
   assert(
     wasmSha256 ===
-      '9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543',
+      '569ce7c956d63ad072e5b3b42215da38680e09b8b80536ff068c5d5aac4413e9',
     'The host loaded a different WASM artifact'
   )
   fixture.fixtureWasmSha256 = wasmSha256
@@ -289,6 +297,52 @@ const reportFailure = (error: unknown) => {
     terminal.buffer.active.type === 'normal',
     'Alternate screen did not leave'
   )
+  const input = parent.querySelector('textarea')
+  if (!input) throw new Error('Terminal textarea is missing')
+  const keyboardProbe = String.raw`
+    process.stdin.setRawMode(true);
+    let received = Buffer.alloc(0);
+    function finish() {
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+      process.stdout.write("\x1b[<u\r\nPNDS_KEYBOARD_BYTES:" + received.toString("hex") + "\r\n");
+    }
+    const deadline = setTimeout(finish, 4000);
+    process.stdin.on("data", chunk => {
+      received = Buffer.concat([received, chunk]);
+      if (received.includes(13)) {
+        clearTimeout(deadline);
+        finish();
+      }
+    });
+    process.stdout.write("\x1b[>7u\r\nPNDS_KEYBOARD_READY\r\n");
+  `.trim()
+  terminal.input(
+    `${projectTerminalPaths([fixture.__PNDS_TERMINAL_NODE__])}-e 'eval(Buffer.from("${btoa(keyboardProbe)}","base64").toString())'\r`,
+    true
+  )
+  await until(
+    () => text(terminal).includes('PNDS_KEYBOARD_READY'),
+    'PTY enabled enhanced keyboard mode'
+  )
+  for (const shiftKey of [true, false]) {
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+  }
+  const keyboardBytes = () =>
+    text(terminal).match(/PNDS_KEYBOARD_BYTES:([\da-f]*)/)?.[1]
+  await until(() => keyboardBytes() !== undefined, 'PTY keyboard byte report')
+  assert(
+    keyboardBytes() === '1b5b31333b32750d',
+    `Unexpected PTY bytes for Shift+Enter and Enter: ${keyboardBytes()}`
+  )
   const emitted: string[] = []
   const capture = terminal.onData(data => emitted.push(data))
   terminal.write('\x1b[?2004h')
@@ -305,8 +359,6 @@ const reportFailure = (error: unknown) => {
   )
   terminal.input('\x03', true)
   const beforeComposition = emitted.length
-  const input = parent.querySelector('textarea')
-  if (!input) throw new Error('Terminal textarea is missing')
   input.dispatchEvent(
     new CompositionEvent('compositionstart', { bubbles: true })
   )
@@ -337,6 +389,85 @@ const reportFailure = (error: unknown) => {
   capture.dispose()
   terminal.input('\x03', true)
   await pause(100)
+  const droppedPaths = [
+    `${workspace.project.root}/README.md`,
+    "/Finder/中文 'quote' $(printf injected) `printf injected` \\ file.js",
+    '/Finder/line\nreturn\rtab\t\x1b[201~.txt',
+  ]
+  const pathDigest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(droppedPaths))
+  )
+  const pathMarker = `PNDS_FILE_DROP:${Array.from(new Uint8Array(pathDigest), byte => byte.toString(16).padStart(2, '0')).join('')}`
+  const pathProgram =
+    'process.stdout.write("\\nPNDS_FILE_DROP:" + require("node:crypto").createHash("sha256").update(JSON.stringify(process.argv.slice(1))).digest("hex") + "\\n")'
+  terminal.input(
+    `${projectTerminalPaths([fixture.__PNDS_TERMINAL_NODE__])}-e '${pathProgram}' `,
+    true
+  )
+  surface.paste(projectTerminalPaths(droppedPaths))
+  await pause(150)
+  assert(
+    !text(terminal).includes(pathMarker),
+    'File paths executed without Return'
+  )
+  terminal.input('\r', true)
+  await until(
+    () => text(terminal).includes(pathMarker),
+    'literal file path arguments'
+  )
+  const source = workspace.files
+    .filter(file => file.kind === 'text')
+    .sort((left, right) => left.path.length - right.path.length)[0]
+  if (!source || !surface.search || !terminal.renderer)
+    throw new Error('Missing native search/link boundary')
+  terminal.write(
+    `\x1b[3J\x1b[2J\x1b[H中 é 👩🏽‍💻 SEARCH_NEEDLE ${source.path}:2:3\r\nSEARCH_NEEDLE\r\n`
+  )
+  const found: { current: number; total: number }[] = []
+  const stopSearch = surface.search.watch('search_needle', result =>
+    found.push(result)
+  )
+  assert(found.at(-1)?.total === 2, 'Native VT search lost matches')
+  surface.search.move(-1)
+  assert(found.at(-1)?.current === 1, 'Native VT search navigation failed')
+  const mark = terminal.element?.querySelector<HTMLElement>(
+    '[data-terminal-search-match="current"]'
+  )
+  const metrics = terminal.renderer.getMetrics()
+  const bounds = terminal.renderer.getCanvas().getBoundingClientRect()
+  assert(
+    mark &&
+      Math.abs(
+        mark.getBoundingClientRect().left - bounds.left - 8 * metrics.width
+      ) < 0.5,
+    'Native search highlight missed Unicode cell geometry or terminal padding'
+  )
+  stopSearch()
+  const locations: { path: string; line: number; column: number }[] = []
+  const projectFiles = { root: workspace.project.root, paths: [source.path] }
+  terminal.registerLinkProvider(
+    projectTerminalFileLinks(
+      terminal,
+      () => projectFiles,
+      (path, line, column) => locations.push({ path, line, column })
+    )
+  )
+  terminal.renderer.getCanvas().dispatchEvent(
+    new MouseEvent('click', {
+      bubbles: true,
+      metaKey: true,
+      clientX: bounds.left + 22.5 * metrics.width,
+      clientY: bounds.top + 0.5 * metrics.height,
+    })
+  )
+  await until(() => locations.length === 1, 'native Cmd-click file location')
+  assert(
+    locations[0]?.path === source.path &&
+      locations[0].line === 2 &&
+      locations[0].column === 3,
+    'Native file link changed its location'
+  )
   const oldColumns = terminal.cols
   parent.style.width = '600px'
   await until(() => terminal.cols !== oldColumns, 'resize reaches terminal')
@@ -352,6 +483,55 @@ const reportFailure = (error: unknown) => {
     'hidden output still consumed'
   )
   const hiddenOutputMs = performance.now() - hiddenStarted
+  const programStatusProbe = String.raw`
+    process.stdin.setRawMode(true);
+    let received = '';
+    let ready = false;
+    const timer = setTimeout(() => process.exit(2), 8000);
+    function status(state) {
+      process.stdout.write('\x1b]7501;state=' + state + ':app=fixture\x1b\\');
+    }
+    process.stdin.on('data', bytes => {
+      if (!ready) {
+        received += bytes.toString();
+        const da1 = '\x1b[?62;22c';
+        if (!received.includes(da1)) return;
+        if (!received.startsWith('\x1b]7501;?\x1b\\' + da1)) process.exit(3);
+        ready = true;
+        status('working');
+        return;
+      }
+      const input = bytes.toString();
+      if (input === 'b') status('blocked');
+      if (input === 'i') status('done');
+      if (input === 'q') {
+        clearTimeout(timer);
+        process.stdin.setRawMode(false);
+        process.stdout.write('\x1b]133;A\x07', () => process.exit(0));
+      }
+    });
+    process.stdout.write('\x1b]7501;?\x07\x1b[c');
+  `
+  terminal.input(
+    `${projectTerminalPaths([fixture.__PNDS_TERMINAL_NODE__])}-e 'eval(Buffer.from("${btoa(programStatusProbe)}","base64").toString())'\r`,
+    true
+  )
+  const waitForActivity = (activity: TerminalActivity) =>
+    until(
+      () => activityEvents.at(-1)?.activity === activity,
+      `real PTY status ${activity}`
+    )
+  await waitForActivity('working')
+  terminal.input('b', true)
+  await waitForActivity('blocked')
+  terminal.input('i', true)
+  await waitForActivity('idle')
+  terminal.input('q', true)
+  await waitForActivity('unknown')
+  assert(
+    activityEvents.every(event => event.sessionId === surface.sessionId),
+    'Program status was published under the wrong session'
+  )
   surface.setVisible(true)
   const stopParsingProbe = latencyProbe.observe(terminal)
   let highOutputInputLatency
@@ -430,10 +610,56 @@ const reportFailure = (error: unknown) => {
       const terminal = themed.terminal
       const renderer = terminal.renderer
       const vt = terminal.wasmTerm
-      if (!renderer || !vt) throw new Error('Missing native themed renderer')
+      if (!renderer || !vt || !terminal.element)
+        throw new Error('Missing native themed renderer')
+      assert(
+        renderer.getMetrics().height === 17,
+        `${option.value}: terminal row height differs`
+      )
+      const hostBounds = terminal.element.getBoundingClientRect()
+      const canvasBounds = renderer.getCanvas().getBoundingClientRect()
+      assert(
+        canvasBounds.left - hostBounds.left >= 11.5 &&
+          hostBounds.right - canvasBounds.right >= 11.5,
+        `${option.value}: terminal content lacks its horizontal gutters`
+      )
       assert(
         JSON.stringify(terminal.options.theme) === JSON.stringify(colors),
         `${option.value}: CSS theme was not used`
+      )
+      const encodeColor = (hex: string) =>
+        rgb(hex)
+          .map(value => value.toString(16).padStart(2, '0').repeat(2))
+          .join('/')
+      const responses = [
+        `\x1b]10;rgb:${encodeColor(colors.foreground)}\x1b\\`,
+        `\x1b]11;rgb:${encodeColor(colors.background)}\x1b\\`,
+      ]
+      const marker = `COLOR_QUERY_OK_${option.value}`
+      const probe = `
+        process.stdin.setRawMode(true);
+        let received = '';
+        const expected = ${JSON.stringify(responses)};
+        const timer = setTimeout(() => process.exit(2), 3000);
+        process.stdin.on('data', bytes => {
+          received += bytes.toString();
+          if (expected.every(value => received.includes(value))) {
+            clearTimeout(timer);
+            process.stdin.setRawMode(false);
+            process.stdout.write('\\r\\n${marker}\\r\\n');
+            process.exit(0);
+          }
+        });
+        process.stdout.write('\\x1b]10;?\\x07\\x1b]11;?\\x1b\\\\');
+      `
+      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+      terminal.input(
+        `${quote(fixture.__PNDS_TERMINAL_NODE__)} -e 'eval(Buffer.from("${btoa(probe)}","base64").toString())'\r`,
+        true
+      )
+      await until(
+        () => text(terminal).includes(marker),
+        `${option.value}: real foreground/background query replies`
       )
       // A real login shell may already have drawn its first prompt.
       terminal.write('\x1b[0m\x1b[2J\x1b[H')
@@ -475,16 +701,17 @@ const reportFailure = (error: unknown) => {
         ) === JSON.stringify(keys.map(key => rgb(colors[key]))),
         `${option.value}: ANSI background palette differs`
       )
-      terminal.write('\x1b[0m\x1b[2J\x1b[HM\r')
+      terminal.write('\x1b[0m\x1b[2 q\x1b[2J\x1b[HM\r')
       renderer.render(vt, true)
       const canvas = renderer.getCanvas()
       const context = canvas.getContext('2d')
       if (!context) throw new Error('Missing native Canvas context')
-      const cell = () =>
+      const cellWidth = Math.ceil(canvas.width / terminal.cols)
+      const cell = (column = 0) =>
         context.getImageData(
+          column * cellWidth,
           0,
-          0,
-          Math.ceil(canvas.width / terminal.cols),
+          cellWidth,
           Math.ceil(canvas.height / terminal.rows)
         ).data
       assert(
@@ -495,8 +722,16 @@ const reportFailure = (error: unknown) => {
         hasPixel(cell(), colors.cursorAccent),
         `${option.value}: cursor glyph accent is missing`
       )
+      terminal.write('\x1b[2J\x1b[H中\x1b[2G')
+      renderer.render(vt, true)
+      assert(
+        hasPixel(cell(), colors.cursor) && hasPixel(cell(1), colors.cursor),
+        `${option.value}: cursor must fill both cells of a wide glyph`
+      )
       terminal.write('\x1b[0m\x1b[2J\x1b[HMN')
-      terminal.select(0, 0, 2)
+      // The real query probe may have produced scrollback. Select the visible
+      // line through the same viewport-to-buffer mapping used by mouse input.
+      terminal.selectLines(0, 0)
       renderer.render(vt, true)
       assert(
         hasPixel(cell(), colors.selectionBackground),
@@ -512,6 +747,8 @@ const reportFailure = (error: unknown) => {
         foreground: colors.foreground,
         ansiColors: keys.length,
         cursorAndSelectionPixels: true,
+        rowHeight: renderer.getMetrics().height,
+        colorQueryReplies: true,
       })
     } finally {
       await themed.close()
@@ -538,6 +775,79 @@ const reportFailure = (error: unknown) => {
     terminal.dispose()
     host.remove()
   }
+  // Reissue a real creation identity while its native shell remains alive,
+  // then exercise the production workbench store instead of the fixture helper.
+  const controls = await import('@/store/creation-terminal-store')
+  const { useCreationStore } = await import('@/store/creation-store')
+  const previous = expectOk(
+    await commands.openCreationProject(fixture.__PNDS_TERMINAL_CONFIG__.project)
+  )
+  const retained = expectOk(
+    await commands.openProjectTerminal(previous.project.identity, 80, 24)
+  )
+  const reopened = expectOk(
+    await commands.openCreationProject(fixture.__PNDS_TERMINAL_CONFIG__.project)
+  )
+  assert(
+    previous.project.identity !== reopened.project.identity,
+    'Creation identity did not change'
+  )
+  useCreationStore.setState({
+    active: true,
+    opening: false,
+    modePhase: 'idle',
+    workspace: reopened,
+  })
+  const recoveryHost = document.createElement('div')
+  Object.assign(recoveryHost.style, { width: '600px', height: '240px' })
+  parent.append(recoveryHost)
+  controls.setCreationTerminalVisible(reopened.project.identity, true)
+  try {
+    await controls.openCreationTerminal(reopened.project.identity, recoveryHost)
+    const conflict = controls.useCreationTerminalStore.getState()
+    assert(
+      conflict.identity === previous.project.identity &&
+        conflict.sessionId === retained.id &&
+        conflict.hasSession,
+      'Workbench lost the authoritative conflict owner'
+    )
+    const wrongIdentity = await commands.getProjectTerminal(
+      reopened.project.identity
+    )
+    assert(
+      wrongIdentity.status === 'error' &&
+        wrongIdentity.error.includes('belongs to another project'),
+      'Native ownership mismatch did not reproduce'
+    )
+    assert(
+      await controls.endCreationTerminal(previous.project.identity),
+      'Workbench could not end the retained native owner'
+    )
+    assert(
+      expectOk(await commands.getProjectTerminal(reopened.project.identity)) ===
+        null,
+      'Retained native session survived explicit End'
+    )
+    await controls.openCreationTerminal(reopened.project.identity, recoveryHost)
+    const replacement = controls.useCreationTerminalStore.getState()
+    assert(
+      replacement.phase === 'running' &&
+        replacement.identity === reopened.project.identity &&
+        replacement.sessionId !== retained.id,
+      'Workbench did not explicitly open a fresh current-project terminal'
+    )
+    assert(
+      await controls.endCreationTerminal(reopened.project.identity),
+      'Replacement terminal cleanup failed'
+    )
+  } finally {
+    await controls.endCreationTerminal(
+      controls.useCreationTerminalStore.getState().identity ??
+        reopened.project.identity
+    )
+    recoveryHost.remove()
+    useCreationStore.setState({ active: false, workspace: null })
+  }
   fixture.fixtureResult = {
     result: 'passed',
     firstOpenMs,
@@ -545,6 +855,7 @@ const reportFailure = (error: unknown) => {
     historyByteQuota: 1024 * 1024,
     hiddenOutputMs,
     highOutputInputLatency,
+    programStatus: activityEvents.map(event => event.activity),
     nativeVisibility: fixture.fixtureVisibilitySnapshot(),
     resizedColumns,
     recreationMs: performance.now() - recreation,
@@ -556,18 +867,24 @@ const reportFailure = (error: unknown) => {
       'pure black/default/ANSI/RGB',
       'alternate screen',
       'bracketed paste',
+      'literal dropped paths / explicit Return',
+      'VT search count/navigation and native Unicode highlight geometry',
+      'synthetic Cmd-click / project file line and column',
       'synthetic composition suppression',
       'query response',
+      'OSC 7501 before DA1, working / blocked / done / shell prompt while hidden',
       'resize',
       'hidden consumption',
       'bounded high-output Ctrl-C and executed printf parse/frame-opportunity timing',
       'PTY stream completion and shell exit 7',
       'idempotent close/dispose',
+      'workbench conflict owner retained across real creation identity reissue / explicit End / fresh open',
       'independent heap emoji recreation',
       'four approved C palettes, all ANSI foreground/background slots, native cursor and selection pixels',
     ],
     limits: [
       'Synthetic composition does not prove physical macOS IME',
+      'Synthetic Cmd-click does not prove a physical macOS pointer gesture',
       'This is the executing architecture only',
       'No paid CLI request or login',
       'No audio/monitor load acceptance',

@@ -16,7 +16,7 @@ Run this from the repository root with your own values. The name is required. Th
 npm run init:pnds -- --name 'Tidal Lines' --author 'Lin' --description 'A score for two performers'
 ```
 
-Initialization writes an independent project ID and the supplied project details. `docs/template-source.json` records the Blank version used to generate the project. Running the command again keeps the existing identity and files. Edit the project in your preferred tools. [Blank implementation guide](./implementation.md)
+Initialization writes an independent project ID and the supplied project details. `docs/template-source.json` records the selected Blank version and audio mode. Running the command again keeps the existing identity and files. Edit the project in your preferred tools. [Blank implementation guide](./implementation.md)
 
 If initialization was interrupted and `.pnds-init/` remains, confirm the command has stopped. If `manifest.json` still shows `pnds-blank-template`, save any edits made since the interruption and restore the original files with `cp -R .pnds-init/backup/. .` if the backup directory exists. Move `.pnds-init/` out of the checkout and run initialization again. If the manifest already shows your project ID, you can move the temporary directory away and continue editing.
 
@@ -34,7 +34,7 @@ git push
 
 ```sh
 npm install
-npm start -- --audio-mode none
+npm run preview:score
 ```
 
 - Performer on [http://localhost:6868/](http://localhost:6868/)
@@ -42,7 +42,7 @@ npm start -- --audio-mode none
 
 In Codespaces, forward `6868` and `6869` from the **Ports** panel, then open each port's forwarded address. Private forwarding is sufficient for your own preview. [Codespaces port forwarding](https://docs.github.com/en/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace)
 
-Press Ctrl+C in the terminal to stop the preview. Run the project with PNDS App to use its Host environment for Internal audio.
+Press Ctrl+C to stop the preview. Follow the implementation guide for a full test of the project's audio mode. [Blank implementation guide](./implementation.md)
 
 ## Continue in PNDS App
 

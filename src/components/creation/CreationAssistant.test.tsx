@@ -1369,6 +1369,47 @@ describe('assistant built-in skill invocation (#349)', () => {
 })
 
 describe('assistant file references (#335)', () => {
+  it.each([false, true])(
+    'hands focus from the loading title to the file filter if focus is still there (tabbed: %s)',
+    async tabbed => {
+      type Inventory = Awaited<
+        ReturnType<typeof commands.assistantProjectInventory>
+      >
+      let resolveInventory!: (result: Inventory) => void
+      vi.mocked(commands.assistantProjectInventory).mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveInventory = resolve
+        })
+      )
+      const user = userEvent.setup()
+      render(<CreationAssistant identity="assistant-test" />)
+      const composer = screen.getByRole('textbox')
+      act(() => composer.focus())
+      await user.keyboard('{Meta>}{Shift>}P{/Shift}{/Meta}')
+      const dialog = screen.getByRole('dialog', { name: 'Add file reference' })
+      const title = within(dialog).getByRole('heading', {
+        name: 'Add file reference',
+      })
+      expect(title).toHaveFocus()
+      expect(within(dialog).queryByRole('searchbox')).not.toBeInTheDocument()
+
+      if (tabbed) await user.tab()
+      const done = within(dialog).getByRole('button', { name: 'Done' })
+      if (tabbed) expect(done).toHaveFocus()
+      await act(async () =>
+        resolveInventory({
+          status: 'ok',
+          data: { files: [], fingerprint: 'ok' },
+        })
+      )
+
+      const filter = within(dialog).getByRole('searchbox', {
+        name: 'Filter files',
+      })
+      expect(tabbed ? done : filter).toHaveFocus()
+    }
+  )
+
   it.each(['discussion', 'edit'] as const)(
     'sends the selected saved file and pending document only on explicit %s submission',
     async mode => {

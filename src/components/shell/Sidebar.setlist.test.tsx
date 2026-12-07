@@ -1,7 +1,7 @@
 import {
+  folderTab,
   render,
   selectFolderInPicker,
-  screen,
   fireEvent,
   within,
   openFolderContextMenu,
@@ -59,9 +59,7 @@ describe('Sidebar setlist export entry (issue #59)', () => {
     render(<Sidebar variant="static" />)
 
     await selectFolderInPicker('Gig Friday')
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Gig Friday' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Gig Friday'))
     const item = within(menu).getByTestId('menu-export-setlist')
     expect(item).toHaveTextContent(/export setlist folder/i)
     expect(item).not.toBeDisabled()
@@ -79,9 +77,7 @@ describe('Sidebar setlist export entry (issue #59)', () => {
     render(<Sidebar variant="static" />)
 
     await selectFolderInPicker('Empty')
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Empty' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Empty'))
     const item = within(menu).getByTestId('menu-export-setlist')
     // Radix menu items gate via aria-disabled, not the native attribute.
     expect(item).toHaveAttribute('aria-disabled', 'true')
@@ -103,10 +99,8 @@ describe('Sidebar setlist export entry (issue #59)', () => {
     })
     render(<Sidebar variant="static" />)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Utilities' }))
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Utilities' })
-    )
+    fireEvent.click(folderTab('Utilities'))
+    const menu = await openFolderContextMenu(folderTab('Utilities'))
     const item = within(menu).getByTestId('menu-export-setlist')
     expect(item).toHaveAttribute('aria-disabled', 'true')
     expect(item).toHaveTextContent(/built into the app/i)
@@ -116,9 +110,7 @@ describe('Sidebar setlist export entry (issue #59)', () => {
     createFolder('Gig Friday', [OTHER_PATH])
     render(<Sidebar variant="static" />)
 
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Home' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Home'))
     expect(
       within(menu).queryByTestId('menu-export-setlist')
     ).not.toBeInTheDocument()

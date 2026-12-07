@@ -2,7 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Info, Music2, Pause, Play, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { creationTestOutput, timeLabel } from '@/lib/creation-test-audio'
+import {
+  creationTestOutput,
+  pendingAudioFormatLabel,
+  timeLabel,
+} from '@/lib/creation-test-audio'
 import { onCreationAudioPreviewDisconnected } from '@/lib/events'
 import {
   commands,
@@ -38,7 +42,7 @@ export function CreationPendingAudio({
   const auditionLabel = t('creation.pending.audioPreview')
   const usesMegabytes = media.size >= 1_000_000
   const metadata = t('creation.pending.audioMetadata', {
-    format: media.mime === 'audio/wav' ? 'WAV' : 'MP3',
+    format: pendingAudioFormatLabel(media.mime),
     size: new Intl.NumberFormat(i18n.language, {
       style: 'unit',
       unit: usesMegabytes ? 'megabyte' : 'kilobyte',

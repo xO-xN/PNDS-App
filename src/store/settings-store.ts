@@ -35,6 +35,8 @@ interface SettingsState {
   /** Section to reveal when the panel opens (the About menu item routes
    * here instead of the retired native About dialog). */
   focusSection: SettingsSection | null
+  /** Reapply explicit navigation to the same destination after a disclosure is closed. */
+  focusRevision: number
   /** Current General-section language selection, seeded once at app
    * startup from preferences (App.tsx) and set optimistically on change. */
   languageSetting: LanguageSetting
@@ -51,6 +53,8 @@ interface SettingsState {
    * from the same preferences read as the language, then updated
    * optimistically on change. */
   sampleRateSetting: number
+  inputDeviceUid: string | null
+  outputDeviceUid: string | null
   /** App-wide saved PNDS node name, or '' until naming is complete.
    * Startup restores it and successful preference saves publish edits. */
   nodeNameSetting: string
@@ -93,6 +97,8 @@ interface SettingsState {
   setHideBottomBarText: (hide: boolean) => void
   setHiddenBottomBarItems: (items: string[]) => void
   setSampleRateSetting: (rate: number) => void
+  setInputDeviceUid: (uid: string | null) => void
+  setOutputDeviceUid: (uid: string | null) => void
   setNodeNameSetting: (name: string) => void
   setHubUrlSetting: (url: string) => void
   setHubTokenSetting: (token: string) => void
@@ -107,12 +113,15 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>()(set => ({
   settingsOpen: false,
   focusSection: null,
+  focusRevision: 0,
   languageSetting: 'system',
   // Mirrors DEFAULT_COLOR_THEME in lib/color-theme (see the import note).
   colorThemeSetting: 'pond',
   hideBottomBarText: false,
   hiddenBottomBarItems: [],
   sampleRateSetting: DEFAULT_SAMPLE_RATE,
+  inputDeviceUid: null,
+  outputDeviceUid: null,
   nodeNameSetting: '',
   hubUrlSetting: '',
   hubTokenSetting: '',
@@ -124,7 +133,11 @@ export const useSettingsStore = create<SettingsState>()(set => ({
   dnsEnabledSetting: false,
 
   openSettings: section =>
-    set({ settingsOpen: true, focusSection: section ?? null }),
+    set(state => ({
+      settingsOpen: true,
+      focusSection: section ?? null,
+      focusRevision: state.focusRevision + 1,
+    })),
 
   closeSettings: () => set({ settingsOpen: false, focusSection: null }),
 
@@ -145,6 +158,8 @@ export const useSettingsStore = create<SettingsState>()(set => ({
     set({ hiddenBottomBarItems }),
 
   setSampleRateSetting: sampleRateSetting => set({ sampleRateSetting }),
+  setInputDeviceUid: inputDeviceUid => set({ inputDeviceUid }),
+  setOutputDeviceUid: outputDeviceUid => set({ outputDeviceUid }),
 
   setNodeNameSetting: nodeNameSetting => set({ nodeNameSetting }),
 

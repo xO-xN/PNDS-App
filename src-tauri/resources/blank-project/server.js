@@ -11,7 +11,6 @@ import { constants } from 'node:fs'
 import { extname, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { createAudio } from './audio/controller.js'
 import { prepareMonitorView } from './lib/monitor-view.js'
 import { createPlayerPolicy, playerEvents } from './players/policy.js'
 import { attachPlayers } from './modules/pnds-players/protocol.js'
@@ -31,6 +30,7 @@ function sharedEntry(id, version) {
 }
 const express = require(sharedEntry('express', '5.3.0'))
 const { Server: SocketIOServer } = require(sharedEntry('socket.io', '4.8.4'))
+const { createDirectParticipation } = require('./lib/pnds-direct.cjs')
 const manifest = JSON.parse(
   await readFile(new URL('./manifest.json', import.meta.url), 'utf8')
 )
@@ -54,6 +54,9 @@ const serviceFor = role =>
     port: manifest.scoreServer[`${role}Port`],
   }
 const index = process.argv.indexOf('--audio-mode')
+const scorePreview = process.argv.includes('--preview-score')
+if (scorePreview && index >= 0)
+  throw new Error('Preview the score with npm run preview:score')
 const mode = index < 0 ? manifest.audio.defaultMode : process.argv[index + 1]
 if (!manifest.audio.supportedModes.includes(mode))
   throw new Error('Unsupported audio mode')
@@ -64,9 +67,15 @@ let status = 'starting',
 const servers = []
 const realtime = new Map()
 let players = null
+let venue = null
+const direct = createDirectParticipation({
+  ready: () => status === 'ready',
+  projectId: manifest.id,
+})
 const performance = createPerformance({
   publish(snapshot) {
     for (const io of realtime.values()) io.emit('pnds:performance', snapshot)
+    venue?.publish()
   },
 })
 const playerConfig = JSON.parse(
@@ -255,6 +264,9 @@ async function listen(service, page) {
   if (stopping) return
   const app = express()
   app.disable('x-powered-by')
+  const role = page === 'monitor.html' ? 'monitor' : 'performer'
+  if (role === 'performer') direct.install(app)
+  else app.use(direct.hostOnly)
   app.use(async (request, response, next) => {
     response.setHeader('Cache-Control', 'no-store')
     if (
@@ -270,7 +282,7 @@ async function listen(service, page) {
     next()
   })
   app.get('/__pnds/context.js', (_request, response) => {
-    // The confirmed Host entry supplies the real same-origin context script.
+    // The native Client supplies its own context in the local score view.
     response.setHeader('Content-Type', 'text/javascript; charset=utf-8')
     response.end('// No confirmed Host participation on this direct address.\n')
   })
@@ -350,19 +362,28 @@ async function listen(service, page) {
     }
   })
   const server = http.createServer(app)
-  const role = page === 'monitor.html' ? 'monitor' : 'performer'
-  const io = new SocketIOServer(server)
+  const io = new SocketIOServer(server, {
+    pingInterval: 5000,
+    pingTimeout: 5000,
+  })
   realtime.set(role, io)
   const views = role === 'monitor' ? monitorView.attach(io) : null
   servers.push({ server, io, views })
   if (role === 'performer') {
+    venue = direct.attach(io, () => ({
+      points: performance
+        .snapshot()
+        .performers.flatMap(({ contacts }) =>
+          contacts.map(({ nx, ny }) => ({ x: nx, y: ny }))
+        ),
+    }))
     players = attachPlayers(io, {
       events: playerEvents,
       policy: playerPolicy,
       makeJoined: assignment => playerPolicy.joined(assignment),
       onError: error => console.error('PNDS player:', error.message),
     })
-  }
+  } else io.engine.use(direct.hostOnly)
 
   io.on('connection', socket => {
     socket.data.role = role
@@ -401,7 +422,12 @@ async function listen(service, page) {
 }
 
 async function start() {
-  audio = await createAudio(mode)
+  if (scorePreview || mode === 'none') {
+    audio = { status: 'disabled', target: null, close: async () => undefined }
+  } else {
+    const { createAudio } = await import('./audio/controller.js')
+    audio = await createAudio()
+  }
   if (stopping) return
   await readFile(new URL('./public/performer.html', import.meta.url))
   await readFile(new URL('./public/monitor.html', import.meta.url))

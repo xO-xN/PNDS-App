@@ -533,7 +533,7 @@ export async function beginAssistantTask(
           return JSON.stringify({
             status: 'refused',
             reason: 'integrationCompleted',
-            note: 'This whole-task integration is already durably complete. Do not mutate it or repeat checks. Report its actual verification status and recovery action; further work requires a new explicit task.',
+            note: 'This whole-task integration is already durably complete. Report its actual verification and Inbox status. Further work requires a new explicit task.',
           })
         if (pendingQuestion(runner.task))
           return JSON.stringify({
@@ -605,14 +605,25 @@ export async function beginAssistantTask(
             useCreationStore.getState().workspace?.project.identity !== identity
           )
             throw new Error('cancelled')
+          const disposition = [
+            receipt.sources.length
+              ? 'The integrated documents were moved out of the Inbox.'
+              : '',
+            receipt.mediaSources?.length
+              ? 'Integrated media stays in Creation resources for the creator to clear.'
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
           return JSON.stringify({
             status: 'integrated',
             receipt,
             pendingSync,
             note:
-              receipt.verification === 'passed'
-                ? 'All selected pending originals were moved out together after native verification. The latest whole Work task can be restored after restart. Actual artistic/device acceptance remains separate.'
-                : 'All selected pending originals were moved out together with durable whole-task recovery. Integration is saved but runtime verification is incomplete; report the actual returned reason. Do not describe an old running version as verification of the saved changes.',
+              disposition +
+              (receipt.verification === 'passed'
+                ? ' The saved integration passed the native check. Physical sound and artistic acceptance still need the creator’s review.'
+                : ' The integration is saved with runtime verification incomplete. Report the reason from the receipt.'),
           })
         }
         if (name === 'ask_question') {

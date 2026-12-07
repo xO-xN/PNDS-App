@@ -102,9 +102,7 @@ it('preserves the live project on directory, form and discard cancellation with 
   render(<CreationView />)
   await creationProjectAction('Switch to another project')
   await openNewProject()
-  expect(
-    screen.getByText('Source: PNDS App Blank · v1.7.0')
-  ).toBeInTheDocument()
+  expect(screen.getByText('Source: PNDS App Blank')).toBeInTheDocument()
   vi.mocked(open).mockResolvedValueOnce(null)
   fireEvent.click(screen.getByRole('button', { name: 'Choose parent folder' }))
   await waitFor(() =>
@@ -240,6 +238,9 @@ it('creates from the home form using the chosen parent and enters the new worksp
   vi.mocked(open).mockResolvedValueOnce('/scores')
   fireEvent.click(screen.getByRole('button', { name: 'Choose parent folder' }))
   await screen.findByDisplayValue('/scores')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: 'Audio mode' }))
+  await user.click(await screen.findByRole('option', { name: 'External' }))
   vi.mocked(commands.createBlankProject).mockResolvedValueOnce({
     status: 'ok',
     data: created,
@@ -257,6 +258,7 @@ it('creates from the home form using the chosen parent and enters the new worksp
     gitName: 'PNDS Creator',
     gitEmail: '',
     description: '',
+    audioMode: 'external',
     locale: 'en',
   })
   expect(useCreationStore.getState().workspace).toEqual(created)
@@ -431,6 +433,7 @@ it('can create Blank when a creator types Test as the work and folder name', asy
   expect(command).toHaveBeenCalledWith({
     parent: '/scores',
     folderName: 'test',
+    audioMode: 'internal',
     name: 'Test',
     author: '',
     gitName: 'PNDS Creator',
@@ -546,6 +549,7 @@ it('normalizes uppercase folder typing for Blank and explains corrections in Chi
   expect(command).toHaveBeenCalledWith({
     parent: '/scores',
     folderName: 'test',
+    audioMode: 'internal',
     name: 'Test',
     author: '',
     gitName: 'PNDS Creator',
@@ -742,9 +746,7 @@ it('offers only the Blank starting point from the public creation entry', async 
   expect(screen.queryByText('PNDS Classic')).not.toBeInTheDocument()
   fireEvent.click(screen.getByText('Advanced options'))
   expect(screen.getByText('Blank')).toBeVisible()
-  expect(
-    screen.getByText('Source: PNDS App Blank · v1.7.0')
-  ).toBeInTheDocument()
+  expect(screen.getByText('Source: PNDS App Blank')).toBeInTheDocument()
 })
 
 it('shows the confirmed public GitHub target and uploads the exact initial version after adopting Blank', async () => {

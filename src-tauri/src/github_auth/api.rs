@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use super::{
-    unix_now, GithubAccount, GithubError, GithubRepository, Tokens, OFFICIAL_TEMPLATE_ID,
-    OFFICIAL_TEMPLATE_REPOSITORY,
+    official_template_repository, unix_now, AudioMode, GithubAccount, GithubError,
+    GithubRepository, Tokens, OFFICIAL_TEMPLATE_ID,
 };
 
 const API: &str = "https://api.github.com";
@@ -159,12 +159,14 @@ impl Api {
     pub(super) async fn generate_template(
         &self,
         token: &str,
+        mode: AudioMode,
         owner: &str,
         name: &str,
         private: bool,
     ) -> Result<GithubRepository, GithubError> {
         repository_name(&format!("{owner}/{name}"))?;
-        let path = format!("/repos/{OFFICIAL_TEMPLATE_REPOSITORY}/generate");
+        let template = official_template_repository(mode);
+        let path = format!("/repos/{template}/generate");
         let request =
             self.rest(reqwest::Method::POST, &path, Some(token))
                 .json(&serde_json::json!({
@@ -322,7 +324,7 @@ impl Api {
         &self,
         token: &str,
         expected: &GithubRepository,
-    ) -> Result<bool, GithubError> {
+    ) -> Result<Option<AudioMode>, GithubError> {
         let full_name = &expected.full_name;
         repository_name(full_name)?;
         let reply: TemplateTargetReply = self
@@ -332,7 +334,21 @@ impl Api {
                 Some(token),
             )
             .await?;
-        reply.matches(expected)
+        let Some(source) = reply.source_for(expected)? else {
+            return Ok(None);
+        };
+        for mode in [AudioMode::Internal, AudioMode::External, AudioMode::None] {
+            let name = official_template_repository(mode);
+            if source.full_name.eq_ignore_ascii_case(name) {
+                let matches = if mode == AudioMode::Internal {
+                    source.id == OFFICIAL_TEMPLATE_ID
+                } else {
+                    self.public_repository(name).await?.id.parse::<u64>().ok() == Some(source.id)
+                };
+                return Ok(matches.then_some(mode));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) async fn branches(
@@ -692,7 +708,10 @@ struct TemplateRepositoryReply {
 }
 
 impl TemplateTargetReply {
-    fn matches(self, expected: &GithubRepository) -> Result<bool, GithubError> {
+    fn source_for(
+        self,
+        expected: &GithubRepository,
+    ) -> Result<Option<TemplateRepositoryReply>, GithubError> {
         let access_denied = !expected.can_push
             || self.repository.archived
             || self.repository.disabled
@@ -712,12 +731,7 @@ impl TemplateTargetReply {
         if access_denied {
             return Err(GithubError::AccessDenied);
         }
-        Ok(self.template_repository.is_some_and(|source| {
-            source.id == OFFICIAL_TEMPLATE_ID
-                && source
-                    .full_name
-                    .eq_ignore_ascii_case(OFFICIAL_TEMPLATE_REPOSITORY)
-        }))
+        Ok(self.template_repository)
     }
 }
 

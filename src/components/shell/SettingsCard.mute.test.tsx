@@ -89,11 +89,20 @@ describe('SettingsCard volume row (v1.2.2, issue #30)', () => {
 
   const slider = () => screen.getByRole('slider')
 
-  it('clicking the speaker mutes immediately; a second click restores', async () => {
-    seedRunningSession()
+  it('mutes and restores the current volume of a multichannel session', async () => {
+    seedRunningSession({
+      channelPlan: {
+        projectChannels: 16,
+        deviceChannels: 16,
+        bridgedChannels: 16,
+        privateBusStart: 16,
+      },
+    })
     render(<SettingsCard />)
 
     const toggle = screen.getByTestId('mute-toggle')
+    expect(slider()).toBeEnabled()
+    expect(slider()).toHaveValue('80')
     expect(toggle).toHaveAttribute('aria-label', 'Mute')
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
 
@@ -139,37 +148,17 @@ describe('SettingsCard volume row (v1.2.2, issue #30)', () => {
     )
   })
 
-  it('disables the speaker and slider when volume cannot act (external / not running / N>2 fixed gain)', async () => {
-    // External mode: no internal master to mute.
-    seedRunningSession({ audioMode: 'external' })
-    let view = render(<SettingsCard />)
-    expect(screen.getByTestId('mute-toggle')).toBeDisabled()
+  it.each([
+    { audioMode: 'external' },
+    { audioMode: 'none' },
+    { sessionStatus: 'idle' },
+  ] as const)('disables the speaker and slider for %j', async session => {
+    seedRunningSession(session)
+    render(<SettingsCard />)
+    const toggle = screen.getByTestId('mute-toggle')
+    expect(toggle).toBeDisabled()
     expect(slider()).toBeDisabled()
-    view.unmount()
-
-    // Not running: nothing to mute.
-    seedRunningSession({ sessionStatus: 'idle' })
-    view = render(<SettingsCard />)
-    expect(screen.getByTestId('mute-toggle')).toBeDisabled()
-    expect(slider()).toBeDisabled()
-    view.unmount()
-
-    // N>2 internal: the master is fixed at 100% (§7.5).
-    seedRunningSession({
-      channelPlan: {
-        projectChannels: 6,
-        deviceChannels: 16,
-        bridgedChannels: 6,
-        privateBusStart: 10,
-      },
-    })
-    view = render(<SettingsCard />)
-    const fixed = screen.getByTestId('mute-toggle')
-    expect(fixed).toBeDisabled()
-    expect(slider()).toBeDisabled()
-    expect(screen.getByTestId('volume-value')).toHaveTextContent('100')
-
-    await userEvent.click(fixed)
+    await userEvent.click(toggle)
     expect(commands.setMasterVolume).not.toHaveBeenCalled()
     expect(useSessionStore.getState().muted).toBe(false)
   })

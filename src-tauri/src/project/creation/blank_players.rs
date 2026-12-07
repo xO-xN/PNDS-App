@@ -16,6 +16,7 @@ fn blank_players_recover_after_a_new_server_process_and_isolate_observers() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

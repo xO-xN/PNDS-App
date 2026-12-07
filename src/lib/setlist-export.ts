@@ -20,7 +20,11 @@ import { logger } from '@/lib/logger'
 import { notifications } from '@/lib/notifications'
 import { loadPreferences } from '@/lib/preferences'
 import { projectDisplayName } from '@/lib/display-names'
-import { isProtectedFolder, useProjectStore } from '@/store/project-store'
+import {
+  isProtectedFolder,
+  useProjectStore,
+  visibleProjectCards,
+} from '@/store/project-store'
 import {
   SETLIST_FORMAT_VERSION,
   composeSetlistReadme,
@@ -53,7 +57,7 @@ async function runSetlistExport(folderId: string): Promise<void> {
   const store = useProjectStore.getState()
   const folder = store.projectFolders.find(entry => entry.id === folderId)
   if (!folder || isProtectedFolder(folder.id)) return
-  const paths = [...folder.projectPaths]
+  const paths = visibleProjectCards(store, folderId).map(card => card.path)
   if (paths.length === 0) return
 
   const toastId = `setlist-export:${folderId}`
@@ -97,24 +101,8 @@ async function runSetlistExport(folderId: string): Promise<void> {
       )
       return
     }
-    // `.pnds` names derive from name+version, not the identity — two
-    // distinct projects sharing them would silently overwrite each other's
-    // bundle in the export directory.
-    const fileNames = new Set<string>()
-    for (const entry of info.data) {
-      if (fileNames.has(entry.fileName)) {
-        notifications.flow.fail(
-          toastId,
-          i18n.t('setlist.duplicateFileName', { file: entry.fileName })
-        )
-        return
-      }
-      fileNames.add(entry.fileName)
-    }
-
     const prefs = await loadPreferences()
-    const { projectDisplayNames, manifestProjectNames, currentProject } =
-      useProjectStore.getState()
+    const { projectDisplayNames, manifestProjectNames, currentProject } = store
     const projects: SetlistProject[] = info.data.map(entry => ({
       file: entry.fileName,
       id: entry.id,
@@ -123,7 +111,9 @@ async function runSetlistExport(folderId: string): Promise<void> {
       displayName: projectDisplayName(
         entry.path,
         projectDisplayNames,
-        manifestProjectNames,
+        store.bundleIdentities[entry.path]
+          ? { [entry.path]: store.bundleIdentities[entry.path]?.name ?? '' }
+          : manifestProjectNames,
         currentProject
       ),
       audioMode: entry.defaultAudioMode,

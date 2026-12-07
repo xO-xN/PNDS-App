@@ -505,6 +505,7 @@ fn compile_with_real_sclang() {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

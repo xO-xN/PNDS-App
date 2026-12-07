@@ -2,7 +2,7 @@ import {
   toggleCreationConsole,
   useCreationConsoleWindowStore,
 } from '@/lib/creation-console-window'
-import { PublicEntryDetails } from './PublicEntryDetails'
+import { ClientEntryDetails, PublicEntryDetails } from './PublicEntryDetails'
 import { CreationEntryDetails } from './CreationEntryDetails'
 import { useCreationTestEntry } from '@/hooks/use-creation-test-entry'
 import { ControllerMappingButton } from './ControllerMappingButton'
@@ -39,18 +39,21 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { projectionStartButton } from '@/lib/projection-state'
+import {
+  projectionActionLabel,
+  projectionStartButton,
+} from '@/lib/projection-state'
+import {
+  canStartClientProjection,
+  clientProjectionUrl,
+  selectedProjectionPerformance,
+} from '@/lib/projection-participation'
 import {
   openProjectionWindow,
   toggleProjectionGate,
 } from '@/lib/projection-window'
-import {
-  fixedGainFrom,
-  volumeAdjustableAt,
-  setMasterVolumeTo,
-  toggleMasterMute,
-  appliedAudioMode,
-} from '@/lib/volume-control'
+import { setMasterVolumeTo, toggleMasterMute } from '@/lib/volume-control'
+import { useMasterVolumeState } from '@/hooks/use-master-volume'
 import { SYSTEM_DEFAULT_DEVICE } from '@/lib/preferences'
 import type { BottomBarItem } from '@/lib/bottom-bar-items'
 import { creationTestOutput } from '@/lib/creation-test-audio'
@@ -59,7 +62,10 @@ import { SettingsCard } from './SettingsCard'
 import { SessionActionButton } from './SessionActionButton'
 import { useHostEntryStore } from '@/store/host-entry-store'
 import { PerformanceRecording } from './PerformanceRecording'
-import { useClientParticipationStore } from '@/store/client-participation-store'
+import {
+  selectClientInvitationStatus,
+  useClientParticipationStore,
+} from '@/store/client-participation-store'
 import { useClientSidebarStore } from '@/store/client-sidebar-store'
 import { ClientPerformanceAction } from './ClientParticipation'
 
@@ -71,17 +77,10 @@ function MasterGain() {
   const [hovered, setHovered] = useState(false)
   const [keyboardFocused, setKeyboardFocused] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const volume = useSessionStore(state => state.volume)
-  const muted = useSessionStore(state => state.muted)
-  const adjustable = useSessionStore(state => volumeAdjustableAt(state, 2))
-  const fixed = useSessionStore(state =>
-    fixedGainFrom(
-      appliedAudioMode(state),
-      state.channelPlan?.projectChannels,
-      2
-    )
-  )
-  const shown = fixed ? 100 : Math.round(volume)
+  const { adjustable, volume, muted, needsSlider, statusKey } =
+    useMasterVolumeState()
+  const shown = Math.round(volume ?? 0)
+  const status = statusKey ? t(statusKey) : undefined
   const open = hovered || keyboardFocused || dragging
 
   useEffect(() => {
@@ -141,8 +140,16 @@ function MasterGain() {
         aria-pressed={muted}
         aria-expanded={open}
         aria-controls={flyoutId}
-        aria-label={t(muted ? 'sidebar.unmute' : 'sidebar.mute')}
-        onClick={toggleMasterMute}
+        aria-label={t(
+          needsSlider
+            ? 'externalVolume.unmuteWithSlider'
+            : muted
+              ? 'sidebar.unmute'
+              : 'sidebar.mute'
+        )}
+        onClick={
+          needsSlider ? () => setKeyboardFocused(true) : toggleMasterMute
+        }
       >
         {muted ? (
           <VolumeX aria-hidden="true" />
@@ -170,7 +177,8 @@ function MasterGain() {
             max={100}
             value={shown}
             disabled={!adjustable}
-            aria-label={t(fixed ? 'sidebar.volumeFixed' : 'sidebar.volume')}
+            aria-label={t('sidebar.volume')}
+            aria-valuetext={volume === null ? status : undefined}
             onPointerDown={event => {
               if (event.button === 0) setDragging(true)
             }}
@@ -179,8 +187,13 @@ function MasterGain() {
             className="pnds-volume-slider pnds-focus-ring"
           />
           <span data-testid="volume-value" data-tauri-drag-region="false">
-            {shown}%
+            {volume === null ? '—' : `${shown}%`}
           </span>
+          {status && (
+            <span role="status" data-tauri-drag-region="false">
+              {status}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -216,6 +229,12 @@ export function DesktopBar({
     { name: clientHostName }
   )
   const entry = useHostEntryStore(state => state.snapshot)
+  const clientEntryStatus = useClientParticipationStore(
+    selectClientInvitationStatus
+  )
+  const clientEntryUrl = useClientParticipationStore(
+    state => state.selectedHost?.performance?.performerUrl
+  )
   const creation = useCreationStore(state => state.active)
   const testEntry = useCreationTestEntry()
   const project = useCreationStore(state => state.workspace?.project)
@@ -290,25 +309,39 @@ export function DesktopBar({
     : role === 'client' && clientHasScore
       ? 'client'
       : null
-  const mappingControl = visible('controllerMapping') && (
-    <ControllerMappingButton role={mappingRole} />
-  )
   const audioVisible = hostControls && visible('audio')
   const networkVisible = visible('network')
-  const recordingVisible = hostControls && visible('recording')
   const settingsOpen = useSettingsStore(state => state.settingsOpen)
   const projectionStarted = useSessionStore(state => state.projectionStarted)
   const projectionExists = useProjectionStore(state => state.windowExists)
-  const projection = projectionStartButton(projectionExists, {
+  const venuePhase = useProjectionStore(state => state.venue?.phase)
+  const venueStarted = venuePhase !== undefined
+  const venueUrl = useClientParticipationStore(clientProjectionUrl)
+  const selectedPerformance = useClientParticipationStore(
+    selectedProjectionPerformance
+  )
+  const venueStartable = useClientParticipationStore(canStartClientProjection)
+  const hostProjection = projectionStartButton(projectionExists, {
     status,
     projectionStarted,
   })
+  const projection =
+    role === 'client'
+      ? {
+          visible: projectionExists,
+          started: venueStarted,
+          enabled:
+            !projectionExists ||
+            (venueStarted && venuePhase !== 'failed') ||
+            venueStartable,
+        }
+      : hostProjection
   const [audioOpen, setAudioOpen] = useState(false)
   const [networkOpen, setNetworkOpen] = useState(false)
   const [recordingOpen, setRecordingOpen] = useState(false)
   const audioPopupOpen = audioVisible && !settingsOpen && audioOpen
   const networkPopupOpen = networkVisible && !settingsOpen && networkOpen
-  const recordingPopupOpen = recordingVisible && !settingsOpen && recordingOpen
+  const recordingPopupOpen = hostControls && !settingsOpen && recordingOpen
   useEffect(() => {
     onPopupOpenChange?.(
       audioPopupOpen || networkPopupOpen || recordingPopupOpen
@@ -369,22 +402,41 @@ export function DesktopBar({
   }[deviceStatus.network]
   const projectionLabel = t(
     projection.visible
-      ? projection.started
-        ? 'projection.withdrawAction'
-        : 'projection.startAction'
+      ? projectionActionLabel(projection.started, venuePhase)
       : 'sidebar.openProjection'
   )
-  const networkUrl = creation ? testEntry.url : entry.url
-  const networkStatus = creation ? testEntry.status : entry.status
+  const projectionActive =
+    venuePhase === undefined ? projection.started : venuePhase === 'ready'
+  const projectionStatus =
+    venuePhase === 'preparing'
+      ? t('projection.preparing')
+      : venuePhase === 'failed'
+        ? t('projection.loadFailed')
+        : undefined
+  const networkUrl = creation
+    ? testEntry.url
+    : role === 'client'
+      ? clientEntryUrl
+      : entry.status === 'ready'
+        ? entry.url
+        : null
+  const networkStatus = creation
+    ? testEntry.status
+    : role === 'client'
+      ? clientEntryStatus
+      : entry.status
   const networkStatusText = creation
     ? t(
         testEntry.status === 'ready' && !testEntry.url
           ? 'creation.testEntry.unavailable'
           : `creation.testStatus.${testEntry.status}`
       )
-    : t(`participation.publicEntry.${entry.status}`)
+    : role === 'client'
+      ? t(`participation.invitation.${clientEntryStatus}`)
+      : t(`participation.publicEntry.${entry.status}`)
   const networkWarning =
     networkStatus === 'error' ||
+    networkStatus === 'unverified' ||
     (creation && testEntry.status === 'ready' && !testEntry.url)
   const networkLabel = creation
     ? (networkUrl ?? (networkWarning ? null : networkStatusText))
@@ -438,13 +490,21 @@ export function DesktopBar({
         className="desktop-control-popover desktop-network-popover desktop-surface-popover"
       >
         <div className="desktop-control-body">
-          {creation ? <CreationEntryDetails /> : <PublicEntryDetails compact />}
-          <SettingsCard
-            showAudioMode={false}
-            showGain={false}
-            quickNetwork
-            networkFields="lan"
-          />
+          {creation ? (
+            <CreationEntryDetails />
+          ) : role === 'client' ? (
+            <ClientEntryDetails />
+          ) : (
+            <PublicEntryDetails compact />
+          )}
+          {(creation || role === 'host') && (
+            <SettingsCard
+              showAudioMode={false}
+              showGain={false}
+              quickNetwork
+              networkFields="lan"
+            />
+          )}
         </div>
         <button
           type="button"
@@ -458,63 +518,6 @@ export function DesktopBar({
       </PopoverContent>
     </Popover>
   )
-  if (!creation && role !== 'host')
-    return (
-      <footer
-        className="desktop-bar"
-        data-hide-detail-text={hideBottomBarText || undefined}
-        aria-label={t('desktop.controls')}
-        data-tauri-drag-region="deep"
-      >
-        {role === 'client' ? (
-          <>
-            <div
-              className="desktop-transport"
-              data-performance-transport=""
-              data-tauri-drag-region="false"
-            >
-              <ClientPerformanceAction />
-            </div>
-            {clientHostName && visible('clientSidebar') && (
-              <button
-                id="client-host-sidebar-button"
-                type="button"
-                data-tauri-drag-region="false"
-                className="desktop-summary desktop-client-sidebar-toggle pnds-focus-ring active:opacity-70"
-                aria-controls="performance-sidebar"
-                aria-expanded={clientSidebarVisible}
-                title={clientSidebarLabel}
-                onClick={() => {
-                  const sidebar = useClientSidebarStore.getState()
-                  sidebar.setOpen(!sidebar.visible)
-                }}
-              >
-                <span>{clientSidebarLabel}</span>
-              </button>
-            )}
-          </>
-        ) : (
-          <span className="participation-bar-caption">
-            {t('participation.ui.entryBar')}
-          </span>
-        )}
-        {networkVisible && networkControl}
-        {mappingControl}
-        <div className="desktop-bar-spacer" />
-        {visible('settings') && (
-          <button
-            type="button"
-            data-tauri-drag-region="false"
-            className="desktop-icon-button pnds-focus-ring"
-            aria-label={t('creation.settings')}
-            onClick={() => useSettingsStore.getState().openSettings()}
-          >
-            <Settings aria-hidden="true" />
-          </button>
-        )}
-        <CreationModeButton />
-      </footer>
-    )
   return (
     <footer
       className="desktop-bar"
@@ -522,18 +525,46 @@ export function DesktopBar({
       aria-label={t('desktop.controls')}
       data-tauri-drag-region="deep"
     >
-      <div
-        className="desktop-transport"
-        data-performance-transport={!creation || undefined}
-        data-tauri-drag-region="false"
-      >
-        {creation ? (
-          <CreationTestControls placement="bar" />
-        ) : (
-          <SessionActionButton />
+      {hostControls || role === 'client' ? (
+        <div
+          className="desktop-transport"
+          data-performance-transport={!creation || undefined}
+          data-tauri-drag-region="false"
+        >
+          {creation ? (
+            <CreationTestControls placement="bar" />
+          ) : role === 'host' ? (
+            <SessionActionButton />
+          ) : (
+            <ClientPerformanceAction />
+          )}
+        </div>
+      ) : (
+        <span className="participation-bar-caption">
+          {t('participation.ui.entryBar')}
+        </span>
+      )}
+      {!creation &&
+        role === 'client' &&
+        clientHostName &&
+        visible('clientSidebar') && (
+          <button
+            id="client-host-sidebar-button"
+            type="button"
+            data-tauri-drag-region="false"
+            className="desktop-summary desktop-client-sidebar-toggle pnds-focus-ring active:opacity-70"
+            aria-controls="performance-sidebar"
+            aria-expanded={clientSidebarVisible}
+            title={clientSidebarLabel}
+            onClick={() => {
+              const sidebar = useClientSidebarStore.getState()
+              sidebar.setOpen(!sidebar.visible)
+            }}
+          >
+            <span>{clientSidebarLabel}</span>
+          </button>
         )}
-      </div>
-      {visible('volume') && <MasterGain />}
+      {hostControls && visible('volume') && <MasterGain />}
       {audioVisible && (
         <Popover
           open={audioPopupOpen}
@@ -575,12 +606,16 @@ export function DesktopBar({
         </Popover>
       )}
       {networkVisible && networkControl}
-      {mappingControl}
+      {visible('controllerMapping') && (
+        <ControllerMappingButton role={mappingRole} />
+      )}
       <div className="desktop-bar-spacer" />
-      <PerformanceRecording
-        visible={recordingVisible}
-        onOpenChange={setRecordingOpen}
-      />
+      {hostControls && (
+        <PerformanceRecording
+          showWhenIdle={visible('recording')}
+          onOpenChange={setRecordingOpen}
+        />
+      )}
       {creation && visible('console') && (
         <button
           type="button"
@@ -613,34 +648,47 @@ export function DesktopBar({
           )}
         </button>
       )}
-      {!creation && visible('projection') && (
-        <>
-          <button
-            type="button"
-            data-tauri-drag-region="false"
-            data-testid="open-projection-button"
-            data-projection-state={
-              projection.visible
-                ? projection.started
-                  ? 'active'
-                  : 'standby'
-                : undefined
-            }
-            className="desktop-summary pnds-focus-ring active:opacity-70"
-            aria-label={projectionLabel}
-            title={projectionLabel}
-            aria-pressed={projection.visible ? projection.started : undefined}
-            disabled={projection.visible && !projection.enabled}
-            onClick={
-              projection.visible
-                ? toggleProjectionGate
-                : () => void openProjectionWindow()
-            }
-          >
+      {!creation && role && visible('projection') && (
+        <button
+          type="button"
+          data-tauri-drag-region="false"
+          data-testid="open-projection-button"
+          data-projection-state={
+            projection.visible && projection.enabled
+              ? projectionActive
+                ? 'active'
+                : (venuePhase ?? 'standby')
+              : undefined
+          }
+          className="desktop-summary pnds-focus-ring active:opacity-70"
+          aria-label={projectionLabel}
+          aria-description={projectionStatus}
+          aria-busy={venuePhase === 'preparing' || undefined}
+          title={
+            role === 'client' && selectedPerformance && !venueUrl
+              ? t('projection.clientAdaptation')
+              : (projectionStatus ?? projectionLabel)
+          }
+          aria-pressed={projection.visible ? projectionActive : undefined}
+          disabled={!projection.enabled}
+          onClick={
+            projection.visible
+              ? toggleProjectionGate
+              : () => void openProjectionWindow()
+          }
+        >
+          {venuePhase === 'preparing' ? (
+            <LoaderCircle
+              aria-hidden="true"
+              className="animate-spin motion-reduce:animate-none"
+            />
+          ) : venuePhase === 'failed' ? (
+            <TriangleAlert aria-hidden="true" />
+          ) : (
             <Projector aria-hidden="true" />
-            <span className="desktop-optional-label">{projectionLabel}</span>
-          </button>
-        </>
+          )}
+          <span className="desktop-optional-label">{projectionLabel}</span>
+        </button>
       )}
 
       {visible('settings') && (

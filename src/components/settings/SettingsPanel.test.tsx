@@ -20,7 +20,13 @@ import { useSessionStore } from '@/store/session-store'
 import { useCreationStore } from '@/store/creation-store'
 import { useCommandKeyboard } from '@/hooks/use-command-keyboard'
 import { SettingsPanel } from './SettingsPanel'
-import type { Manifest } from '@/lib/tauri-bindings'
+import type {
+  ControllerMapping,
+  ControllerMappingRange,
+  ControllerMappingSnapshot,
+  ControllerOscSettings,
+  Manifest,
+} from '@/lib/tauri-bindings'
 import { notifications } from '@/lib/notifications'
 import { useUpdaterStore } from '@/store/updater-store'
 
@@ -39,6 +45,43 @@ const pressCmdComma = () =>
   window.dispatchEvent(
     new KeyboardEvent('keydown', { key: ',', metaKey: true })
   )
+
+let controllerRevision = 0
+
+function openOscSettings() {
+  const snapshot: ControllerMappingSnapshot = {
+    revision: controllerRevision,
+    saveRevision: controllerRevision,
+    page: null,
+    scope: null,
+    learning: false,
+    pending: null,
+    declaredTargets: [],
+    mappings: [],
+    unavailable: [],
+    preferences: {
+      midiPorts: [],
+      osc: { enabled: false, port: 9000 },
+      groups: [],
+    },
+    oscError: null,
+  }
+  const accept = (osc: ControllerOscSettings) => ({
+    status: 'ok' as const,
+    data: {
+      ...snapshot,
+      revision: ++controllerRevision,
+      saveRevision: controllerRevision,
+      preferences: { ...snapshot.preferences, osc },
+    },
+  })
+  const configure = vi.mocked(commands.configureControllerOsc)
+  configure.mockReset().mockImplementation(async osc => accept(osc))
+  useControllerMappingStore.setState({ snapshot })
+  useSettingsStore.getState().openSettings('controllerMapping')
+  render(<SettingsPanel />)
+  return { configure, accept }
+}
 
 beforeEach(() => {
   // The model form's shared Switch measures its hidden input in browsers.
@@ -72,6 +115,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup()
+  useControllerMappingStore.setState({ snapshot: null, saveFailed: false })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   await i18n.changeLanguage('en')
@@ -79,56 +123,224 @@ afterEach(async () => {
 })
 
 describe('SettingsPanel (v1.2.0 issue #13)', () => {
-  it('applies an OSC port and persists the native configuration', async () => {
-    const snapshot = {
-      revision: 0,
-      saveRevision: 0,
-      page: null,
-      scope: null,
+  it('saves the OSC port on blur and enables OSC with that port from the same click', async () => {
+    const user = userEvent.setup()
+    const { configure, accept } = openOscSettings()
+    const newPort = {
+      enabled: false,
+      port: 9010,
+      lanEnabled: false,
+      lanSenders: [],
+    }
+    let finishPort: (() => void) | undefined
+    configure.mockImplementationOnce(
+      osc =>
+        new Promise(resolve => {
+          finishPort = () => resolve(accept(osc))
+        })
+    )
+    const oscGroup = screen.getByRole('region', { name: 'OSC input' })
+    expect(
+      within(oscGroup).queryByRole('button', { name: 'Apply' })
+    ).not.toBeInTheDocument()
+    const port = within(oscGroup).getByRole('spinbutton', {
+      name: 'Receive port',
+    })
+    const enabled = within(oscGroup).getByRole('switch', {
+      name: 'Enable OSC input',
+    })
+
+    try {
+      await user.clear(port)
+      await user.type(port, '9010')
+      expect(configure).not.toHaveBeenCalled()
+      await user.click(enabled)
+      expect(configure).toHaveBeenCalledTimes(1)
+      expect(configure).toHaveBeenCalledWith(newPort)
+    } finally {
+      await act(async () => finishPort?.())
+    }
+    const osc = { ...newPort, enabled: true }
+    await waitFor(() => expect(enabled).toBeChecked())
+    expect(configure).toHaveBeenNthCalledWith(2, osc)
+    await waitFor(() =>
+      expect(commands.savePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          controllerMapping: expect.objectContaining({ osc }),
+        })
+      )
+    )
+  })
+
+  it('saves OSC sender addresses with Enter and preserves them when LAN input is turned off', async () => {
+    const user = userEvent.setup()
+    const { configure } = openOscSettings()
+    const lan = screen.getByRole('switch', { name: 'Enable LAN input' })
+    await user.click(lan)
+    const senders = await screen.findByRole('textbox', {
+      name: 'Allowed sender addresses',
+    })
+    await user.type(senders, '192.0.2.7{Shift>}{Enter}{/Shift}192.0.2.8')
+    expect(senders).toHaveValue('192.0.2.7\n192.0.2.8')
+    fireEvent.keyDown(senders, { key: 'Enter', isComposing: true })
+    expect(senders).toHaveFocus()
+    expect(configure).toHaveBeenCalledTimes(1)
+    await user.keyboard('{Enter}')
+    expect(senders).not.toHaveFocus()
+    const osc = {
+      enabled: false,
+      port: 9000,
+      lanEnabled: true,
+      lanSenders: ['192.0.2.7', '192.0.2.8'],
+    }
+    expect(configure).toHaveBeenNthCalledWith(2, osc)
+    await user.click(lan)
+    await waitFor(() => expect(lan).not.toBeChecked())
+    expect(configure).toHaveBeenNthCalledWith(3, { ...osc, lanEnabled: false })
+    expect(senders).not.toBeInTheDocument()
+  })
+
+  it('keeps the running OSC port on invalid input or a rejected change and allows retrying the draft', async () => {
+    const user = userEvent.setup()
+    const { configure } = openOscSettings()
+    const port = screen.getByRole('spinbutton', { name: 'Receive port' })
+    await user.clear(port)
+    await user.type(port, '65536{Enter}')
+    expect(configure).not.toHaveBeenCalled()
+    expect(port).toHaveAccessibleDescription(
+      'Enter a port number from 1 to 65535.'
+    )
+
+    configure.mockResolvedValueOnce({ status: 'error', error: 'Port in use' })
+    await user.clear(port)
+    await user.type(port, '9010{Enter}')
+    expect(await screen.findByText(/Could not update OSC input/)).toBeVisible()
+    expect(port).toHaveValue(9010)
+    expect(
+      useControllerMappingStore.getState().snapshot?.preferences.osc.port
+    ).toBe(9000)
+
+    await user.click(port)
+    await user.keyboard('{Enter}')
+    expect(configure).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(port).not.toHaveAttribute('aria-invalid'))
+    expect(
+      useControllerMappingStore.getState().snapshot?.preferences.osc.port
+    ).toBe(9010)
+  })
+
+  it('autosaves a valid mapping range on blur or Enter with edits during a save', async () => {
+    const user = userEvent.setup()
+    const scope = { key: 'host:score', name: 'Score', role: 'host' } as const
+    const mapping: ControllerMapping = {
+      target: {
+        id: 'wet',
+        name: 'Wet mix',
+        kind: 'continuous',
+        temporary: false,
+        range: { min: 0, max: 100, step: 1, stepBase: 0 },
+      },
+      address: { kind: 'osc', sender: null, address: '/wet' },
+      range: {
+        inputMin: 0,
+        inputMax: 1,
+        targetMin: 0,
+        targetMax: 100,
+        reversed: false,
+      },
+    }
+    const snapshot: ControllerMappingSnapshot = {
+      revision: controllerRevision,
+      saveRevision: controllerRevision,
+      page: 1,
+      scope,
       learning: false,
       pending: null,
       declaredTargets: [],
-      mappings: [],
+      mappings: [mapping],
       unavailable: [],
       preferences: {
         midiPorts: [],
         osc: { enabled: false, port: 9000 },
-        groups: [],
+        groups: [{ scope, mappings: [mapping] }],
       },
       oscError: null,
     }
-    const preferences = {
-      midiPorts: [],
-      osc: { enabled: true, port: 9010, lanEnabled: false, lanSenders: [] },
-      groups: [],
+    const accept = (range: ControllerMappingRange) => {
+      const mappings = [{ ...mapping, range }]
+      return {
+        status: 'ok' as const,
+        data: {
+          ...snapshot,
+          revision: ++controllerRevision,
+          saveRevision: controllerRevision,
+          mappings,
+          preferences: {
+            ...snapshot.preferences,
+            groups: [{ scope, mappings }],
+          },
+        },
+      }
     }
+    const configure = vi.mocked(commands.configureControllerMappingRange)
+    let finishFirst: (() => void) | undefined
+    configure
+      .mockReset()
+      .mockImplementation(async (_scope, _target, range) => accept(range))
+      .mockImplementationOnce(
+        (_scope, _target, range) =>
+          new Promise(resolve => {
+            finishFirst = () => resolve(accept(range))
+          })
+      )
     useControllerMappingStore.setState({ snapshot })
-    vi.mocked(commands.configureControllerOsc).mockResolvedValue({
-      status: 'ok',
-      data: { ...snapshot, revision: 1, saveRevision: 1, preferences },
-    })
     useSettingsStore.getState().openSettings('controllerMapping')
+    render(<SettingsPanel />)
+
+    const form = within(
+      screen.getByRole('form', { name: 'Ranges for Wet mix' })
+    )
+    const inputMin = form.getByRole('spinbutton', { name: 'Input minimum' })
+    const inputMax = form.getByRole('spinbutton', { name: 'Input maximum' })
+    const targetMin = form.getByRole('spinbutton', { name: 'Target minimum' })
+    const updatedInput = { ...mapping.range, inputMin: 20, inputMax: 100 }
+    expect(
+      form.queryByRole('button', { name: 'Apply range' })
+    ).not.toBeInTheDocument()
     try {
-      render(<SettingsPanel />)
-      fireEvent.click(screen.getByRole('switch', { name: 'Enable OSC input' }))
-      fireEvent.change(
-        screen.getByRole('spinbutton', { name: 'Receive port' }),
-        {
-          target: { value: '9010' },
-        }
+      await user.clear(inputMin)
+      await user.type(inputMin, '20')
+      await user.click(inputMax)
+      expect(form.getByRole('alert')).toBeVisible()
+      expect(inputMin).toHaveValue(20)
+      expect(configure).not.toHaveBeenCalled()
+
+      await user.clear(inputMax)
+      await user.type(inputMax, '100')
+      await user.click(targetMin)
+      expect(configure).toHaveBeenCalledExactlyOnceWith(
+        scope.key,
+        'wet',
+        updatedInput
       )
-      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-      await waitFor(() =>
-        expect(commands.savePreferences).toHaveBeenCalledWith(
-          expect.objectContaining({ controllerMapping: preferences })
-        )
-      )
-      expect(commands.configureControllerOsc).toHaveBeenCalledWith(
-        preferences.osc
-      )
+      await user.clear(targetMin)
+      await user.type(targetMin, '20{Enter}')
+      expect(targetMin).not.toHaveFocus()
+      expect(configure).toHaveBeenCalledTimes(1)
     } finally {
-      useControllerMappingStore.setState({ snapshot: null, saveFailed: false })
+      await act(async () => finishFirst?.())
     }
+    const updated = { ...updatedInput, targetMin: 20 }
+    expect(configure).toHaveBeenNthCalledWith(2, scope.key, 'wet', updated)
+    expect(targetMin).toHaveValue(20)
+    expect(form.queryByRole('alert')).not.toBeInTheDocument()
+
+    await user.click(form.getByRole('switch', { name: 'Reverse direction' }))
+    const reversed = { ...updated, reversed: true }
+    expect(configure).toHaveBeenNthCalledWith(3, scope.key, 'wet', reversed)
+    expect(
+      useControllerMappingStore.getState().snapshot?.mappings[0]?.range
+    ).toEqual(reversed)
   })
 
   it('opens the active performance mappings and removes a mapping from another saved project', async () => {
@@ -371,6 +583,73 @@ describe('SettingsPanel (v1.2.0 issue #13)', () => {
     expect(
       within(navigation).getByRole('button', { name: 'Network connections' })
     ).toBeVisible()
+  })
+
+  it.each([false, true])(
+    'opens a settings search result by keyboard (move focus: %s)',
+    async moveFocus => {
+      const user = userEvent.setup()
+      useSettingsStore.getState().openSettings()
+      render(<SettingsPanel />)
+      const search = screen.getByRole('searchbox')
+      await user.type(search, 'sample rate')
+      const audio = screen.getByRole('button', { name: 'Audio' })
+      fireEvent.keyDown(search, { key: 'Enter', isComposing: true })
+      fireEvent.keyDown(search, { key: 'ArrowDown', keyCode: 229 })
+      expect(search).toHaveFocus()
+      expect(useSettingsStore.getState().focusSection).toBeNull()
+      if (moveFocus) {
+        await user.keyboard('{ArrowDown}')
+        expect(audio).toHaveFocus()
+      }
+      await user.keyboard('{Enter}')
+      expect(audio).toHaveAttribute('aria-current', 'page')
+      expect(audio).toHaveFocus()
+      expect(search).toHaveValue('')
+    }
+  )
+
+  it.each([
+    ['port', 'ports'],
+    ['DNS', 'dns'],
+    ['certificate', 'https'],
+  ] as const)(
+    'opens the matching access section from a search for %s',
+    async (query, section) => {
+      const user = userEvent.setup()
+      useSettingsStore.getState().openSettings()
+      render(<SettingsPanel />)
+      const search = screen.getByRole('searchbox')
+      await user.type(search, query)
+      expect(useSettingsStore.getState().focusSection).toBeNull()
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(useSettingsStore.getState().focusSection).toBe(section)
+      const disclosure = document.getElementById(`settings-access-${section}`)
+      expect(disclosure).toHaveAttribute('open')
+      expect(search).toHaveValue('')
+      const summary = disclosure?.querySelector('summary')
+      if (!summary) throw new Error('Missing the matching access disclosure')
+      await user.click(summary)
+      expect(disclosure).not.toHaveAttribute('open')
+      await user.type(search, query)
+      await user.click(screen.getByRole('button', { name: 'Performer access' }))
+      expect(disclosure).toHaveAttribute('open')
+      expect(search).toHaveValue('')
+    }
+  )
+
+  it('opens the category without guessing when several access sections match', async () => {
+    const user = userEvent.setup()
+    useSettingsStore.getState().openSettings()
+    render(<SettingsPanel />)
+    await user.type(screen.getByRole('searchbox'), 'domain{Enter}')
+    expect(useSettingsStore.getState().focusSection).toBe('access')
+    expect(
+      document.getElementById('settings-access-https')
+    ).not.toHaveAttribute('open')
+    expect(document.getElementById('settings-access-dns')).not.toHaveAttribute(
+      'open'
+    )
   })
 
   it('reveals an externally routed category even when a different search is active', async () => {
@@ -650,7 +929,7 @@ describe('SettingsPanel theme row (issues #38/#40)', () => {
       background: '#93622e',
     })
     expect(screen.getByTestId('color-theme-accent-stage')).toHaveStyle({
-      background: '#a5c8b6',
+      background: '#a9c4b8',
     })
     expect(screen.getByTestId('color-theme-accent-brutal')).toHaveStyle({
       background: '#ff5722',

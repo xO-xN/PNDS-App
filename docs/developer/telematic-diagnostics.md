@@ -3,10 +3,10 @@
 ## Source and delivery
 
 [TND v0.8.1](https://github.com/xO-xN/Telematic-Network-Diagnostics/releases/tag/v0.8.1)
-is the public participation prerelease. Its feature baseline is v0.8.0, implemented
-from v0.7.1 in the existing
-worktree `../PNDS-1.6.2-projects/Telematic-Network-Diagnostics`. The older
-`../Telematic-Network-Diagnostics` checkout is v0.6.1. The independent
+is the public participation prerelease. Maintain the source in
+`../PNDS Projects/Tools/Telematic-Network-Diagnostics`. Its feature baseline is
+v0.8.0, implemented from v0.7.1. The v0.6.1 checkout is in the workspace archive.
+The independent
 `../pnds-hub` repository provides
 [HUB v0.2.0](https://github.com/xO-xN/pnds-hub/releases/tag/v0.2.0) and operator
 upgrade instructions. Publishing that source does not update a third-party

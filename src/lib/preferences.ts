@@ -95,6 +95,8 @@ export type PreferencesPatch = Partial<
     | 'hiddenBottomBarItems'
     | 'sampleRate'
     | 'outputDevice'
+    | 'outputDeviceUid'
+    | 'inputDeviceUid'
     | 'recentProjects'
     | 'lastPerformanceRole'
     | 'recentCreationProjects'
@@ -156,6 +158,12 @@ export async function updatePreferences(
   patch: PreferencesPatch
 ): Promise<boolean> {
   return enqueueSave(prefs => ({ ...prefs, ...patch }))
+}
+
+/** The Host loads preferences when it starts a session. Wait for queued device
+ * edits before sending the start command. */
+export async function waitForPreferenceWrites(): Promise<void> {
+  await saveQueue
 }
 
 /** Merge a model's public profile inside the existing serialized writer. */

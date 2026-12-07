@@ -27,6 +27,11 @@ pub(crate) fn open(root: &File) -> io::Result<File> {
             return Err(cause);
         }
     }
+    open_existing(root)
+}
+
+pub(crate) fn open_existing(root: &File) -> io::Result<File> {
+    let name = CString::new(DIRECTORY).expect("fixed directory name");
     let fd = unsafe {
         libc::openat(
             root.as_raw_fd(),

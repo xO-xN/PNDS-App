@@ -1,4 +1,6 @@
 //! Opt-in real AppShell frontend, real command start and native monitor paint.
+mod nameless;
+
 use super::*;
 use crate::project_media_view;
 use objc2::{
@@ -91,6 +93,94 @@ fn green(paint: &Value) {
             "Real AppShell revealed a white/blank stage instead of its loaded green score: {paint}"
         );
     }
+}
+
+async fn monitor_seam(app: AppHandle, directory: &Path, idle: &Value) -> Value {
+    let mut captures = Vec::new();
+    for zoom in [100, 90, 110, 80, 120, 150, 200] {
+        project_media_view::fixture_shell_evaluate(
+            app.clone(),
+            "main",
+            &format!("globalThis.fixtureMonitorZoom({zoom});JSON.stringify(true)"),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let frontend = probe(&app).await;
+        let bar_top = frontend["bar"]["top"].as_f64().expect("Bottom bar missing");
+        let middle = frontend["viewport"][0].as_f64().unwrap() / 2.0;
+        let pixel = 1.0 / frontend["viewport"][2].as_f64().unwrap();
+        let native = project_media_view::fixture_evaluate(
+            app.clone(),
+            "main".into(),
+            "JSON.stringify({size:[innerWidth,innerHeight,devicePixelRatio],visual:[visualViewport.width,visualViewport.height],body:document.body.getBoundingClientRect().toJSON(),html:document.documentElement.getBoundingClientRect().toJSON()})",
+        )
+        .await
+        .unwrap();
+        let paint = project_media_view::fixture::capture(
+            app.clone(),
+            "main",
+            directory.join(format!("monitor-seam-{zoom}.png")),
+            vec![
+                (middle, bar_top - 10.0),
+                (middle, bar_top - 2.0 * pixel),
+                (middle, bar_top - pixel),
+                (middle, bar_top),
+                (middle, bar_top + 2.0),
+            ],
+        )
+        .await
+        .unwrap();
+        captures.push(json!({"zoom":zoom,"frontend":frontend,"native":native,"paint":paint}));
+    }
+    let proof = json!({"idle":idle,"captures":captures});
+    std::fs::write(
+        directory.join("monitor-seam-proof.json"),
+        serde_json::to_vec_pretty(&proof).unwrap(),
+    )
+    .unwrap();
+    for capture in captures {
+        let paint = &capture["paint"];
+        let pixels = paint["samples"].as_array().unwrap();
+        green(&json!({"samples": &pixels[..3]}));
+        assert_eq!(capture["frontend"]["bar"]["border"], idle["bar"]["border"]);
+        assert_eq!(capture["frontend"]["bar"]["borderWidth"], "1px");
+        assert_ne!(
+            pixels[3]["rgb"], pixels[4]["rgb"],
+            "Bottom bar lost its outline: {paint}"
+        );
+    }
+    let resize_positions = bottom_bar_resize(&app).await;
+    json!({"result":"passed","monitorSeam":proof,"bottomBarResize":resize_positions})
+}
+
+async fn bottom_bar_resize(app: &AppHandle) -> Vec<f64> {
+    use controller_mapping::{await_shell, shell};
+    let window = app.get_webview_window("main").unwrap();
+    let mut positions = Vec::new();
+    for width in [1120, 1121, 1120] {
+        window
+            .set_size(tauri::LogicalSize::new(width, 700))
+            .unwrap();
+        await_shell(app, &format!("JSON.stringify(innerWidth === {width})")).await;
+        let position = shell(
+            app,
+            "JSON.stringify(document.querySelector('.desktop-controller-mapping').getBoundingClientRect().left)",
+        )
+        .await
+        .as_f64()
+        .unwrap();
+        positions.push(position);
+    }
+    // A one-pixel resize can reveal several labels to the left of this button.
+    // Its movement should still fit within one regular inter-control gap.
+    for pair in positions.windows(2) {
+        assert!(
+            (pair[1] - pair[0]).abs() <= 10.0,
+            "Bottom bar jumped: {positions:?}"
+        );
+    }
+    positions
 }
 
 async fn shell_z(app: &AppHandle) -> f64 {
@@ -191,20 +281,24 @@ async fn window_state(app: &AppHandle, activate: bool) -> Value {
     .unwrap();
     rx.await.unwrap()
 }
-async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
+async fn exercise(app: AppHandle, directory: PathBuf, nameless: bool) -> Value {
+    let _timing = crate::test_timing::Span::start("app-shell", "exercise");
+    let loading = crate::test_timing::Span::start("app-shell", "shell.ready");
     let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
+    let idle = loop {
         let state = probe(&app).await;
         assert_ne!(state["phase"], "failed", "{state}");
         if state["phase"] == "load-ready" {
-            break;
+            break state;
         }
         assert!(
             Instant::now() < deadline,
             "AppShell did not become loadable: {state}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    };
+    drop(loading);
+    let activating = crate::test_timing::Span::start("app-shell", "shell.foreground");
     // Activation requested in setup can precede NSApp.run. Require the actual
     // foreground state from the running native loop before pressing Load.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -219,6 +313,8 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     };
+    drop(activating);
+    let revealing = crate::test_timing::Span::start("app-shell", "score.monitor_reveal");
     let original_shell_z = shell_z(&app).await;
     project_media_view::fixture_shell_evaluate(
         app.clone(),
@@ -249,10 +345,17 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    drop(revealing);
     assert_eq!(frontend["loaded"], true, "{frontend}");
     assert_eq!(frontend["timeout"], false, "{frontend}");
     assert_eq!(frontend["errors"], json!([]), "{frontend}");
     assert!(frontend["rootFrames"].as_u64().unwrap() > 0, "{frontend}");
+    if nameless {
+        return nameless::exercise(app, &directory, &frontend).await;
+    }
+    if std::env::var("PNDS_APP_SHELL_CASE").as_deref() == Ok("monitor-seam") {
+        return monitor_seam(app, &directory, &idle).await;
+    }
     let native=project_media_view::fixture_evaluate(app.clone(),"main".into(),"JSON.stringify({url:location.href,ready:document.readyState,color:getComputedStyle(document.getElementById('fixture-solid-score')).backgroundColor})").await.unwrap();
     let painted = project_media_view::fixture::capture(
         app.clone(),
@@ -269,7 +372,14 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     )
     .unwrap();
     green(&report["paint"]);
+    if std::env::var("PNDS_APP_SHELL_CASE").as_deref() == Ok("close-shortcut") {
+        report["closeShortcut"] = close_with_return(&app).await;
+        report["result"] = json!("passed");
+        return report;
+    }
     if std::env::var("PNDS_APP_SHELL_CASE").as_deref() == Ok("controller-mapping") {
+        report["settingsBackground"] = settings_background(&app, &directory).await;
+        close_settings(&app).await;
         report["controllerMapping"] = controller_mapping::exercise(&app).await;
         report["result"] = json!("passed");
         return report;
@@ -329,31 +439,40 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
                 )
             })
             .collect();
-        let paint = project_media_view::fixture::capture(
-            app.clone(),
-            "main",
-            directory.join(format!("actual-app-shell-{theme}-sidebar.png")),
-            vec![points[0], points[1], (700.0, 300.0)],
-        )
-        .await
-        .unwrap();
-        let close = &paint["samples"][0]["rgb"];
-        let mini = &paint["samples"][1]["rgb"];
-        assert!(
-            close[0].as_f64().unwrap() - close[1].as_f64().unwrap() > 0.15,
-            "Native close button was covered by the App sidebar: {paint}"
-        );
-        assert!(
-            mini[0].as_f64().unwrap() - mini[2].as_f64().unwrap() > 0.15,
-            "Native minimize button was covered by the App sidebar: {paint}"
-        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let paint_path = directory.join(format!("actual-app-shell-{theme}-sidebar.png"));
+        let paint = loop {
+            let paint = project_media_view::fixture::capture(
+                app.clone(),
+                "main",
+                paint_path.clone(),
+                vec![points[0], points[1], (700.0, 300.0)],
+            )
+            .await
+            .unwrap();
+            let close = &paint["samples"][0]["rgb"];
+            let mini = &paint["samples"][1]["rgb"];
+            let close_visible = close[0].as_f64().unwrap() - close[1].as_f64().unwrap() > 0.15;
+            let minimize_visible = mini[0].as_f64().unwrap() - mini[2].as_f64().unwrap() > 0.15;
+            if close_visible && minimize_visible {
+                break paint;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Native controls did not paint in color above the {theme} sidebar: {paint}"
+            );
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        };
         green(&json!({"samples":[paint["samples"][2].clone()]}));
         let hit =
             project_media_view::fixture_click(app.clone(), "main".into(), points[1].0, points[1].1)
                 .await
                 .unwrap();
         assert_eq!(hit["hitNativePage"], false, "{hit}");
-        assert_eq!(hit["hitClass"], buttons[1]["class"], "{hit} {buttons}");
+        assert_eq!(
+            hit["hitClass"], buttons[1]["class"],
+            "Native minimize button was not hit in {theme}. {hit} {buttons}"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
         let minimized = window.is_minimized().unwrap();
         if theme != "brutal" {
@@ -367,13 +486,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
         }
         themes.push(json!({"theme":theme,"buttons":buttons,"paint":paint,"minimizeHit":hit,"minimizeObserved":minimized}));
     }
-    project_media_view::fixture_shell_evaluate(
-        app.clone(),
-        "main",
-        "globalThis.fixtureSidebar(false);JSON.stringify(true)",
-    )
-    .await
-    .unwrap();
+    let score_press = dismiss_sidebar_with_score_click(&app).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let point=project_media_view::fixture_shell_evaluate(app.clone(),"main","JSON.stringify((()=>{const r=document.querySelector('[data-interface-kind]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})())").await.unwrap();
     let popover_hit = project_media_view::fixture_click(
@@ -401,6 +514,7 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     .unwrap();
     green(&popover_paint);
     report["themes"] = json!(themes);
+    report["sidebarDismissal"] = score_press;
     report["popover"] = json!({"hit":popover_hit,"state":popup,"paint":popover_paint});
     report["result"] = json!("passed");
     app.state::<SessionManager>().stop(&app).unwrap();
@@ -424,7 +538,190 @@ async fn exercise(app: AppHandle, directory: PathBuf) -> Value {
     report
 }
 
-async fn capture_shell(app: AppHandle, path: PathBuf) -> Result<Value, String> {
+async fn dismiss_sidebar_with_score_click(app: &AppHandle) -> Value {
+    project_media_view::fixture_shell_evaluate(
+        app.clone(),
+        "main",
+        "globalThis.fixtureSidebar(true);JSON.stringify(true)",
+    )
+    .await
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while project_media_view::fixture_shell_evaluate(
+        app.clone(),
+        "main",
+        "JSON.stringify(document.getElementById('performance-sidebar').inert)",
+    )
+    .await
+    .unwrap()
+        == true
+    {
+        assert!(Instant::now() < deadline, "Sidebar did not open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    project_media_view::fixture_evaluate(
+        app.clone(),
+        "main".into(),
+        "const button=document.createElement('button');button.style='position:absolute;inset:0;width:100%;height:100%;opacity:0';globalThis.sidebarScoreClicks=0;button.onclick=()=>{globalThis.sidebarScoreClicks+=1;button.remove()};document.getElementById('fixture-solid-score').append(button);JSON.stringify(true)",
+    )
+    .await
+    .unwrap();
+    let hit = project_media_view::fixture_click(app.clone(), "main".into(), 700.0, 300.0)
+        .await
+        .unwrap();
+    assert_eq!(hit["hitNativePage"], true, "{hit}");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let hidden = project_media_view::fixture_shell_evaluate(
+            app.clone(),
+            "main",
+            "JSON.stringify(document.getElementById('performance-sidebar').inert)",
+        )
+        .await
+        .unwrap();
+        let clicks = project_media_view::fixture_evaluate(
+            app.clone(),
+            "main".into(),
+            "JSON.stringify(globalThis.sidebarScoreClicks)",
+        )
+        .await
+        .unwrap();
+        if hidden == true && clicks == 1 {
+            return json!({"sidebarHidden":hidden,"scoreClicks":clicks});
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Score click must both dismiss the sidebar and reach the button: {hidden}, {clicks}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn close_with_return(app: &AppHandle) -> Value {
+    use crate::types::SessionStatus;
+    use project_media_view::fixture::{keys, ownership};
+
+    let hit = project_media_view::fixture_click(app.clone(), "main".into(), 700.0, 300.0)
+        .await
+        .unwrap();
+    assert_eq!(
+        hit["hitNativePage"], true,
+        "Score did not receive the click: {hit}"
+    );
+    // Keep meaningful guest focus so the usual idle-score handoff cannot
+    // deliver Return to the shell by accident during this check.
+    project_media_view::fixture_evaluate(
+        app.clone(),
+        "main".into(),
+        "const field=document.createElement('input');document.body.append(field);field.focus({preventScroll:true});JSON.stringify(document.activeElement===field)",
+    )
+    .await
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let before = loop {
+        let focus = ownership(app.clone(), "main").await.unwrap();
+        if focus["guest"] == true && focus["interacting"] == true && focus["keyWindow"] == true {
+            break focus;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Score input did not acquire focus: {focus}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    keys(app.clone(), "main", "w", 0x0D, 0x10_0000)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let after = loop {
+        let armed = project_media_view::fixture_shell_evaluate(
+            app.clone(),
+            "main",
+            "JSON.stringify(!!document.querySelector('[data-close-armed]'))",
+        )
+        .await
+        .unwrap();
+        let focus = ownership(app.clone(), "main").await.unwrap();
+        if armed == true && focus["shell"] == true && focus["keyWindow"] == true {
+            break focus;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Close did not arm and focus the shell: {armed} {focus}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        app.state::<SessionManager>().snapshot().status,
+        SessionStatus::Ready
+    );
+    assert_eq!(after["visible"], true, "Arming close hid the live score");
+
+    keys(app.clone(), "main", "\r", 0x24, 0).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state::<SessionManager>().snapshot().status != SessionStatus::Idle {
+        assert!(
+            Instant::now() < deadline,
+            "Return did not close the running score"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    json!({"beforeCmdW":before,"afterCmdW":after,"afterReturn":"idle"})
+}
+
+async fn settings_background(app: &AppHandle, directory: &Path) -> Value {
+    use controller_mapping::{await_shell, shell};
+    shell(
+        app,
+        r#"document.querySelector('.desktop-bar button[aria-label="Settings"]').click();JSON.stringify(true)"#,
+    )
+    .await;
+    await_shell(
+        app,
+        "JSON.stringify(!!document.querySelector('[data-settings-panel][data-state=open]'))",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let sample = shell(
+        app,
+        r#"JSON.stringify((() => {
+        const panel = document.querySelector('[data-settings-panel]').getBoundingClientRect();
+        return [(innerWidth + panel.right) / 2, panel.top + panel.height / 4];
+    })())"#,
+    )
+    .await;
+    let point = (sample[0].as_f64().unwrap(), sample[1].as_f64().unwrap());
+    let paint = capture_shell(
+        app.clone(),
+        directory.join("settings-background.png"),
+        vec![point],
+    )
+    .await
+    .unwrap();
+    green(&paint);
+    paint
+}
+
+async fn close_settings(app: &AppHandle) {
+    use controller_mapping::{await_shell, shell};
+    shell(
+        app,
+        "document.querySelector('.desktop-settings-close').click();JSON.stringify(true)",
+    )
+    .await;
+    await_shell(
+        app,
+        "JSON.stringify(!document.querySelector('[data-settings-panel]'))",
+    )
+    .await;
+}
+
+async fn capture_shell(
+    app: AppHandle,
+    path: PathBuf,
+    points: Vec<(f64, f64)>,
+) -> Result<Value, String> {
     let window = app.get_webview_window("main").ok_or("Main shell missing")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     window
@@ -436,7 +733,7 @@ async fn capture_shell(app: AppHandle, path: PathBuf) -> Result<Value, String> {
                 shell,
                 shell.bounds(),
                 &path,
-                &[],
+                &points,
             ));
         })
         .map_err(|error| error.to_string())?;
@@ -523,10 +820,17 @@ pub(super) fn run(frontend: PathBuf) {
     if std::env::var_os(controller_mapping::background::FOCUS_PEER_ENV).is_some() {
         return controller_mapping::background::run_focus_peer();
     }
+    let boot = crate::test_timing::Span::start("app-shell", "app.bootstrap");
     let case = std::env::var("PNDS_APP_SHELL_CASE").unwrap_or_else(|_| "score".into());
     let creation_terminal = case == "creation-terminal";
     let controller_fixture = case == "controller-mapping";
     let client_controller_fixture = case == "client-controller-mapping";
+    let nameless_project = std::env::var_os("PNDS_APP_SHELL_NAMELESS").map(PathBuf::from);
+    let nameless = nameless_project.is_some();
+    assert!(
+        !nameless || case == "score",
+        "Select the Nameless case on its own"
+    );
     let interactive = std::env::var_os("PNDS_APP_SHELL_INTERACTIVE").is_some();
     let directory = std::fs::canonicalize(
         tempfile::Builder::new()
@@ -539,10 +843,23 @@ pub(super) fn run(frontend: PathBuf) {
     eprintln!("Native entry evidence directory: {}", directory.display());
     let root = if creation_terminal {
         creation_project(&directory)
+    } else if let Some(project) = nameless_project {
+        if project.is_dir() {
+            project.canonicalize().unwrap()
+        } else {
+            crate::project::bundle::install_bundle_for_session(
+                &directory.join("bundles"),
+                &project,
+                &SessionManager::default(),
+                None,
+                None,
+            )
+            .expect("Install the Nameless Nightmare bundle with the App installer")
+        }
     } else {
         directory.join("score")
     };
-    if !creation_terminal && !client_controller_fixture {
+    if !creation_terminal && !client_controller_fixture && !nameless {
         std::fs::create_dir_all(&root).unwrap();
         let source =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-project-media");
@@ -598,7 +915,8 @@ pub(super) fn run(frontend: PathBuf) {
             .next()
             .unwrap()
     };
-    let configuration = json!({"project":root,"lan":lan,"case":case,"interactive":interactive});
+    let configuration =
+        json!({"project":root,"lan":lan,"case":case,"interactive":interactive,"nameless":nameless});
     let project_root = root.clone();
     let mut assets = BTreeMap::new();
     files(&frontend, &frontend, &mut assets);
@@ -616,7 +934,11 @@ pub(super) fn run(frontend: PathBuf) {
         );
         context.config_mut().app.security.dev_csp = production_csp.clone();
     }
-    let window_config = context.config().app.windows.first().unwrap().clone();
+    let mut window_config = context.config().app.windows.first().unwrap().clone();
+    if case == "monitor-seam" {
+        window_config.width = 1405.0;
+        window_config.height = 948.0;
+    }
     context.config_mut().app.windows.clear();
     context.config_mut().build.dev_url = None;
     context.config_mut().identifier =
@@ -730,7 +1052,7 @@ pub(super) fn run(frontend: PathBuf) {
                         }) else { return; };
                         let name = name.to_owned();
                         tauri::async_runtime::spawn(async move {
-                            let result = capture_shell(app.clone(), directory.join(format!("{name}.png"))).await;
+                            let result = capture_shell(app.clone(), directory.join(format!("{name}.png")), vec![]).await;
                             let reply = match result {
                                 Ok(paint) => {
                                     std::fs::write(directory.join(format!("{name}.json")),serde_json::to_vec_pretty(&paint).unwrap()).unwrap();
@@ -782,15 +1104,18 @@ pub(super) fn run(frontend: PathBuf) {
                     if client_controller_fixture {
                         client_controller_mapping::exercise(worker_app, worker_dir).await
                     } else {
-                        exercise(worker_app, worker_dir).await
+                        exercise(worker_app, worker_dir, nameless).await
                     }
                 })
                 .await;
-                if client_controller_fixture {
-                    app.state::<ClientCoordinator>().leave();
-                }
-                if let Err(error) = app.state::<SessionManager>().stop(&app) {
-                    eprintln!("Real AppShell fixture cleanup failed: {error}");
+                {
+                    let _timing = crate::test_timing::Span::start("app-shell", "session.cleanup");
+                    if client_controller_fixture {
+                        app.state::<ClientCoordinator>().leave();
+                    }
+                    if let Err(error) = app.state::<SessionManager>().stop(&app) {
+                        eprintln!("Real AppShell fixture cleanup failed: {error}");
+                    }
                 }
                 match result {
                     Ok(report) => {
@@ -813,7 +1138,15 @@ pub(super) fn run(frontend: PathBuf) {
         })
         .build(context)
         .expect("real AppShell fixture App");
+    drop(boot);
+    let mut event_loop = Some(crate::test_timing::Span::start(
+        "app-shell",
+        "app.event_loop",
+    ));
     app.run(move |app, event| {
+        if matches!(&event, tauri::RunEvent::Exit) {
+            drop(event_loop.take());
+        }
         if !creation_terminal { return; }
         match event {
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {

@@ -680,6 +680,7 @@ fn both_templates_and_recording_work_without_system_git_or_developer_tools() {
             author: "".into(),
             description: "".into(),
             locale: "en".into(),
+            audio_mode: None,
             git_name: Some("My Local Name".into()),
             git_email: email.map(String::from),
         };

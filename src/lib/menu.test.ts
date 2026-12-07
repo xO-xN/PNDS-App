@@ -220,7 +220,11 @@ describe('buildAppMenu (v1.2.0 issue #13)', () => {
     })
     vi.mocked(commands.closeWindowWithFade).mockClear()
     const request = vi.fn()
-    const off = onPerformanceCloseRequest(request)
+    const off = onPerformanceCloseRequest({
+      request,
+      isArmed: () => false,
+      confirm: vi.fn(),
+    })
     try {
       item('close-window').action?.()
       await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
@@ -293,6 +297,12 @@ describe('buildAppMenu mute item (v1.2.2, #30 feedback)', () => {
     useSessionStore.setState({
       sessionStatus: 'ready',
       audioMode: 'internal',
+      channelPlan: {
+        projectChannels: 16,
+        deviceChannels: 4,
+        bridgedChannels: 4,
+        privateBusStart: 4,
+      },
       volume: 70,
       muted: false,
       prevVolume: 0,
@@ -789,7 +799,11 @@ describe('buildAppMenu help menu (v1.3.0, #56)', () => {
       },
     })
     const request = vi.fn()
-    const off = onPerformanceCloseRequest(request)
+    const off = onPerformanceCloseRequest({
+      request,
+      isArmed: () => false,
+      confirm: vi.fn(),
+    })
     try {
       item('close-window').action?.()
       await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))

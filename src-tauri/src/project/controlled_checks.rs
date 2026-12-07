@@ -22,7 +22,13 @@ pub struct ControlledMediaLoad {
 }
 
 pub(crate) fn is_supercollider_sample(path: &str) -> bool {
-    path.starts_with("supercollider/") && path.to_ascii_lowercase().ends_with(".wav")
+    if !path.starts_with("supercollider/") {
+        return false;
+    }
+    let lowercase = path.to_ascii_lowercase();
+    [".wav", ".aif", ".aiff", ".flac"]
+        .iter()
+        .any(|suffix| lowercase.ends_with(suffix))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -215,7 +221,7 @@ pub struct NodeTestEvidence {
 
 use super::check_evidence::{self, Freshness, InputEvidence, PreparedSnapshot};
 use super::children::{self, ChildRegistry, ShutdownOutcome, SupervisedChild};
-use super::diagnostics::{diagnose_project, DiagnosticStatus};
+use super::diagnostics::DiagnosticStatus;
 use super::manifest::{load_manifest, load_manifest_lenient, Manifest};
 use super::session::{self, StartRequest};
 use std::collections::{HashSet, VecDeque};
@@ -496,7 +502,7 @@ fn run_snapshot(
 ) -> Result<(), String> {
     let root = &snapshot.project_root;
     publish(ControlledCheckPhase::Static, None, 0);
-    report.diagnostics = Some(diagnose_project(root, snapshot.shared_root.as_deref()));
+    report.diagnostics = Some(snapshot.diagnose());
     let manifest = load_manifest_lenient(root)?;
     if options.mode == AudioMode::External
         || !manifest.audio.supported_modes.contains(&options.mode)
@@ -516,7 +522,7 @@ fn run_snapshot(
         publish(ControlledCheckPhase::Compiling, None, 0);
         check_cancel(cancelled)?;
         compile_snapshot(root, options, context, cancelled, report)?;
-        report.diagnostics = Some(diagnose_project(root, snapshot.shared_root.as_deref()));
+        report.diagnostics = Some(snapshot.diagnose());
     }
     if !report.diagnostics.as_ref().is_some_and(|d| d.static_passed) {
         return Err("Saved snapshot failed static diagnostics; required resources are not skipped by audio mode".into());
@@ -551,17 +557,7 @@ fn run_snapshot(
         "127.0.0.1".into(),
         None,
     );
-    request.shared_libraries = if manifest.shared_libraries.is_empty() {
-        Default::default()
-    } else {
-        super::shared_libraries::SharedLibraryResolver::default().resolve_at(
-            snapshot
-                .shared_root
-                .as_deref()
-                .ok_or("Required captured App shared resources are missing")?,
-            &manifest.shared_libraries,
-        )?
-    };
+    request.shared_libraries = snapshot.resolve_shared_libraries(&manifest.shared_libraries)?;
     if options.mode == AudioMode::Internal {
         publish(ControlledCheckPhase::Audio, None, 0);
         check_cancel(cancelled)?;
@@ -596,7 +592,7 @@ fn run_snapshot(
         let mut command = super::audio::scsynth_command(
             binary,
             &config,
-            plan.bridged_channels,
+            &plan,
             port,
             plugins,
             Some(&device.name),
@@ -651,6 +647,7 @@ fn run_snapshot(
         "PNDS_OSC_TARGET",
         "PNDS_AUDIO_OUTPUT_BUS",
         "PNDS_AUDIO_OUTPUT_CHANNELS",
+        "PNDS_AUDIO_INPUT_CHANNELS",
         "PNDS_SHARED_LIBRARIES",
         "PNDS_PERFORMER_URL",
         "PNDS_RUNTIME_PORTS",
@@ -763,13 +760,8 @@ fn run_snapshot(
                 .master_synthdef
                 .as_deref()
                 .expect("validated master SynthDef"),
-            plan.bridged_channels,
-            plan.private_bus_start,
-            if plan.project_channels > 2 {
-                1.0
-            } else {
-                super::audio::volume_percent_to_gain(super::audio::DEFAULT_VOLUME_PERCENT)
-            },
+            plan,
+            super::audio::volume_percent_to_gain(super::audio::DEFAULT_VOLUME_PERCENT),
         )?;
         check_cancel(cancelled)?;
         ensure_alive(resources)?;
@@ -928,12 +920,15 @@ fn resolve_device(
     #[cfg(test)]
     if let Some((name, channels)) = &_context.test_audio_device {
         return Ok(super::audio::DeviceCapability {
+            uid: None,
             name: name.clone(),
             channels: *channels,
         });
     }
     let capabilities = super::audio::list_output_devices(options.sample_rate)?;
-    super::audio::resolve_in_list(&capabilities, options.output_device.as_deref())
+    let device = super::audio::resolve_in_list(&capabilities, options.output_device.as_deref())?;
+    super::audio::require_unique_engine_device_name(&device.name)?;
+    Ok(device)
 }
 
 fn validate_health(

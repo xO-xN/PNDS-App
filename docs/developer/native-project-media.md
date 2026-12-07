@@ -1,11 +1,12 @@
 # Native Host and creation performer media (#322 / #323)
 
-The Host monitor, projection and creation performer shell retain their App
+The Host monitor, compatibility monitor projection and creation performer shell retain their App
 controls while a managed first-party WKWebView owns each project document.
 The Client remains a separate coordinator and keeps its existing retained-page,
 single-role and successful-candidate handoff rules. See
 [native-client-continuity.md](./native-client-continuity.md) and
-[ADR-0006](../adr/0006-projection-window.md).
+[ADR-0006](../adr/0006-projection-window.md). Host and Client projection use the same
+sandboxed audience frame when a project declares `clientProjection: 1`. [Audience view protocol](../en/reference/browser-participation.md#client-projection)
 
 ## Source and authority
 
@@ -62,7 +63,7 @@ not be implemented as automatic capture authorization.
 
 `globalThis.PNDS_MEDIA_SURFACE` identifies `monitor`, `projection` or `performer`
 and exposes `captureAllowed`. It is an App-owned, read-only page hint. The main
-monitor owns monitor capture, analysis and model initialization. Projection
+monitor owns monitor capture, analysis and model initialization. Compatibility projection
 receives `captureAllowed: false` and retains `surface=venue`; native media
 permission is denied there. The project must also skip its inference/analysis
 setup in that branch and subscribe to its own result distribution. A permission
@@ -87,6 +88,10 @@ black patch. `bounds.occlusions` only routes App-owned input to the shell.
 Menus and dialogs own the full stage's outside-dismiss input and return a
 guest-owned native first responder to the shell without hiding the document.
 Sidebar and notice regions otherwise preserve native input outside their bounds.
+The Host monitor and Client score input observers report completed primary
+clicks on the same live native view. The shell uses that signal to dismiss the
+performance sidebar. AppKit delivers the original events to the score across
+blank areas and interactive controls.
 
 The production macOS window includes an `NSVisualEffectView` at z=0. Keep the
 project layer at z=0, the shell at z=1 and its content-owned AppKit controls at
@@ -148,9 +153,18 @@ Map DOM bounds through the actual shell WKWebView's CSS content rectangle and it
 converted frame inside `NSWindow.contentView`. Compare the reported CSS viewport
 aspect with the shell's public bounds/safe-area rectangle: normal titlebars and
 the main window's overlay chrome can select different content rectangles. Do not
-scale against the whole content view or hard-code a titlebar height. Persistent
-health warnings and visible toasts use local native hit-test passthrough regions;
-their controls remain in the App shell while the score continues rendering.
+scale against the whole content view or hard-code a titlebar height.
+
+WebKit can truncate a fractional view size to whole points and expose a white
+row at the edge of the page. Round the native paint width and height up from
+the top-left anchor. Use the original CSS rectangle for the shell's opening,
+zoom calculation and AppKit hit regions. In performance, the monitor fills its
+viewport directly. The zoom frame supplies the project page's unscaled size.
+The desktop bar draws its themed top border above the monitor.
+
+Persistent health warnings and visible toasts use local native hit-test
+passthrough regions. Their controls remain in the App shell while the score
+continues rendering.
 Overlapping regions retain normal union semantics and never change paint. A real
 native mouse click on the underlying DOM control is the verification boundary.
 
@@ -197,9 +211,14 @@ bridge, starts the fixture's real Node project and waits for MonitorView's actua
 loaded/reveal lifecycle. It uses a separate App identifier and preferences, with
 no dev server or changes to the user's project. Own-window pixels verify the
 loaded score beside real sidebars/popovers, with real native control pixels and
-hit targets in Pond, Sand and Brutal. Native clicks minimize and restore Pond and
+hit targets in Pond, Sand and Brutal. The fixture waits briefly for the native
+control colors to paint and hit-tests the window frame, which includes AppKit's
+titlebar alongside the window content. Native clicks minimize and restore Pond and
 Sand; on the executing macOS, Brutal reaches the real `_NSThemeWidget` but did
 not minimize. This remains an observed limitation of that borderless path, not a
 passed minimize check or an established root cause. It also checks the Root animation
 clock, reveal state, runtime errors and shell layer restoration after Stop. The
 completed report is mandatory even when AppKit returns exit status zero.
+`npm run native:app-shell:verify -- --monitor-seam` checks the last painted rows
+of the monitor at multiple zoom levels in a large Stage window and compares the
+bottom bar border with its idle state.

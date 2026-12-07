@@ -19,6 +19,7 @@
     .creation-workspace,
     .creation-file-tab,
     .creation-assistant,
+    .creation-terminal,
     .creation-git-page,
     .creation-git-inspector,
     .creation-git-diff-scroll,
@@ -47,9 +48,150 @@
   border-color: var(--pnds-creation-line);
 }
 
-.creation-shell-frame .creation-assistant-header {
+.creation-shell-frame
+  :is(.creation-assistant-header, .creation-terminal-header) {
   background: var(--pnds-creation-workspace);
   border-color: var(--pnds-creation-hair);
+}
+
+/* Reading pages share the approved terminal paper and ink. Local roles leave
+ * the surrounding shell, editor and portalled menus with their own palettes. */
+.creation-shell-frame
+  :is(.creation-assistant, .creation-git-page, .creation-terminal) {
+  --pnds-creation-workspace: var(--pnds-terminal-background);
+  --pnds-text: var(--pnds-terminal-foreground);
+  --pnds-chat-user-text: var(--pnds-terminal-foreground);
+  --foreground: var(--pnds-terminal-foreground);
+  color: var(--pnds-terminal-foreground);
+}
+
+.creation-shell-frame
+  :is(.creation-assistant, .creation-git-page, .creation-terminal)
+  ::selection {
+  background: var(--pnds-terminal-selection-background);
+  color: var(--pnds-terminal-selection-foreground);
+}
+
+[data-creation-terminal-drag-over] {
+  outline: 2px solid var(--pnds-accent);
+  outline-offset: -2px;
+}
+
+.creation-terminal-header {
+  container: creation-terminal-header / inline-size;
+}
+
+.creation-terminal-search.pnds-inline-search {
+  flex: 0 1 auto;
+  min-inline-size: 32px;
+  margin-inline-start: auto;
+}
+
+.creation-terminal-header[data-search-open] .creation-terminal-status {
+  flex: none;
+  max-inline-size: 45%;
+}
+
+.creation-terminal-header button[data-terminal-action] {
+  flex-shrink: 0;
+}
+
+@container creation-terminal-header (max-width: 460px) {
+  .creation-terminal-header[data-search-open] .creation-terminal-header-row {
+    gap: 6px;
+  }
+
+  .creation-terminal-header[data-search-open]
+    :is(
+      .creation-terminal-action-label,
+      .creation-terminal-status-icon,
+      .creation-terminal-search .pnds-search-field__icon
+    ) {
+    display: none;
+  }
+
+  .creation-terminal-header[data-search-open] [data-terminal-action='end'] {
+    inline-size: 28px;
+    padding-inline: 0;
+  }
+
+  .creation-terminal-search[data-expanded='true'] .pnds-inline-search-field {
+    min-inline-size: 42px;
+  }
+
+  .creation-terminal-search .pnds-search-count {
+    flex-shrink: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    padding-inline: 3px;
+    text-overflow: ellipsis;
+    word-spacing: -0.12em;
+  }
+}
+
+.creation-terminal-search[data-can-navigate='true'] {
+  --pnds-inline-search-actions: 50px;
+}
+
+.creation-terminal-search-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  inline-size: var(--pnds-inline-search-actions, 0px);
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    inline-size 150ms ease,
+    opacity 120ms ease;
+}
+
+.creation-terminal-search[data-can-navigate='true']
+  .creation-terminal-search-actions {
+  opacity: 1;
+  transition-delay: 0ms, 70ms;
+}
+
+.creation-terminal-search-actions button {
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creation-terminal-search-actions {
+    transition: none;
+  }
+}
+
+.creation-terminal-status {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 620;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.creation-terminal-status[data-activity='blocked'] {
+  color: var(--pnds-warning-text);
+}
+
+.creation-terminal-tab-marker {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 2px;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--pnds-text-secondary);
+  transform: translateY(-50%);
+}
+
+.creation-terminal-tab-marker[data-activity='blocked'] {
+  border-radius: 1px;
+  background: var(--pnds-warning-text);
+  transform: translateY(-50%) rotate(45deg);
 }
 
 .creation-shell-frame .creation-workspace-tabs button[aria-pressed='true'] {

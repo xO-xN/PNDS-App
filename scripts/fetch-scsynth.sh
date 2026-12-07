@@ -69,8 +69,14 @@ for lane in "${LANES[@]}"; do
   triple="${lane%%:*}"
   arch="${lane##*:}"
   echo "[pnds] extracting $arch scsynth → scsynth-${triple}…"
-  lipo -thin "$arch" "$SC_RES/scsynth" -output "$BIN_DIR/scsynth-$triple"
-  chmod +x "$BIN_DIR/scsynth-$triple"
+  slice="$BIN_DIR/scsynth-$triple"
+  lipo -thin "$arch" "$SC_RES/scsynth" -output "$slice"
+  chmod +x "$slice"
+  # The upstream signature on a copied slice is insufficient for PNDS's
+  # bundled executable. Sign the payload that will sit inside PNDS.app.
+  codesign --force --sign - --options runtime --identifier com.xo-xn.pnds-app.scsynth \
+    --entitlements "$ROOT/src-tauri/scsynth.entitlements.plist" "$slice"
+  codesign --verify --strict "$slice"
 done
 
 echo "[pnds] copying universal libsndfile…"
@@ -126,9 +132,9 @@ scsynth, libsndfile, and the bundled UGen plugins are part of SuperCollider
 (see SC-GPL-3.0.txt).
 
 Source code: https://github.com/supercollider/supercollider
-These binaries were extracted, unmodified, from the official
-SuperCollider-$SC_VERSION macOS dmg (scsynth as the build target's single
-architecture slice; libsndfile and the plugins as shipped, universal).
+These binaries come from the official SuperCollider-$SC_VERSION macOS dmg.
+PNDS signs the build target's scsynth slice with its audio-input entitlement.
+The universal libsndfile and plugins are copied as shipped.
 EOF
 
 for lane in "${LANES[@]}"; do

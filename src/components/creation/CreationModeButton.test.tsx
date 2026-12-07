@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@/test/test-utils'
 import { commands } from '@/lib/tauri-bindings'
-import { open } from '@tauri-apps/plugin-dialog'
 import userEvent from '@testing-library/user-event'
 import { SessionActionButton } from '@/components/shell/SessionActionButton'
 import { useCreationStore } from '@/store/creation-store'
@@ -278,10 +277,10 @@ describe('prototype mode interaction', () => {
   it('accepts a native folder selection after its blur and an outside click while no mode switch is pending', async () => {
     useCreationStore.setState({ active: true, workspace: null })
     let resolvePicker!: (path: string) => void
-    vi.mocked(open).mockImplementationOnce(
+    vi.mocked(commands.pickProjectOrBundle).mockImplementationOnce(
       () =>
         new Promise(resolve => {
-          resolvePicker = resolve
+          resolvePicker = path => resolve({ status: 'ok', data: path })
         })
     )
     vi.mocked(commands.prepareCreationProject).mockResolvedValueOnce({

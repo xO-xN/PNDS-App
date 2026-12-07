@@ -77,24 +77,27 @@ describe('HttpsSection (#139)', () => {
     expect(screen.queryByTestId('https-hint')).not.toBeInTheDocument()
   })
 
-  it('commits a valid domain and port on blur, normalized and as numbers', async () => {
-    const user = userEvent.setup()
-    render(<HttpsSection section="https" />)
+  it.each(['Tab', 'Enter'])(
+    'commits a valid domain and port with %s',
+    async key => {
+      const user = userEvent.setup()
+      render(<HttpsSection section="https" />)
 
-    await user.type(screen.getByLabelText(/domain/i), '  Show.Example.ORG. ')
-    await user.tab()
-    await user.type(screen.getByLabelText(/https port/i), '8443')
-    await user.tab()
+      await user.type(screen.getByLabelText(/domain/i), '  Show.Example.ORG. ')
+      await user.keyboard(`{${key}}`)
+      await user.type(screen.getByLabelText(/https port/i), '8443')
+      await user.keyboard(`{${key}}`)
 
-    await waitFor(() => {
-      expect(commands.savePreferences).toHaveBeenCalledWith(
-        expect.objectContaining({ httpsDomain: 'show.example.org' })
-      )
-      expect(commands.savePreferences).toHaveBeenCalledWith(
-        expect.objectContaining({ httpsPort: 8443 })
-      )
-    })
-  })
+      await waitFor(() => {
+        expect(commands.savePreferences).toHaveBeenCalledWith(
+          expect.objectContaining({ httpsDomain: 'show.example.org' })
+        )
+        expect(commands.savePreferences).toHaveBeenCalledWith(
+          expect.objectContaining({ httpsPort: 8443 })
+        )
+      })
+    }
+  )
 
   it('holds an invalid domain back from the save queue with a readable error', async () => {
     const user = userEvent.setup()

@@ -201,11 +201,18 @@ it('uses one titlebar control to expand and restore Monitor', async () => {
   ).toBeEnabled()
 })
 
-it('opens version history beside discussion and keeps the save action inside history', async () => {
+it('orders the workspace pages and keeps the save action inside version history', async () => {
   render(<CreationView />)
   const navigation = within(
     screen.getByRole('navigation', { name: i18n.t('assistant.readingViews') })
   )
+  expect(
+    navigation.getAllByRole('button').map(button => button.textContent)
+  ).toEqual([
+    i18n.t('assistant.discussion'),
+    i18n.t('creation.terminal.title'),
+    i18n.t('creation.versions.tab'),
+  ])
   const titlebar = document.querySelector<HTMLElement>('[data-creation-topbar]')
   if (!titlebar) throw new Error('Expected the creation titlebar')
   expect(

@@ -191,7 +191,11 @@ impl ClientCoordinator {
             (state.epoch, address, target)
         };
         self.publish();
-        let latest = fetch_host(&address, target).await;
+        let latest = fetch_host_for_entry(&address, target, || self.is_current_epoch(epoch)).await;
+        if !self.is_current_epoch(epoch) {
+            return Ok(self.snapshot());
+        }
+        let latest = verify_entry_result(latest, &expected, target).await;
         let prepared = {
             let mut state = self.inner.lock().unwrap();
             if state.epoch != epoch {
@@ -247,7 +251,11 @@ impl ClientCoordinator {
             return Ok(self.cancel_entry_for(Some(&prepared), Some(error.into()), None));
         }
         // Loading can take time. A click for B may never be reused for C.
-        let latest = fetch_host(&address, target).await;
+        let latest = fetch_host_for_entry(&address, target, || self.entry_matches(&prepared)).await;
+        if !self.entry_matches(&prepared) {
+            return Ok(self.snapshot());
+        }
+        let latest = verify_entry_result(latest, &expected, target).await;
         if !self.entry_matches(&prepared) {
             return Ok(self.snapshot());
         }

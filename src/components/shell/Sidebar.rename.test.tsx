@@ -1,6 +1,7 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
+  folderTab,
   render,
   selectFolderInPicker,
   screen,
@@ -345,10 +346,7 @@ describe('⌘R project rename (v1.1.2 T6)', () => {
         })
       )
     })
-    expect(screen.getByRole('tab', { name: 'Tour 2026' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    expect(folderTab('Tour 2026')).toHaveAttribute('aria-selected', 'true')
   })
 
   it('a selected project wins over the folder while drilled in', () => {

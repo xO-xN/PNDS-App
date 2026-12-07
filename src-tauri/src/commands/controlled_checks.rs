@@ -28,6 +28,14 @@ struct Task {
     snapshot: CreationCheckTask,
     cancel: Arc<AtomicBool>,
     completion: Completion,
+    media_request: Option<String>,
+    media_error: Option<String>,
+}
+
+enum CheckPurpose {
+    Manual,
+    Assistant { id: String, node_tests: bool },
+    MediaSubmission(String),
 }
 
 #[derive(Default, Clone)]
@@ -77,6 +85,21 @@ pub async fn inspect_creation_runtime(
 }
 
 impl ControlledCheckState {
+    pub(super) fn media_status(&self, identity: &str, request_id: &str) -> (bool, Option<String>) {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|task| {
+                task.as_ref()
+                    .filter(|task| {
+                        task.snapshot.identity == identity
+                            && task.media_request.as_deref() == Some(request_id)
+                    })
+                    .map(|task| (task.snapshot.report.is_none(), task.media_error.clone()))
+            })
+            .unwrap_or_default()
+    }
+
     pub fn cancel_except(&self, identity: Option<&str>) {
         if let Ok(task) = self.0.lock() {
             if let Some(task) = task
@@ -134,7 +157,35 @@ pub async fn start_creation_check(
     identity: String,
     options: ControlledCheckOptions,
 ) -> Result<String, CreationError> {
-    start_check(app, creation, checks, identity, options, None, false).await
+    start_check(
+        app,
+        creation,
+        checks,
+        identity,
+        options,
+        CheckPurpose::Manual,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_creation_media_integration_check(
+    app: AppHandle,
+    creation: State<'_, super::creation::CreationState>,
+    checks: State<'_, ControlledCheckState>,
+    identity: String,
+    request_id: String,
+) -> Result<String, CreationError> {
+    start_check(
+        app,
+        creation,
+        checks,
+        identity,
+        ControlledCheckOptions::default(),
+        CheckPurpose::MediaSubmission(request_id),
+    )
+    .await
 }
 
 async fn start_check(
@@ -143,8 +194,7 @@ async fn start_check(
     checks: State<'_, ControlledCheckState>,
     identity: String,
     options: ControlledCheckOptions,
-    assistant_task: Option<String>,
-    node_tests: bool,
+    purpose: CheckPurpose,
 ) -> Result<String, CreationError> {
     let access = creation.access.clone();
     let checks = checks.inner().clone();
@@ -156,10 +206,27 @@ async fn start_check(
             .lock()
             .map_err(|_| error("Creation workspace lock failed"))?;
         let project = access.descriptor(&identity, &protection)?;
-        if let Some(task_id) = &assistant_task {
+        if let CheckPurpose::MediaSubmission(id) = &purpose {
+            let task = checks.0.lock().map_err(|_| error("Controlled-check lock failed"))?;
+            if let Some(task) = task.as_ref().filter(|task| task.snapshot.report.is_none()
+                && task.snapshot.identity == identity && task.media_request.as_deref() == Some(id)) {
+                return Ok(task.snapshot.task_id.clone());
+            }
+        }
+        let (assistant_task, node_tests) = match &purpose {
+            CheckPurpose::Assistant { id, node_tests } => (Some(id.as_str()), *node_tests),
+            _ => (None, false),
+        };
+        if let Some(task_id) = assistant_task {
             access.authorize_assistant_check(&identity, task_id, &super::creation::assistant_task_data(&app)?, &protection)?;
         }
-        let (images, audio) = match assistant_task.as_deref().filter(|_| !node_tests) {
+        let media_submission = if let CheckPurpose::MediaSubmission(id) = &purpose {
+            let data = super::creation::assistant_task_data(&app)?;
+            Some(access.prepare_media_submission(&identity, id, &data, &protection)?)
+        } else {
+            None
+        };
+        let (images, audio) = match assistant_task.filter(|_| !node_tests) {
             Some(task_id) => {
                 let task_data = super::creation::assistant_task_data(&app)?;
                 (
@@ -167,7 +234,11 @@ async fn start_check(
                     access.pending_audio_check_inputs(&identity, task_id, &task_data, &protection)?,
                 )
             }
-            None => (vec![], vec![]),
+            None => media_submission.as_ref().map_or_else(
+                || (vec![], vec![]),
+                |request| request.sources.iter().map(|source| (source.path.clone(), source.version.clone()))
+                    .partition(|(path, _)| crate::project::creation::image_mime(path).is_some()),
+            ),
         };
         let (samples, page_audio): (Vec<_>, Vec<_>) = audio.into_iter()
             .partition(|(path, _)| crate::project::controlled_checks::is_supercollider_sample(path));
@@ -184,6 +255,8 @@ async fn start_check(
                 snapshot: CreationCheckTask { task_id: task_id.clone(), identity, progress: None, report: Some(report) },
                 cancel: Arc::new(AtomicBool::new(false)),
                 completion: Arc::new((Mutex::new(true), Condvar::new())),
+                media_request: None,
+                media_error: None,
             });
             return Ok(task_id);
         }
@@ -224,7 +297,7 @@ async fn start_check(
             test_sclang: None,
         };
         let operation = if node_tests {
-            Some(access.begin_assistant_operation(&identity, assistant_task.as_deref().ok_or_else(|| error("Project tests require an assistant task"))?)?)
+            Some(access.begin_assistant_operation(&identity, assistant_task.ok_or_else(|| error("Project tests require an assistant task"))?)?)
         } else { None };
         let cancel = operation.as_ref().map(|operation| operation.cancelled.clone()).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let completion = Arc::new((Mutex::new(false), Condvar::new()));
@@ -247,16 +320,19 @@ async fn start_check(
             *task = Some(Task {
                 snapshot: CreationCheckTask {
                     task_id: task_id.clone(),
-                    identity,
+                    identity: identity.clone(),
                     progress: None,
                     report: None,
                 },
                 cancel: cancel.clone(),
                 completion: completion.clone(),
+                media_request: media_submission.as_ref().map(|request| request.id.clone()),
+                media_error: None,
             });
         }
         drop(access);
         let returned_id = task_id.clone();
+        let creation_access = app.state::<super::creation::CreationState>().access.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = operation;
             let progress = |progress| {
@@ -288,12 +364,25 @@ async fn start_check(
             if persist_report_receipt(&data, &report).is_err() {
                 log::warn!("Completed check has no durable input receipt; restart will recheck");
             }
+            let media_error = media_submission.and_then(|submission| {
+                if cancel.load(Ordering::Acquire) && report.status == crate::project::controlled_checks::ControlledCheckStatus::Passed {
+                    report.status = crate::project::controlled_checks::ControlledCheckStatus::Cancelled;
+                    report.error = Some("The resource check was cancelled".into());
+                }
+                let completed = (|| {
+                    let protection = super::creation::protection(&app)?;
+                    let access = creation_access.lock().map_err(|_| error("Creation workspace lock failed"))?;
+                    access.finish_media_submission(&identity, &submission, &report, &data, context.shared_root.as_deref(), &protection)
+                })();
+                completed.err().map(|cause| cause.detail)
+            });
             if let Ok(mut task) = checks.0.lock() {
                 if let Some(task) = task
                     .as_mut()
                     .filter(|task| task.snapshot.task_id == task_id)
                 {
                     task.snapshot.report = Some(report);
+                    task.media_error = media_error;
                 }
             }
             let (finished, signal) = &*completion;
@@ -422,8 +511,10 @@ pub async fn start_assistant_check(
         checks,
         identity,
         ControlledCheckOptions::default(),
-        Some(task_id),
-        false,
+        CheckPurpose::Assistant {
+            id: task_id,
+            node_tests: false,
+        },
     )
     .await
 }
@@ -443,8 +534,10 @@ pub async fn start_assistant_tests(
         checks,
         identity,
         ControlledCheckOptions::default(),
-        Some(task_id),
-        true,
+        CheckPurpose::Assistant {
+            id: task_id,
+            node_tests: true,
+        },
     )
     .await
 }

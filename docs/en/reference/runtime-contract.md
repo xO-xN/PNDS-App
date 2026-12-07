@@ -4,7 +4,7 @@ The App starts the project, checks health, and releases managed resources at shu
 
 ## 1. Participants and ownership
 
-**Monitor** is the project's monitoring and conducting page. The main window and projection load separate monitor instances. **Performer** is the page musicians open on a device or in a creation test window.
+**Monitor** is the monitoring and conducting page in the Host's main window. **Performer** is the page musicians open on a device or in a creation test window. The [audience view](./browser-participation.md#client-projection) is the live picture for the venue.
 
 The App owns Node, Internal scsynth, the audio device and the master stage. The project owns its two HTTP services, performance protocol, OSC sockets and audio nodes. Each releases its own resources. Runtime operations and App updates preserve project source and manifest files.
 
@@ -19,9 +19,11 @@ The App runs `<bundled-node> <scoreServer.entry> --audio-mode <mode>` with bundl
 | `PNDS_HOST_IP`                                         | All modes. The manifest's `performerAddress` or the selected LAN IPv4 by default. The monitor uses the same address.               |
 | `PNDS_OSC_TARGET`                                      | A dynamic `127.0.0.1:<port>` for Internal, the user's `host:port` for External, absent in None.                                    |
 | `PNDS_AUDIO_OUTPUT_BUS` / `PNDS_AUDIO_OUTPUT_CHANNELS` | Internal only. First private bus and the project's declared channel count.                                                         |
+| `PNDS_AUDIO_INPUT_CHANNELS`                            | Internal only. The number of inputs opened by the engine, or `0` when input is off.                                                |
 | `PNDS_SHARED_LIBRARIES`                                | Exact-version JSON for declared App shared packages.                                                                               |
 | `PNDS_RUNTIME_PORTS`                                   | [Listener assignment](./runtime-ports.md) when declared by the project.                                                            |
 | `PNDS_PERFORMER_URL`                                   | Full performer root URL when the [trusted HTTPS entry](./browser-participation.md#full-performer-url-and-trusted-https) is active. |
+| `PNDS_PARTICIPATION_RUN_ID`                            | The current run identity for a managed performance or test that declares native Client or Client projection support.               |
 
 Each shared package entry is keyed by package name and supplies `version`, `kind` (`browser` or `node`), a verified absolute local `path` and optional `browserPath`. Node loads the absolute entry. ESM can use `pathToFileURL`. The project serves browser files on same-origin HTTP routes. Missing or corrupt exact versions fail startup. With no references, the App clears the inherited variable. See [shared packages](./structure.md#app-shared-packages).
 
@@ -68,13 +70,13 @@ Once ready, the App checks project health every three seconds and Internal scsyn
 
 ## 6. Audio modes
 
-| Mode       | scsynth          | OSC target       | App master stage |
-| ---------- | ---------------- | ---------------- | ---------------- |
-| `internal` | App starts it    | Dynamic loopback | Enabled          |
-| `external` | User supplies it | User specified   | Disabled         |
-| `none`     | None             | Absent           | Disabled         |
+| Mode       | scsynth          | Project OSC target | App master volume         |
+| ---------- | ---------------- | ------------------ | ------------------------- |
+| `internal` | App starts it    | Dynamic loopback   | Local master stage        |
+| `external` | User supplies it | User specified     | OSC to the project target |
+| `none`     | None             | Absent             | Disabled                  |
 
-Changes to mode, External target, output device and sample rate apply at the next start.
+Changes to mode, External target, input device, output device and sample rate apply at the next start.
 
 ## 7. Internal multichannel audio
 
@@ -82,27 +84,29 @@ The project writes to private buses. The App sends the first K available channel
 
 ### 7.1 Terminology
 
-`N` is `audio.outputChannels` (1–64, default 2). `H` is the device's available output count at the effective sample rate. `K = min(N, H)` and the first private bus is `B = K`. Internal startup fails if output is unavailable or the App cannot determine device capacity.
+`N` is `audio.outputChannels` (1–64, default 2), and `H` is the selected output device's channel count at the effective sample rate. `K = min(N, H)`. `P` is the selected output's first engine channel, `0` for a directly opened device. The engine opens an output span of `O = P + K` and `I` input channels. Its first private bus is `B = O + I`. With input off, `I = 0` and `B = K`. Internal startup fails if output is unavailable or the App cannot determine device capacity.
 
 ### 7.2 scsynth arguments
 
 ```text
--i 0                              no audio input
--o K                              hardware output channels actually opened
--S <App effective sample rate>
+-i I                              hardware input channels opened
+-o O                              hardware output span
+-S <App effective sample rate>     passed when input is off
 -z <audio.scsynth.blockSize>
 -a <audio.scsynth.audioBusChannels>
 -u <dynamic UDP port>
 -B 127.0.0.1
 -U <App bundled UGen plugins>
--H <resolved device name>         always; the session-resolved device name
+-H <resolved device name>         one name, for a direct device or a session aggregate
 ```
 
-The App sets the effective sample rate, defaulting to 48000 Hz. It ignores legacy `audio.scsynth.sampleRate`. `audio.scsynth.audioBusChannels` must be at least `2N`. `-z` sets the scsynth synthesis block size. The CoreAudio device or another app sharing it controls the device IO buffer. See [audio and communication settings](../app-tutorial.md#3-audio-and-communication-settings).
+The App sets the effective sample rate, defaulting to 48000 Hz. With input enabled, the App validates and applies that rate via CoreAudio before starting scsynth. It ignores legacy `audio.scsynth.sampleRate`. `audio.scsynth.audioBusChannels` must satisfy both the [manifest minimum](./manifest.md#conditionally-required-fields-for-internal-mode) and the current route's `B + N`. `-z` sets the scsynth synthesis block size. The CoreAudio device or another app sharing it controls the device IO buffer. See [audio and communication settings](../app-tutorial.md#3-audio-and-communication-settings).
 
 ### 7.3 Bus model
 
-Hardware buses are `0 .. K-1` and private buses are `B .. B+N-1`. The App maps private bus `B+i` to hardware bus `i` for `0 ≤ i < K`. Remaining channels are discarded. Outputs stay discrete.
+Hardware output buses are `0 .. O-1`, hardware input buses are `O .. B-1`, and private project buses are `B .. B+N-1`. The App maps private bus `B+i` to the selected device's output bus `P+i` for `0 ≤ i < K`. It discards the remaining project outputs. The project decides how to use hardware input.
+
+When enabled, `SoundIn.ar(0)` reads the selected input device's first channel. With two active inputs from a device that also has two outputs, and two outputs routed to a separate device, `P = 2`, `O = 4`, `I = 2`, and `B = 6`. The App routes project buses 6 and 7 to hardware output buses 2 and 3.
 
 ### 7.4 App master stage
 
@@ -110,7 +114,7 @@ Create at least one project audio root group before reporting health ready. All 
 
 ### 7.5 Master gain
 
-For `N ≤ 2`, Internal volume defaults to 80% (about −6 dB). 100% is 0 dB and 0% is mute. For `N > 2`, App gain is fixed at 100%. App volume is also disabled in External and None.
+Internal sessions start at 100% (0 dB). Once the session is ready, master volume applies the same gain to all `K` bridged outputs. A setting of 80% is −6 dB, and 0% mutes the outputs. See [External master volume v1](./osc.md#external-master-volume-v1) for the External wiring.
 
 ### 7.6 Devices with too few channels
 
@@ -120,7 +124,12 @@ Startup still works when `H < N`. The App displays `Nch → Hch` and sends only 
 
 - Load compiled `.scsyndef` files. See [SynthDef compilation](./supercollider.md).
 - Send standard OSC to `PNDS_OSC_TARGET`. Set the synth's `out` to `PNDS_AUDIO_OUTPUT_BUS` and write `PNDS_AUDIO_OUTPUT_CHANNELS` contiguous channels. Standalone runs without a bus variable can use `out = 0`.
+- Read `PNDS_AUDIO_INPUT_CHANNELS` before creating capture synths and use indices `0` through `I-1`. Use an input-free path when `I = 0`. A project that can use mono can declare `audio.inputChannels: 1`.
 - Follow §7.4 when creating nodes. Release project-owned groups, synths, buffers and OSC sockets at shutdown.
+
+### 7.8 Input devices and permission
+
+When an Internal project declares a positive `audio.inputChannels` and the operator selects an input device, the App requests macOS microphone permission and opens the declared number of inputs. A shared input and output device opens directly. Separate devices use a session-owned CoreAudio aggregate with the output as the clock source and drift correction on the input. Startup fails if the requested channels, selected device, sample rate or permission are unavailable. The App stops a running session if the device disappears or the route changes.
 
 ## 8. Internal startup sequence
 
@@ -129,6 +138,8 @@ The App validates the project and device, starts scsynth, and waits for `/status
 ## 9. External and None
 
 External needs a valid `host:port` from the App's per-project preferences. `audio.standaloneTarget` is for independent runs. None still runs the project and monitor, with `audio.status: "disabled"`.
+
+Once the External session is ready, the App's [master volume OSC](./osc.md#external-master-volume-v1) shares the project's applied `PNDS_OSC_TARGET`. The project health endpoint reports that target. The receiver handles the Host-reserved address `/pnds/v1/master/gain` on the same port. The App reports the local UDP send result. Verify the device level at the receiver. The App disables master volume in None sessions.
 
 ## 10. Monitor runtime
 
@@ -140,7 +151,7 @@ For keyboard, context menu and touch behavior, see [page interaction](./page-int
 
 ## 11. Theme and locale push (the theme/locale bridge)
 
-Theme and locale following are optional. Initial URL parameters are set at navigation. Later updates use `postMessage`. Apply the latest value idempotently and tolerate missing parameters. The main monitor, projection and creation performer test pages receive these messages. Device browsers use project settings.
+Theme and locale following are optional. Initial URL parameters are set at navigation. Later updates use `postMessage`. Apply the latest value idempotently and tolerate missing parameters. The main monitor, projection and creation performer test pages receive both messages. The native Client score also receives its local App palette when shown and when the local theme changes. Device browsers use project settings.
 
 ### Theme push
 
@@ -191,7 +202,7 @@ See [locale following](../modules/locale-follow.md).
 
 On `SIGINT` or `SIGTERM`, the project stops accepting connections, closes HTTP, Socket.IO and OSC sockets, releases its synths, groups and buffers, and exits.
 
-The App revokes performance forwarding and requests Node shutdown, forcing termination on timeout. It then releases its master group and stops managed scsynth. Startup and runtime failure also clean up the current run. If termination cannot be verified, the App retains ownership records and checks ownership before cleaning up remaining processes at the next start.
+The App revokes performance forwarding and requests Node shutdown, forcing termination on timeout. It releases its master group, stops managed scsynth, and retires the session's aggregate device once scsynth exits. Startup and runtime failure also clean up the current run. If termination cannot be verified, the App retains ownership records and checks ownership before cleaning up remaining processes and idle aggregate devices at the next start.
 
 ## 13. Runtime compliance verification
 
@@ -203,7 +214,7 @@ See [Preview Host origin](./parameter-preview.md#optional-creation-preview-host-
 
 ## 14. The projection-surface protocol (?surface=venue and the zoom-ownership handshake)
 
-This protocol applies to the projected monitor copy. The App owns zoom in the main window. See [projection surface](../modules/projection-surface.md).
+This protocol applies to projects without `clientProjection: 1`. The Host projection loads a separate monitor copy. The App owns zoom in the main window. The shared audience view uses its [readiness report](./browser-participation.md#client-projection) and the App owns its input and zoom.
 
 ### The surface parameter (?surface=venue)
 
@@ -265,9 +276,9 @@ See [Connected performer roster](./browser-participation.md#connected-performer-
 
 See [Performance recording and replay](./performance-recording.md).
 
-## Browser participation protocol 1 (#295)
+## Direct project entry
 
-See [Browser participation protocol](./browser-participation.md#browser-participation-protocol-1).
+See [Browser participation protocol](./browser-participation.md#direct-project-entry).
 
 ## Native Host monitor and creation performer media
 

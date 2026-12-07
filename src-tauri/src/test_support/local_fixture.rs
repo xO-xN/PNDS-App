@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::tcp_ranges::automatic_tcp_port_ranges;
 use super::tcp_ranges::TcpPortReservation;
+use crate::test_timing::Span;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
@@ -106,6 +107,7 @@ pub(crate) struct FixturePorts<const N: usize> {
 
 impl<const N: usize> FixturePorts<N> {
     pub(crate) fn reserve(label: &'static str) -> Result<Self, FixtureFailure> {
+        let _timing = Span::start(label, "ports.reserve");
         let mut values = [0; N];
         let mut reservations = Vec::with_capacity(N);
         for value in &mut values {
@@ -140,11 +142,18 @@ impl<const N: usize> FixturePorts<N> {
         // A concurrent managed fork may temporarily hold these correctly
         // CLOEXEC listeners until exec. Wait for that existing spawn boundary,
         // then close only the listeners while keeping the file leases alive.
-        crate::project::children::with_managed_child_pids(|_| {
+        let mut waiting = Span::start(self.label, "ports.wait_for_spawn_lock");
+        let releasing = crate::project::children::with_managed_child_pids(|_| {
+            waiting.stop();
+            let mut releasing = Span::start(self.label, "ports.release_listeners");
             for reservation in &mut self.reservations {
                 reservation.release_for_start();
             }
+            releasing.stop();
+            releasing
         });
+        drop(waiting);
+        drop(releasing);
     }
 }
 
@@ -181,6 +190,7 @@ impl OwnedNodeFixture {
         ready_timeout: Duration,
         stop_timeout: Duration,
     ) -> Result<Self, FixtureFailure> {
+        let preparing = Span::start(ports.label, "node.prepare");
         let failure = |detail: String| {
             FixtureFailure::new(FixturePhase::Spawn, ports.label, &ports.values, detail)
         };
@@ -198,7 +208,9 @@ impl OwnedNodeFixture {
         command
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
+        drop(preparing);
         ports.release_for_start();
+        let spawning = Span::start(ports.label, "node.spawn");
         let child = command.spawn().map_err(|error| {
             FixtureFailure::new(
                 FixturePhase::Spawn,
@@ -207,6 +219,7 @@ impl OwnedNodeFixture {
                 error.to_string(),
             )
         })?;
+        drop(spawning);
         Ok(Self {
             ports,
             child: Some(child),
@@ -223,6 +236,7 @@ impl OwnedNodeFixture {
     }
 
     pub(crate) async fn ready(&mut self) -> Result<HealthPair, FixtureFailure> {
+        let _timing = Span::start(self.ports.label, "node.ready");
         let deadline = Instant::now() + self.ready_timeout;
         let mut health = Vec::with_capacity(2);
         for port in self.ports.values {
@@ -279,6 +293,7 @@ impl OwnedNodeFixture {
     }
 
     pub(crate) async fn finish(&mut self) -> Result<CleanupReceipt, FixtureFailure> {
+        let mut stopping = Span::start(self.ports.label, "node.graceful_stop");
         let deadline = Instant::now() + self.stop_timeout;
         match self.try_exit() {
             Ok(Some(_)) => {}
@@ -288,6 +303,7 @@ impl OwnedNodeFixture {
                 if result != 0 {
                     let reason = std::io::Error::last_os_error();
                     if reason.raw_os_error() != Some(libc::ESRCH) {
+                        stopping.stop();
                         let cleanup_errors = self.force_stop().await;
                         let mut failure =
                             self.failure(FixturePhase::GracefulStop, reason.to_string());
@@ -297,6 +313,7 @@ impl OwnedNodeFixture {
                 }
             }
             Err(error) => {
+                stopping.stop();
                 let cleanup_errors = self.force_stop().await;
                 let mut failure = self.failure(FixturePhase::GracefulStop, error.to_string());
                 failure.diagnostics.cleanup_errors = cleanup_errors;
@@ -307,12 +324,14 @@ impl OwnedNodeFixture {
             match self.try_exit() {
                 Ok(Some(_)) => break,
                 Err(error) => {
+                    stopping.stop();
                     let cleanup_errors = self.force_stop().await;
                     let mut failure = self.failure(FixturePhase::GracefulStop, error.to_string());
                     failure.diagnostics.cleanup_errors = cleanup_errors;
                     return Err(failure);
                 }
                 Ok(None) if Instant::now() >= deadline => {
+                    stopping.stop();
                     let cleanup_errors = self.force_stop().await;
                     let mut failure = self.failure(
                         FixturePhase::GracefulStop,
@@ -324,6 +343,8 @@ impl OwnedNodeFixture {
                 Ok(None) => tokio::time::sleep(POLL_INTERVAL).await,
             }
         }
+        drop(stopping);
+        let _timing = Span::start(self.ports.label, "ports.wait_for_release");
         loop {
             match self.released_ports() {
                 Ok(()) => {
@@ -356,6 +377,7 @@ impl OwnedNodeFixture {
     }
 
     async fn force_stop(&mut self) -> Vec<String> {
+        let _timing = Span::start(self.ports.label, "node.force_stop");
         let mut errors = Vec::new();
         if let Some(child) = &mut self.child {
             if let Err(error) = child.kill() {
@@ -409,6 +431,7 @@ impl Drop for OwnedNodeFixture {
     fn drop(&mut self) {
         let mut cleanup_errors = Vec::new();
         if self.child.is_some() && !matches!(self.try_exit(), Ok(Some(_))) {
+            let _timing = Span::start(self.ports.label, "node.drop_reap");
             if let Some(child) = &mut self.child {
                 if let Err(error) = child.kill() {
                     cleanup_errors.push(format!("Forced child stop in Drop failed: {error}"));

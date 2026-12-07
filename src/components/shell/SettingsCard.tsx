@@ -14,6 +14,7 @@ import type { AudioMode } from '@/lib/tauri-bindings'
 import { chooseLanAddress, refreshLanAddresses } from '@/lib/lan-settings'
 import { useLanInterfaceKinds } from '@/hooks/use-lan-interface-kinds'
 import { LanAddressLabel } from '@/components/settings/LanAddressLabel'
+import { blurOnEnter } from '@/components/settings/blur-on-enter'
 import { isSessionLive, useSessionStore } from '@/store/session-store'
 import { useSettingsStore } from '@/store/settings-store'
 import {
@@ -23,12 +24,8 @@ import {
   updatePreferences,
 } from '@/lib/preferences'
 import { httpsCompatBlocked } from '@/lib/session-flow'
-import {
-  fixedGainFrom,
-  setMasterVolumeTo,
-  toggleMasterMute,
-  volumeAdjustableAt,
-} from '@/lib/volume-control'
+import { setMasterVolumeTo, toggleMasterMute } from '@/lib/volume-control'
+import { useMasterVolumeState } from '@/hooks/use-master-volume'
 import {
   Select,
   SelectContent,
@@ -121,7 +118,8 @@ export function SettingsCard({
   const snapshot = useSessionStore(state => state.latestSnapshot)
   const live =
     sessionStatus === 'ready' && snapshot?.status === 'ready' ? snapshot : null
-  const lanDifference = live?.lanIp && live.lanIp !== lanIp ? live.lanIp : null
+  const lanPending =
+    quickNetwork && !!lanIp && !!live?.lanIp && live.lanIp !== lanIp
   // Copy only runtime facts. A changed selection or LAN preference must
   // never fabricate the current performer's URL or replace a failed HTTPS entry.
   const performerPort = live?.health?.scoreServer?.performerPort
@@ -153,6 +151,14 @@ export function SettingsCard({
       ? [lanIp, ...lanAddresses]
       : lanAddresses
   const interfaces = useLanInterfaceKinds(lanOptions)
+  const lanInterface = lanIp
+    ? t(`settings.interfaceType.${interfaces.kinds[lanIp] ?? 'unknown'}`)
+    : undefined
+  const lanDescription = lanPending
+    ? [t('settings.presentation.restartToApply'), lanInterface]
+        .filter(Boolean)
+        .join(' · ')
+    : lanInterface
 
   const modes = currentProject?.manifest.audio.supportedModes ?? []
   const projectLoaded = currentProject !== null
@@ -162,12 +168,16 @@ export function SettingsCard({
       commandPending ||
       sessionStatus === 'starting' ||
       sessionStatus === 'stopping')
-  const volume = useSessionStore(state => state.volume)
-  const muted = useSessionStore(state => state.muted)
+  const {
+    adjustable,
+    volume: gain,
+    muted,
+    needsSlider,
+    statusKey,
+  } = useMasterVolumeState()
+  const volume = Math.round(gain ?? 0)
+  const volumeStatus = statusKey ? t(statusKey) : undefined
   const oscTargetValid = isValidOscTarget(oscTargetInput)
-
-  // §3.3: outputChannels defaults to 2 when the manifest omits it.
-  const projectChannels = currentProject?.manifest.audio.outputChannels ?? 2
 
   // #140: the entry row shows the RUNNING session's entry (never the
   // selection's — a roaming card has no entry); the compat notice shows
@@ -203,23 +213,8 @@ export function SettingsCard({
     ? (hubRooms[currentProject.manifest.id] ?? 1)
     : null
 
-  // §7.5 (#30): the fixed-gain / adjustable derivations live in
-  // volume-control as pure functions; subscribing with them keeps the
-  // card, the ⌘M menu item and the ⌘←/⌘→ nudges on one shared gate.
-  const fixedGain = useSessionStore(state =>
-    fixedGainFrom(
-      state.audioMode,
-      state.channelPlan?.projectChannels,
-      projectChannels
-    )
-  )
-  // v1.2.3 (#39/T4): volume is the running session's live control — only
-  // the running card (or no session at all) may adjust it.
-  const volumeAdjustable = useSessionStore(state =>
-    volumeAdjustableAt(state, projectChannels)
-  )
-  const volumeEnabled = selectionOnRunningCard && volumeAdjustable
-  const volumeDisplay = fixedGain ? 100 : volume
+  // The card controls volume only when it owns the running session.
+  const volumeEnabled = selectionOnRunningCard && adjustable
 
   // A config change only flags the RUNNING session's Change button while
   // the running card is selected; editing another card's pending config
@@ -249,10 +244,9 @@ export function SettingsCard({
 
   const commitOscTarget = () => {
     if (!oscTargetValid || !currentProject) return
-    if (!forCreation) {
+    if (!forCreation || !useCreationTestStore.getState().mergeCandidate)
       void updateOscTarget(currentProject.manifest.id, oscTargetInput)
-      flagChange()
-    }
+    if (!forCreation) flagChange()
     if (quickNetwork) onSettingCommitted?.()
   }
 
@@ -399,13 +393,8 @@ export function SettingsCard({
                 <SelectTrigger
                   size="sm"
                   aria-label={t('sidebar.localNetwork')}
-                  aria-description={
-                    lanIp
-                      ? t(
-                          `settings.interfaceType.${interfaces.kinds[lanIp] ?? 'unknown'}`
-                        )
-                      : undefined
-                  }
+                  aria-description={lanDescription}
+                  data-lan-pending={lanPending || undefined}
                   title={t('settings.nodeHint')}
                   className={cn(
                     selectClass,
@@ -413,7 +402,16 @@ export function SettingsCard({
                   )}
                 >
                   <SelectValue>
-                    {lanIp ? (
+                    {lanPending ? (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="shrink-0 text-[10px] text-(--pnds-text-secondary)">
+                          {t('settings.presentation.pending')}
+                        </span>
+                        <bdi dir="ltr" className="tabular-nums">
+                          {lanIp}
+                        </bdi>
+                      </span>
+                    ) : lanIp ? (
                       <LanAddressLabel
                         address={lanIp}
                         kind={interfaces.kinds[lanIp]}
@@ -462,13 +460,6 @@ export function SettingsCard({
                 </button>
               )}
             </div>
-            {quickNetwork && lanDifference && (
-              <p className="settings-field-difference">
-                {t('settings.presentation.currentValue', {
-                  value: lanDifference,
-                })}
-              </p>
-            )}
           </div>
         </div>
       )}
@@ -563,9 +554,7 @@ export function SettingsCard({
                 // Don't flag for pending — wait until the user commits on blur/enter.
               }}
               onBlur={commitOscTarget}
-              onKeyDown={e => {
-                if (e.key === 'Enter') commitOscTarget()
-              }}
+              onKeyDown={blurOnEnter}
               className={cn(
                 fieldClass,
                 !quickNetwork &&
@@ -587,7 +576,6 @@ export function SettingsCard({
           </div>
         </div>
       )}
-
       {/* #58: Room — the telematic group number. The derived room name is
           deliberately invisible here: the operator coordinates numbers,
           the project-side monitor shows the full derived name when
@@ -631,12 +619,7 @@ export function SettingsCard({
           </div>
         </div>
       )}
-      {/* Master volume (§7.5: internal only; N>2 fixed at 100%/0dB — the
-          slider greys out and shows 100; N<=2 keeps the dB-linear curve and
-          80% default). Live — applied on drag, never deferred. The speaker
-          is a click-to-mute toggle (#30): mute remembers the current value,
-          a second click restores it; the state lives in the session store
-          only, so every reopened session returns to the known 80%. */}
+      {/* Gain belongs to the live session even when the card shows next-start settings. */}
       {showGain && (
         <div
           className={
@@ -654,7 +637,7 @@ export function SettingsCard({
               type="button"
               data-testid="mute-toggle"
               onClick={handleMuteToggle}
-              disabled={!volumeEnabled}
+              disabled={!volumeEnabled || needsSlider}
               aria-label={muted ? t('sidebar.unmute') : t('sidebar.mute')}
               aria-pressed={muted}
               className={cn(
@@ -668,17 +651,16 @@ export function SettingsCard({
           <input
             type="range"
             dir="ltr"
-            aria-label={
-              fixedGain ? t('sidebar.volumeFixed') : t('sidebar.volume')
-            }
+            aria-label={t('sidebar.volume')}
+            aria-valuetext={gain === null ? volumeStatus : undefined}
             min={0}
             max={100}
-            value={Math.round(volumeDisplay)}
+            value={volume}
             disabled={!volumeEnabled}
             onChange={e => handleVolumeChange(Number(e.target.value))}
             style={
               {
-                '--pnds-volume-fill': `${Math.round(volumeDisplay)}%`,
+                '--pnds-volume-fill': `${volume}%`,
               } as CSSProperties
             }
             className="pnds-focus-ring pnds-volume-slider h-7 w-full rounded-full disabled:opacity-35"
@@ -692,8 +674,16 @@ export function SettingsCard({
                 : 'text-(--pnds-text)/30'
             )}
           >
-            {Math.round(volumeDisplay)}
+            {gain === null ? '—' : volume}
           </span>
+          {volumeStatus && volumeEnabled && (
+            <span
+              role="status"
+              className="text-[11px] text-(--pnds-text-secondary)"
+            >
+              {volumeStatus}
+            </span>
+          )}
         </div>
       )}
     </div>

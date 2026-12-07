@@ -157,16 +157,14 @@ it('preserves pending drafts and editor history while switching documents, and r
     </>
   )
   await createTextFile(user)
-  await user.type(
-    screen.getByRole('textbox', { name: 'Document name' }),
-    'First.js{Enter}'
-  )
+  await user.click(screen.getByRole('textbox', { name: 'Document name' }))
+  await user.paste('First.js')
+  await user.keyboard('{Enter}')
   editText(await findEditorWithText(''), 'first draft')
   await createTextFile(user)
-  await user.type(
-    screen.getByRole('textbox', { name: 'Document name' }),
-    'Second.md{Enter}'
-  )
+  await user.click(screen.getByRole('textbox', { name: 'Document name' }))
+  await user.paste('Second.md')
+  await user.keyboard('{Enter}')
   editText(await findEditorWithText(''), 'second draft')
   await user.click(screen.getByRole('button', { name: 'First.js' }))
   const editor = await findEditorWithText('first draft')
@@ -657,9 +655,14 @@ it('starts audio only on Play, uses the applied Internal device, and stops on le
     status: 'ok',
     data: [track],
   })
+  const playing = { positionMs: 0, durationMs: 1_000, playing: true }
   vi.mocked(commands.startPendingAudioPreview).mockResolvedValue({
     status: 'ok',
-    data: { positionMs: 0, durationMs: 1_000, playing: true },
+    data: playing,
+  })
+  vi.mocked(commands.controlPendingAudioPreview).mockResolvedValue({
+    status: 'ok',
+    data: playing,
   })
   const user = userEvent.setup()
   render(<CreationView />)
@@ -692,6 +695,11 @@ it('starts audio only on Play, uses the applied Internal device, and stops on le
     0,
     0.75
   )
+  await waitFor(() =>
+    expect(commands.controlPendingAudioPreview).toHaveBeenCalledWith(preview, {
+      action: 'status',
+    })
+  )
   expect(
     await within(audition).findByRole('button', { name: 'Pause' })
   ).toBeVisible()
@@ -719,6 +727,41 @@ it('starts audio only on Play, uses the applied Internal device, and stops on le
     expect(commands.stopPendingAudioPreview).toHaveBeenCalledWith(restarted[3])
   )
 })
+
+it.each([
+  ['Sample.AIF', 'audio/aiff', 'AIFF'],
+  ['Sample.flac', 'audio/flac', 'FLAC'],
+  ['Recording.m4a', 'audio/mp4', 'M4A'],
+])(
+  'shows the audio format for %s in the list and audition',
+  async (name, mime, format) => {
+    vi.mocked(commands.listCreationPendingMedia).mockResolvedValue({
+      status: 'ok',
+      data: [
+        {
+          id: 'track',
+          name,
+          mime,
+          version: 'v1',
+          size: 3000,
+          durationMs: 2000,
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    render(<CreationView />)
+    const resources = within(
+      screen.getByRole('region', { name: 'Creation resources' })
+    )
+    const resource = await resources.findByRole('button', { name })
+    expect(resource).toHaveTextContent(`${format} ·`)
+    await user.click(resource)
+    const audition = await screen.findByRole('region', {
+      name: 'Audio audition',
+    })
+    expect(audition).toHaveTextContent(`${format} ·`)
+  }
+)
 
 it('seeks and adjusts audition gain independently, then reports a disconnected output', async () => {
   const base = await commands.getSessionState()

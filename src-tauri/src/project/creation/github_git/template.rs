@@ -1,5 +1,6 @@
 use super::*;
-use crate::github_auth::{GithubRepository, OFFICIAL_TEMPLATE_REPOSITORY};
+use crate::github_auth::{official_template_repository, GithubRepository};
+use crate::types::AudioMode;
 use git2::{ObjectType, Remote};
 
 const MARKER: &str = "docs/template-source.json";
@@ -23,10 +24,12 @@ pub(crate) enum GithubTemplateVerification {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TemplateSource {
     template: String,
     version: String,
     source: Option<String>,
+    audio_mode: Option<AudioMode>,
 }
 
 enum CommittedJson<T> {
@@ -52,8 +55,16 @@ impl GithubGitContext {
     }
 
     pub(crate) fn can_verify_template(&self, expected_head: &str) -> Result<bool, CreationError> {
+        self.blank_template_mode(expected_head)
+            .map(|mode| mode.is_some())
+    }
+
+    pub(crate) fn blank_template_mode(
+        &self,
+        expected_head: &str,
+    ) -> Result<Option<AudioMode>, CreationError> {
         let Some(repo) = self.repository()? else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut id = parse_oid(expected_head)?;
         let mut budget = native_git::GitReadBudget::default();
@@ -62,23 +73,24 @@ impl GithubGitContext {
         loop {
             let commit = match budget.commit(&repo, id) {
                 Ok(commit) => commit,
-                Err(error) if error.code == CreationErrorCode::TooLarge => return Ok(false),
+                Err(error) if error.code == CreationErrorCode::TooLarge => return Ok(None),
                 Err(error) => return Err(error),
             };
             if commit.parent_count() == 0 {
                 match budget.tree(&repo, commit.tree_id()) {
                     Ok(()) => (),
-                    Err(error) if error.code == CreationErrorCode::TooLarge => return Ok(false),
+                    Err(error) if error.code == CreationErrorCode::TooLarge => return Ok(None),
                     Err(error) => return Err(error),
                 }
                 let tree = commit.tree().map_err(local_git::git_error)?;
                 let CommittedJson::Parsed(source) =
                     committed_json::<TemplateSource>(&repo, &tree, MARKER)?
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
-                return Ok(source.template == "Blank"
-                    && source.source.as_deref() == Some(APP_BLANK_SOURCE));
+                return Ok((source.template == "Blank"
+                    && source.source.as_deref() == Some(APP_BLANK_SOURCE))
+                .then_some(source.audio_mode.unwrap_or(AudioMode::Internal)));
             }
             id = commit.parent_id(0).map_err(local_git::git_error)?;
         }
@@ -99,12 +111,14 @@ impl GithubGitContext {
         repository: &GithubRepository,
         token: &str,
         local_branch: Option<&str>,
+        mode: AudioMode,
     ) -> Result<GithubTemplateVerification, CreationError> {
         let verification = verify_template_repository(
             local_branch,
             &repository.default_branch,
             (&github_url(&repository.full_name)?, Some(token)),
-            &github_url(OFFICIAL_TEMPLATE_REPOSITORY)?,
+            &github_url(official_template_repository(mode))?,
+            mode,
         )?;
         blank::check_directory_identity(&self.root, &self.directory)?;
         Ok(verification)
@@ -185,10 +199,11 @@ fn committed_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-fn version_tag(version: &str) -> Option<String> {
+fn version_tag(version: &str, mode: Option<AudioMode>) -> Option<String> {
     let core = version.split(['-', '+']).next()?;
     let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let tag = format!("refs/tags/pnds-blank-v{version}");
+    let tag_name = blank::github_snapshot_tag(version, mode);
+    let tag = format!("refs/tags/{tag_name}");
     (version.len() <= 80
         && core.split('.').count() == 3
         && core.split('.').all(number)
@@ -227,6 +242,7 @@ fn verify_template_repository(
     default_branch: &str,
     target: (&str, Option<&str>),
     official_url: &str,
+    mode: AudioMode,
 ) -> Result<GithubTemplateVerification, CreationError> {
     use GithubTemplateVerification::*;
     if local_branch != Some(default_branch) {
@@ -267,9 +283,12 @@ fn verify_template_repository(
         CommittedJson::Parsed(marker) if marker.template == "Blank" => marker,
         CommittedJson::Parsed(_) => return Ok(SnapshotMismatch),
     };
-    let Some(tag_ref) = version_tag(&marker.version) else {
+    let Some(tag_ref) = version_tag(&marker.version, marker.audio_mode) else {
         return Ok(SnapshotMismatch);
     };
+    if marker.audio_mode.unwrap_or(AudioMode::Internal) != mode {
+        return Ok(NotOfficialTemplate);
+    }
     let mut official = repo
         .remote_anonymous(official_url)
         .map_err(transport_error)?;

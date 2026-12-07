@@ -11,6 +11,7 @@ fn options(parent: &Path) -> NewProjectOptions {
         author: "Composer".into(),
         description: "My score".into(),
         locale: "en".into(),
+        audio_mode: None,
         git_name: None,
         git_email: None,
     }

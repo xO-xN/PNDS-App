@@ -1,5 +1,9 @@
 # 独立 HTML 交互原型
 
+2026-11-22：[Brutal 配色核对](../prototypes/brutal-colors-study.html)的 A「加浓金黄」已获确认并接入 App。用户要求底栏与侧栏同色，演出和创作均共用金黄 `#FFC21C`，主要运行按钮使用橘红 `#FF7136`。原版保留评审时的 `#F3D77A` 侧栏与 `#F2D787` 底栏，A 读取 App 主题变量。原型可查看演出、创作与设置，支持 `variant=current|A|B|C`、`scene=performance|creation|settings` 和 `compare=0|1`。窗口和控件为视觉样本。[正式主题规则](./ui-patterns.md#color-themes)
+
+2026-11-18：Stage 暗场配色原型的 A「石墨灰」获用户确认并接入 App。HTML 用同一套演出作品简介与创作编辑器样本呈现接入前的原版与三个方案。可切换方案、与原版并排，查看工作区、选区、强调色与状态色。直接在浏览器打开，支持 `variant=current|A|B|C`、`scene=performance|creation`、`compare=1` 和 `lang=zh-CN|en`。双语源是 `locales/prototype-stage-colors.json`，由 `npm run prototype:locales` 内嵌。[配色原型](../prototypes/stage-colors-study.html) · [主题色板](./ui-patterns.md#color-themes)
+
 2026-11-17：[内置终端配色](../prototypes/terminal-colors-study.html)的 C 已获用户确认并授权接入，正式创建时配色与当前终端库的会话内换色限制见[工程终端](./project-terminal.md#终端配色-c2026-11-17)。Stage 使用深绿灰底／柔白字；Pond、Sand、Brutal 保留既定浅底。每主题完整提供与 `ghostty-web` 的 `ITheme` 同名的 22 个颜色角色：背景、正文、光标与光标文字、选区与选区文字、16 色 ANSI。ANSI 保留熟悉的红／绿／黄／蓝／紫／青，按底色调整明度，不把全部输出色替换成 App 强调色。A／B 保留作基底反差对照，其余颜色与 C 相同，所有 Stage 方案均为深底浅字。
 
 默认“16 色与阅读状态”展示普通／明亮色、暗淡文字、ANSI 黑白背景组合、反色、选区及带字光标；可切换命令输出、代码差异、长篇阅读与 256 色／RGB 参考。每主题下方展开“终端颜色”可调整全部色槽，切换主题、方案、语言或样例保留当前内存色值，方案切换保留阅读位置；还原仅重置当前方案。256 色参考的前 16 色随主题改变，16–255 色立方与灰阶、RGB 参考保留显式色值。
@@ -258,3 +262,31 @@ Git 页的左栏明确切换为对比文件范围（仅变更 / 全部），单�
 
 底栏的两项明确调整已单独接入 App：运输区按内容占宽，音量取消两侧竖线和
 多余内边距，运行与音频行为不变。
+
+## VCV Rack 同机控制原型
+
+[测试工程和安装说明](../../examples/rack-bridge-prototype/score/README.md)适用于 Apple Silicon 和 Rack 2.6.6。发行目录包含 Rack 插件、已接线的回环 patch 和 PNDS CLI 打包的 External 作品。工作台可直接打开 score 目录编辑声明。
+
+工程的 [bridge.mjs](../../examples/rack-bridge-prototype/score/bridge.mjs) 可复制到其他 External 工程。使用应用共享的确切版本 osc-min 2.1.2，或随工程携带该依赖。入口调用 `openBridge({project, target, ports})`，传入 manifest ID、`PNDS_OSC_TARGET` 和项目声明。`set(id, value)` 设置 CV 电压或 Gate，每次设置 Trigger 增加一次事件。`state()` 返回 Rack 输入及连接状态，`configure(ports)` 应用新声明，关停时等待 `close()`。
+
+工程默认每 25 ms 将声明与状态发到本机 UDP 3333，`setRate(100)` 将周期调为 10 ms，`setRate(40)` 恢复默认。生成连续曲线时用 `stageCV(id, volts)` 保存该插孔的最新值，下一帧会携带它。手动调用 `set`、Gate 和 Trigger 仍立即发帧。Rack 向实际源端口回传当前输入。`state().returnHz` 以单调时钟统计最近约一秒内收到的有效回包，包含即时操作帧，预热和断连时为空。每个方向以运行身份、递增序号和 Trigger 累计次数处理重发。首次连接以当前计数为基线。连续量和 Gate 报告最新状态，Rack 输入窄脉冲应选择 Trigger。一次状态更新最多补 32 个触发。
+
+面板点击 Gate 时立即更新按钮。页面用已完成控制请求的计数识别与写入重叠的状态查询，只用新鲜回包校准控件，避免旧状态让下一次点击重复发出同一电平。Held 和 Hits 独立显示 Rack 的回传。
+
+WebKit 会跟踪鼠标按下时命中的文字节点。50 ms 轮询若反复替换 Gate 按钮的文字节点，即使标签相同，也可能在松开时丢失点击。面板只在状态变化时就地更新文字，原生鼠标回归测试覆盖按下与松开之间跨过多次读回的情况。
+
+Level 推子步进 0.01 V，旁边的数值输入步进 0.001 V。页面只合并连续排队且尚未提交的 Level 数值，Gate、Trigger 和模式切换保留发送顺序。监看页面每次读回后等 50 ms 再刷新，返回电压显示四位小数，以便分辨经 50% VCA 后的 0.0005 V 变化。桥接包传递原始浮点电压。
+
+回环测试在两个速率下分别生成两秒斜坡，同时记录每秒有效回包和 VCA 返回的不同电压数。Bridge 与 VCA 组成的示例没有主时钟模块，Rack 2.6.6 的后备线程每批处理约 1/60 秒的采样点，相邻网络帧可能读到同一批的末值。[Rack 引擎实现](https://github.com/VCVRack/Rack/blob/v2.6.6/src/engine/Engine.cpp#L1307-L1320)
+
+Rack 在 .vcv 中保存槽位对应的信号 ID、类型与标签。改名或重排沿用原槽。移除信号会保留其槽位与线缆，恢复同一声明可继续使用。新增信号只占尚未分配的同方向槽，容量耗尽时工程页面列出未分配的 ID。首次配对后，其他工程 ID 的报文不接管该模块。收发与 JSON 解析在独立线程运行。DSP 线程按采样检测边沿、产生 1 ms 脉冲，并通过原子变量交换控制状态。
+
+在 examples/rack-bridge-prototype 下运行以下命令。构建需要与本机 Rack 匹配的 Mac ARM64 SDK、zstd、Xcode 命令行工具和已安装的 PNDS CLI。回环测试从生成的 .pnds 解包，使用随 App 的 Node 和真实 Rack 窗口，在临时用户目录核对 50% VCA、Gate、Trigger、主音量和五根线缆的离线恢复。
+
+```sh
+RACK_DIR=/path/to/Rack-SDK python3 build.py
+python3 tests/roundtrip.py
+python3 tests/roundtrip.py --pair-control
+```
+
+`--pair-control` 在未配对模块上激活 Rack 原生连接参数，检查作品分配三对、再扩为四对插孔。`--pair` 则等待手动点击面板按钮。运行测试前退出正在占用这三个端口的演出。

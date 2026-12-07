@@ -1,4 +1,4 @@
-//! Created Classic runs through the same public Host and private Client boundary.
+//! Created Classic runs on its direct browser and native score paths.
 use super::*;
 
 fn create_classic(parent: &Path) -> PathBuf {
@@ -13,6 +13,7 @@ fn create_classic(parent: &Path) -> PathBuf {
                 author: String::new(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },
@@ -27,7 +28,7 @@ fn create_classic(parent: &Path) -> PathBuf {
 }
 
 #[tokio::test]
-async fn newly_created_classic_uses_actual_ports_browser_confirmation_and_private_client_source() {
+async fn newly_created_classic_uses_the_applied_port_for_browser_and_native_score() {
     use crate::participation_client::{ClientCoordinator, ClientPhase};
     let projects = tempfile::tempdir().unwrap();
     let root = create_classic(projects.path());
@@ -62,33 +63,8 @@ async fn newly_created_classic_uses_actual_ports_browser_confirmation_and_privat
         busy_port
     );
     let entry = snapshot.client_entry_url.unwrap();
-    let page = agent()
-        .get(&entry)
-        .call()
-        .unwrap()
-        .into_body()
-        .read_to_string()
-        .unwrap();
-    assert!(page.contains("data-state=\"ready\""), "{page}");
-    let action = page
-        .split("action=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let confirmed = agent()
-        .post(format!("{}{action}", entry.trim_end_matches('/')))
-        .send_empty()
-        .unwrap();
-    assert_eq!(confirmed.status(), hyper::StatusCode::SEE_OTHER);
-    let prefix = confirmed
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let browser_url = format!("{}{prefix}", entry.trim_end_matches('/'));
+    let browser_url = manager.public_entry_snapshot().url.unwrap();
+    assert_ne!(entry, browser_url);
     for resource in [
         "",
         "__config.js?proof=classic",
@@ -173,10 +149,10 @@ async fn newly_created_classic_uses_actual_ports_browser_confirmation_and_privat
 
 #[test]
 #[ignore = "opens owned plain WKWebView; actual Classic canvas, resources and transport"]
-fn plain_browser_created_classic_prepares_actual_canvas_and_restores_namespaced_claim() {
+fn plain_browser_created_classic_draws_its_canvas_and_uses_direct_claim() {
     let projects = tempfile::tempdir().unwrap();
     let root = create_classic(projects.path());
-    verify_classic_browser(&root);
+    verify_classic_browser(&root, true);
 }
 
 #[test]
@@ -194,10 +170,10 @@ fn plain_browser_maintained_template_prepares_actual_canvas() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(Path::new(&source).join(relative), target).unwrap();
     }
-    verify_classic_browser(owned.path());
+    verify_classic_browser(owned.path(), false);
 }
 
-fn verify_classic_browser(root: &Path) {
+fn verify_classic_browser(root: &Path, expect_venue: bool) {
     let data = tempfile::tempdir().unwrap();
     let evidence = tempfile::tempdir().unwrap();
     let app = host_app();
@@ -218,28 +194,50 @@ fn verify_classic_browser(root: &Path) {
     let snapshot = wait_finished(&manager);
     assert_eq!(snapshot.status, SessionStatus::Ready, "{snapshot:?}");
     let driver = r#"async function verifyBrowserEntry() {
-        const diagnose=()=>({status:document.querySelector('[data-pnds-status]')?.textContent,frames:[...document.querySelectorAll('iframe')].map(f=>({url:f.src,prepared:f.contentWindow.PNDS_PARTICIPATION?.preparation,failed:f.contentWindow.PNDS_PARTICIPATION?.preparationFailure,canvas:Boolean(f.contentDocument?.querySelector('canvas')),joined:f.contentWindow.eval('typeof client!=="undefined" && client.joined'),connected:f.contentWindow.eval('typeof client!=="undefined" && client.connected'),frames:f.contentWindow.p5?.instance?.frameCount,classes:f.className}))});
-        const wait=async test=>{const until=Date.now()+8000;while(!test()){if(Date.now()>until)throw new Error('Classic page did not become usable: '+JSON.stringify(diagnose()));await new Promise(r=>setTimeout(r,25));}};
-        const form=document.querySelector('form');if(!form)throw new Error('Classic not compatible');form.requestSubmit();
-        await wait(()=>document.querySelector('iframe[data-pnds-current]'));
-        let frame=document.querySelector('iframe[data-pnds-current]'), win=frame.contentWindow;
-        await wait(()=>win.eval('client.joined') && win.document.querySelector('canvas'));
-        // The owned offscreen WK window throttles RAF. Invoke p5's public redraw
-        // to inspect real piece rendering without claiming foreground cadence.
-        await win.p5.instance.redraw(2);
-        const context=win.PNDS_PARTICIPATION, key=context.storageKey(win.PNDS.tokenKey), claim=win.localStorage.getItem(key), id=win.eval('client.myId');
-        if(!claim || context.preparation?.performanceId!==context.performanceId)throw new Error('Missing real preparation or namespaced claim');
-        if(win.localStorage.getItem(win.PNDS.tokenKey)!==null)throw new Error('Unscoped claim written');
-        const pixel=Array.from(win.document.querySelector('canvas').getContext('2d').getImageData(0,0,1,1).data);
-        if(JSON.stringify(pixel)!=='[20,22,28,255]')throw new Error('Classic actual canvas failed to draw: '+JSON.stringify(pixel));
-        const previousDocument=frame.contentDocument;
-        frame.contentWindow.location.reload();
-        await wait(()=>frame.contentDocument!==previousDocument && frame.contentWindow.PNDS_PARTICIPATION?.preparation && frame.contentWindow.eval('typeof client!==\"undefined\" && client.joined'));
-        win=frame.contentWindow;
-        if(win.localStorage.getItem(key)!==claim || win.eval('client.myId')!==id)throw new Error('Classic reload lost its durable project identity');
-        const result={passed:true,project:win.PNDS.projectId,pagePreparation:context.preparation,claimRestored:true,pixel,actualPerformerPort:win.PNDS.performerPort};
-        return result;
+        const deadline = Date.now() + 10000;
+        while (!window.p5?.instance || !document.querySelector('canvas') || !window.eval('typeof client!=="undefined" && client.joined')) {
+          if (Date.now() > deadline) throw new Error('Direct Classic never joined');
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        await window.p5.instance.redraw(2);
+        const claim = localStorage.getItem(window.PNDS.tokenKey);
+        const pixel = Array.from(document.querySelector('canvas').getContext('2d').getImageData(0,0,1,1).data);
+        if (window.PNDS_PARTICIPATION || !claim || JSON.stringify(pixel) !== '[20,22,28,255]') throw new Error('Direct Classic claim or canvas failed');
+        const proof = await fetch('/__pnds/performance');
+        const performanceId = proof.ok ? (await proof.json()).performanceId : null;
+        const venue = performanceId ? window.io('/__pnds/venue', {
+          forceNew: true, query: { pndsPerformanceId: performanceId },
+        }) : null;
+        let point;
+        venue?.on('pnds:venue', ({points}) => { point = points[0]; });
+        const observer = window.io({forceNew: true});
+        let voice;
+        const id = window.eval('client.myId');
+        observer.on(window.PNDS.events.state, state => {
+          voice = state.clients.find(candidate => candidate.id === id);
+        });
+        try {
+          while (!observer.connected || (venue && !point)) {
+            if (Date.now() > deadline) throw new Error('Classic observers did not connect');
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          const initialY = point?.y;
+          if (!window.eval('client.sendControls({amp:0.4,freq:0.25,range:2})')) throw new Error('Classic performer did not send the controls');
+          while (voice?.register !== 2 || voice.amp <= 0 || (venue && point?.y === initialY)) {
+            if (Date.now() > deadline) throw new Error('Direct Classic control was not applied');
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          return {passed: true, project: window.PNDS.projectId, pixel, voice, venueVerified: !!venue};
+        } finally {
+          observer.close();
+          venue?.close();
+        }
     }"#;
-    let mut browser = start_browser(evidence.path(), &snapshot.client_entry_url.unwrap(), driver);
+    let url = manager.public_entry_snapshot().url.unwrap();
+    let mut browser = start_browser(evidence.path(), &url, driver);
     finish_browser(&mut browser, evidence.path());
+    if expect_venue {
+        let result = std::fs::read_to_string(evidence.path().join("browser.stdout")).unwrap();
+        assert!(result.contains("\"venueVerified\":true"), "{result}");
+    }
 }

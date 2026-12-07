@@ -148,6 +148,16 @@ describe('Finder drops in the creation workspace', () => {
     })
   })
 
+  it('opens a package dropped on the workbench as a creation document', async () => {
+    const archive = '/finder/Nights 1.3.PNDS'
+    elementFromPoint.mockReturnValue(document.body)
+
+    await handleFileDrag({ type: 'drop', paths: [archive], position })
+
+    expect(openCreation).toHaveBeenCalledExactlyOnceWith(archive)
+    expect(installAndOpenBundle).not.toHaveBeenCalled()
+  })
+
   it('highlights the inbox and stages valid files even when another file is rejected', async () => {
     const paths = [
       '/finder/unsupported.zip',

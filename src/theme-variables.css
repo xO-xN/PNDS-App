@@ -369,7 +369,7 @@
   --pnds-popover-shadow: 0 8px 24px rgb(53 46 36 / 18%);
 }
 
-/* Stage / 暗场 — charcoal, sage green; low-light performance. */
+/* Stage / 暗场 — graphite surfaces and sage controls for low light. */
 [data-color-theme='stage'] {
   /* New terminal sessions snapshot this palette; live sessions retain theirs. */
   --pnds-terminal-background: #1c2420;
@@ -396,41 +396,41 @@
   --pnds-terminal-bright-white: #f0f3ef;
 
   color-scheme: dark;
-  --pnds-project-selection: #2f3e37;
+  --pnds-project-selection: #303a3b;
   --pnds-project-selection-shadow:
     0 1px 3px rgb(0 0 0 / 35%), 0 2px 8px rgb(0 0 0 / 20%);
   /* Creation A: Host surfaces only; never part of the project theme bridge. */
-  --pnds-creation-shell: #111817;
-  --pnds-creation-nav: #192220;
-  --pnds-creation-toolbar: #222e2a;
-  --pnds-creation-workspace: #26332e;
-  --pnds-creation-aux: #17211e;
-  --pnds-creation-inset: #1d2823;
-  --pnds-creation-raised: #34453d;
-  --pnds-creation-line: #40564b;
-  --pnds-creation-hair: #36483f;
-  --pnds-creation-user: #34483c;
+  --pnds-creation-shell: #191d20;
+  --pnds-creation-nav: #202629;
+  --pnds-creation-toolbar: #252b2e;
+  --pnds-creation-workspace: #292f32;
+  --pnds-creation-aux: #1d2325;
+  --pnds-creation-inset: #1e2427;
+  --pnds-creation-raised: #303a3b;
+  --pnds-creation-line: #424e51;
+  --pnds-creation-hair: #3a4346;
+  --pnds-creation-user: #34403e;
 
   /* Performance A: Host chrome only; keep the score theme bridge unchanged. */
-  --pnds-performance-shell: #111817;
-  --pnds-performance-nav: #192220;
-  --pnds-performance-toolbar: #222e2a;
-  --pnds-performance-workspace: #26332e;
-  --pnds-performance-aux: #17211e;
-  --pnds-performance-inset: #1d2823;
-  --pnds-performance-raised: #34453d;
-  --pnds-performance-line: #40564b;
-  --pnds-performance-hair: #36483f;
-  --pnds-performance-on-action: #e6eee9;
-  --pnds-performance-control-line: #96b6aa;
+  --pnds-performance-shell: #191d20;
+  --pnds-performance-nav: #202629;
+  --pnds-performance-toolbar: #252b2e;
+  --pnds-performance-workspace: #292f32;
+  --pnds-performance-aux: #1d2325;
+  --pnds-performance-inset: #1e2427;
+  --pnds-performance-raised: #303a3b;
+  --pnds-performance-line: #424e51;
+  --pnds-performance-hair: #3a4346;
+  --pnds-performance-on-action: #e3ede8;
+  --pnds-performance-control-line: #a1b4ac;
 
   /* Shared desktop bar and liquid-glass controls in both workspaces. */
-  --pnds-desktop-bar: #1b2722;
-  --pnds-desktop-glass-neutral: #304b3e;
-  --pnds-desktop-glass-action: #365e47;
-  --pnds-desktop-glass-action-hover: #3d674f;
-  --pnds-desktop-glass-ink: #eef8f1;
-  --pnds-desktop-control-line: #b7d0c0;
+  --pnds-desktop-bar: #232b2d;
+  --pnds-desktop-glass-neutral: #303a3b;
+  --pnds-desktop-glass-action: #3a5249;
+  --pnds-desktop-glass-action-hover: #435e53;
+  --pnds-desktop-glass-ink: #e3ede8;
+  --pnds-desktop-control-line: #aec1bc;
   --pnds-desktop-glass-shadow: #000000;
   --pnds-desktop-glass-tint-opacity: 0.02;
   --pnds-desktop-glow-opacity: 0.34;
@@ -444,32 +444,32 @@
   --pnds-desktop-confirm-blue: #b8bfdc;
   --pnds-desktop-confirm-purple: #c8b5d6;
 
-  --pnds-bg: #171b1c;
-  --pnds-sidebar-bg: #1c2222;
-  --pnds-card: #232a29;
-  --pnds-pill: #2c3432;
-  --pnds-pill-hover: #35403b;
-  --pnds-selection: #354d41;
-  --pnds-accent: #a5c8b6;
-  --pnds-accent-hover: #b7d8c6;
-  --pnds-accent-foreground: #15231b;
-  --pnds-accent-text: #b7d8c6;
-  --pnds-text: #e7ece9;
-  --pnds-text-secondary: #adbbb4;
-  --pnds-chat-user: #2c3432;
-  --pnds-chat-user-text: #e7ece9;
-  --pnds-chat-user-muted: #bdcbc4;
+  --pnds-bg: #191d20;
+  --pnds-sidebar-bg: #202629;
+  --pnds-card: #292f32;
+  --pnds-pill: #303a3b;
+  --pnds-pill-hover: #384346;
+  --pnds-selection: #374741;
+  --pnds-accent: #a9c4b8;
+  --pnds-accent-hover: #bcd2c8;
+  --pnds-accent-foreground: #182521;
+  --pnds-accent-text: #b7cec3;
+  --pnds-text: #e7eae8;
+  --pnds-text-secondary: #b4bfbc;
+  --pnds-chat-user: #303a3b;
+  --pnds-chat-user-text: #e7eae8;
+  --pnds-chat-user-muted: #c2ccc8;
   --pnds-chat-user-danger: #ffb7c4;
-  --pnds-border: #46554e;
-  --pnds-input: #7c8f84;
-  --pnds-danger: #f4a3ac;
-  --pnds-danger-hover: #f5b0b7;
+  --pnds-border: #424e51;
+  --pnds-input: #82938f;
+  --pnds-danger: #e5a1aa;
+  --pnds-danger-hover: #efb0b8;
   --pnds-danger-foreground: #31141a;
-  --pnds-warning: #dfbd7d;
-  --pnds-warning-hover: #ebcc93;
+  --pnds-warning: #d5b782;
+  --pnds-warning-hover: #e4c998;
   --pnds-warning-foreground: #2c2211;
-  --pnds-warning-text: #e4c388;
-  --pnds-success: #a5c8b6;
+  --pnds-warning-text: #d9bb86;
+  --pnds-success: #a9c694;
   --pnds-file-system: #a5ccb4;
   --pnds-file-pages: #acbee6;
   --pnds-file-audio: #e1bd80;
@@ -480,16 +480,16 @@
   --pnds-syntax-type: #acbee6;
   --pnds-syntax-function: #7dd3e8;
   --pnds-syntax-property: #f0a3b3;
-  --pnds-syntax-comment: #adbbb4;
-  --pnds-logo-halo: #30483b;
-  --pnds-logo-halo-core: #385646;
-  --pnds-logo-halo-animated: #24372c;
+  --pnds-syntax-comment: #b4bfbc;
+  --pnds-logo-halo: #2b3e38;
+  --pnds-logo-halo-core: #354b42;
+  --pnds-logo-halo-animated: #25332f;
   --pnds-card-shadow: 0 1px 3px rgb(0 0 0 / 35%);
   --pnds-knob-shadow: 0 1px 2px rgb(0 0 0 / 50%), 0 2px 6px rgb(0 0 0 / 40%);
   --pnds-popover-shadow: 0 8px 24px rgb(0 0 0 / 45%);
 }
 
-/* Brutal / 粗野 — v1.5.2 amber/orange/black, with a deeper honey-gold base. */
+/* Brutal / 粗野 — golden Host chrome, orange actions and black ink. */
 [data-color-theme='brutal'] {
   /* New terminal sessions snapshot this palette; live sessions retain theirs. */
   --pnds-terminal-background: #fffcf2;
@@ -521,36 +521,35 @@
   --pnds-project-selection-marker: var(--pnds-accent-text);
   --pnds-project-selection-border: var(--pnds-border);
   --pnds-project-selection-shadow: var(--pnds-card-shadow);
-  /* Creation A: Host surfaces only; never part of the project theme bridge. */
-  --pnds-creation-shell: #e8c95f;
-  --pnds-creation-nav: #f3d77a;
-  --pnds-creation-toolbar: #f8ebbb;
+  /* Host surfaces for the approved gold palette. */
+  --pnds-creation-shell: #f4ac16;
+  --pnds-creation-nav: var(--pnds-performance-nav);
+  --pnds-creation-toolbar: #ffdf76;
   --pnds-creation-workspace: #fffdf6;
-  --pnds-creation-aux: #ebe6d6;
-  --pnds-creation-inset: #f4edd7;
+  --pnds-creation-aux: #f3e3b7;
+  --pnds-creation-inset: #faedc9;
   --pnds-creation-raised: #ffffff;
   --pnds-creation-line: #24231f;
-  --pnds-creation-hair: #d7cda9;
+  --pnds-creation-hair: #cbb66d;
   --pnds-creation-user: #f8e7b5;
 
-  /* Performance A: Host chrome only; keep the score theme bridge unchanged. */
-  --pnds-performance-shell: #e8c95f;
-  --pnds-performance-nav: #f3d77a;
-  --pnds-performance-toolbar: #f8ebbb;
+  --pnds-performance-shell: #f4ac16;
+  --pnds-performance-nav: #ffc21c;
+  --pnds-performance-toolbar: #ffdf76;
   --pnds-performance-workspace: #fffdf6;
-  --pnds-performance-aux: #ebe6d6;
-  --pnds-performance-inset: #f4edd7;
+  --pnds-performance-aux: #f3e3b7;
+  --pnds-performance-inset: #fff0ba;
   --pnds-performance-raised: #ffffff;
   --pnds-performance-line: #24231f;
-  --pnds-performance-hair: #d7cda9;
+  --pnds-performance-hair: #cbb66d;
   --pnds-performance-on-action: #24231f;
   --pnds-performance-control-line: #24231f;
 
-  /* Shared desktop bar and liquid-glass controls in both workspaces. */
-  --pnds-desktop-bar: #f2d787;
-  --pnds-desktop-glass-neutral: #fff3c9;
-  --pnds-desktop-glass-action: #edc158;
-  --pnds-desktop-glass-action-hover: #e6b33f;
+  /* The sidebars and desktop bar share the same gold in both modes. */
+  --pnds-desktop-bar: var(--pnds-performance-nav);
+  --pnds-desktop-glass-neutral: #fff1c8;
+  --pnds-desktop-glass-action: #ff7136;
+  --pnds-desktop-glass-action-hover: #f55a20;
   --pnds-desktop-glass-ink: #24231f;
   --pnds-desktop-control-line: #24231f;
   --pnds-desktop-glass-shadow: #4b3916;
@@ -560,7 +559,7 @@
   --pnds-card: #ffffff;
   --pnds-pill: #ffe58f;
   --pnds-pill-hover: #ffd966;
-  --pnds-selection: #ffedb3;
+  --pnds-selection: #ffdc59;
   --pnds-accent: #ff5722;
   --pnds-accent-hover: #e64a19;
   --pnds-accent-foreground: #000000;

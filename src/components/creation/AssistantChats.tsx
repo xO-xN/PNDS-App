@@ -45,6 +45,10 @@ interface ChatRenaming extends ChatTarget {
   surface: 'header' | 'history'
 }
 
+function normalizeChatSearch(value: string) {
+  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+}
+
 export function AssistantChats({
   identity,
   onFocusComposer,
@@ -76,6 +80,7 @@ export function AssistantChats({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [searchExpanded, setSearchExpanded] = useState(false)
+  const [keepSearchTrigger, setKeepSearchTrigger] = useState(false)
   const [deletion, setDeletion] = useState<ChatTarget | null>(null)
   const [resetOwner, setResetOwner] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -84,9 +89,11 @@ export function AssistantChats({
   const [renameFailed, setRenameFailed] = useState(false)
   const listId = useId()
   const searchId = useId()
+  const searchCountId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const searchTrigger = useRef<HTMLButtonElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const searchFocusRequested = useRef(false)
   const list = useRef<HTMLUListElement>(null)
   const deleteTrigger = useRef<HTMLButtonElement>(null)
   const headerRename = useRef<HTMLButtonElement>(null)
@@ -96,7 +103,10 @@ export function AssistantChats({
   const renameRestoreFocus = useRef(false)
   const focusComposerOnClose = useRef(false)
   useLayoutEffect(() => {
-    if (searchExpanded) search.current?.focus({ preventScroll: true })
+    if (searchExpanded && searchFocusRequested.current) {
+      searchFocusRequested.current = false
+      search.current?.focus({ preventScroll: true })
+    }
   }, [searchExpanded])
   const chats = assistantConversations(messages)
     .reverse()
@@ -127,12 +137,13 @@ export function AssistantChats({
       }
     })
   const activeTitle = chats.find(chat => chat.id === active)
-  const normalizedQuery = query.trim().replace(/\s+/g, ' ').toLocaleLowerCase()
+  const normalizedQuery = normalizeChatSearch(query)
+  const showSearchCount = searchExpanded && normalizedQuery !== ''
   const loadFailed = historyState === 'error'
   const results = loadFailed
     ? []
     : chats.filter(chat =>
-        chat.searchTitle.toLocaleLowerCase().includes(normalizedQuery)
+        normalizeChatSearch(chat.searchTitle).includes(normalizedQuery)
       )
   const historyDisabled =
     owner !== identity ||
@@ -158,6 +169,14 @@ export function AssistantChats({
     messages.length === 0 &&
     input === '' &&
     !Object.hasOwn(conversationTitles, 'original')
+  const activateSearch = () => {
+    if (searchExpanded) search.current?.focus({ preventScroll: true })
+    else {
+      setKeepSearchTrigger(document.activeElement === searchTrigger.current)
+      searchFocusRequested.current = true
+      setSearchExpanded(true)
+    }
+  }
   const focusSearch = () => {
     const target = loadFailed
       ? heading.current
@@ -460,15 +479,30 @@ export function AssistantChats({
             </DialogTitle>
             {!loadFailed && (
               <div
-                className="assistant-chat-history-search"
+                className="assistant-chat-history-search pnds-inline-search"
                 data-expanded={searchExpanded}
+                onClick={event => {
+                  if (searchExpanded && event.target === event.currentTarget)
+                    activateSearch()
+                }}
                 onPointerEnter={event => {
-                  if (event.pointerType === 'mouse' && !renameOpen)
-                    setSearchExpanded(true)
+                  if (event.pointerType !== 'mouse' || renameOpen) return
+                  setKeepSearchTrigger(
+                    document.activeElement === searchTrigger.current
+                  )
+                  setSearchExpanded(true)
+                }}
+                onPointerLeave={event => {
+                  if (
+                    !query.trim() &&
+                    !event.currentTarget.contains(document.activeElement)
+                  ) {
+                    setSearchExpanded(false)
+                    setQuery('')
+                  }
                 }}
                 onBlur={event => {
                   if (
-                    event.nativeEvent.target !== searchTrigger.current &&
                     !query.trim() &&
                     !event.currentTarget.contains(event.relatedTarget)
                   ) {
@@ -480,8 +514,10 @@ export function AssistantChats({
                 <SearchField
                   ref={search}
                   id={searchId}
+                  className="pnds-inline-search-field"
                   size="sm"
                   aria-label={t('assistant.chat.historySearch')}
+                  aria-describedby={showSearchCount ? searchCountId : undefined}
                   placeholder={t('assistant.chat.historySearch')}
                   aria-controls={listId}
                   aria-hidden={!searchExpanded || undefined}
@@ -511,16 +547,28 @@ export function AssistantChats({
                     }
                   }}
                 />
+                {showSearchCount && (
+                  <span
+                    id={searchCountId}
+                    className="pnds-search-count"
+                    role="status"
+                  >
+                    {t('assistant.chat.historyCount', {
+                      count: results.length,
+                    })}
+                  </span>
+                )}
                 <button
                   ref={searchTrigger}
                   type="button"
-                  className="assistant-chat-history-search-trigger pnds-focus-ring"
+                  className="pnds-inline-search-trigger pnds-focus-ring"
                   aria-label={t('assistant.chat.historySearch')}
                   aria-expanded={searchExpanded}
                   aria-controls={searchId}
-                  hidden={searchExpanded}
+                  hidden={searchExpanded && !keepSearchTrigger}
                   disabled={renameOpen}
-                  onClick={() => setSearchExpanded(true)}
+                  onBlur={() => setKeepSearchTrigger(false)}
+                  onClick={activateSearch}
                 />
               </div>
             )}
@@ -658,8 +706,8 @@ export function AssistantChats({
               </li>
             )}
           </ul>
-          <footer className="assistant-chat-history-footer">
-            {loadFailed ? (
+          {loadFailed && (
+            <footer className="assistant-chat-history-footer">
               <AlertDialog
                 open={resetOwner === identity && owner === identity}
                 onOpenChange={next => setResetOwner(next ? identity : null)}
@@ -715,12 +763,8 @@ export function AssistantChats({
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
-            ) : (
-              <span>
-                {t('assistant.chat.historyCount', { count: results.length })}
-              </span>
-            )}
-          </footer>
+            </footer>
+          )}
         </DialogContent>
       </Dialog>
       <AlertDialog

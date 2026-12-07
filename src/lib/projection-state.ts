@@ -7,8 +7,8 @@
  * Content (#129 was the tracer bullet — a ready session projected the
  * monitor directly; #130 re-gates it):
  *
- * - monitor — gate OPEN on a ready session with address facts: the
- *   venue screen shows the same page the main window shows;
+ * - venue — an opted-in audience page with a run-scoped readiness gate;
+ * - monitor — the original Host projection for projects without a venue page;
  * - 简介 / intro — a session is on stage (loading or ready) but the
  *   gate is CLOSED: the project's README (or its name card) holds the
  *   audience until the conductor 开演s. Shown from the Starting phase
@@ -25,11 +25,81 @@
  */
 import type { SessionSnapshot } from '@/lib/tauri-bindings'
 
-/** What the projection window renders. */
+interface ProjectionIntro {
+  kind: 'intro'
+  projectPath: string
+  projectName: string | null
+  remote?: ClientProjectionSource
+}
+
+export interface ProjectionVenueContent {
+  kind: 'venue'
+  url: string
+  performanceId: string
+  venueRun: string
+  intro: ProjectionIntro
+}
+
+/** What the projection window renders or prepares. */
 export type ProjectionContent =
   | { kind: 'standby' }
-  | { kind: 'intro'; projectPath: string; projectName: string | null }
+  | ProjectionIntro
   | { kind: 'monitor'; host: string; port: number; generation?: string }
+  | ProjectionVenueContent
+
+export interface ClientProjectionSource {
+  key: string
+  performanceId: string
+  projectName: string
+  venueUrl: string | null
+  readme: string | null
+  cover: string | null
+}
+
+export interface ProjectionInvitation {
+  url: string
+  dataUrl: string
+}
+
+export interface ProjectionWindowState {
+  publisherStartedAt: number
+  revision: number
+  role: 'host' | 'client' | null
+  source: ClientProjectionSource | null
+  venueRun: string | null
+  hostPerformanceId?: string
+  invitation: ProjectionInvitation | null
+}
+
+export type ProjectionVenuePhase = 'preparing' | 'ready' | 'failed'
+
+export type ProjectionVenueUpdate = { venueRun: string } & (
+  | { connected: boolean }
+  | { phase: 'ready' | 'failed' }
+)
+
+export function clientProjectionContent(
+  source: ClientProjectionSource | null,
+  venueRun: string | null
+): ProjectionContent {
+  if (!source) return { kind: 'standby' }
+  const intro: ProjectionIntro = {
+    kind: 'intro',
+    projectPath: '',
+    projectName: source.projectName,
+    remote: source,
+  }
+  if (venueRun && source.venueUrl) {
+    return {
+      kind: 'venue',
+      url: source.venueUrl,
+      performanceId: source.performanceId,
+      venueRun,
+      intro,
+    }
+  }
+  return intro
+}
 
 /**
  * The projection content for a snapshot. `null` (the page booted, the
@@ -37,50 +107,52 @@ export type ProjectionContent =
  * stays hidden until its first snapshot lands anyway (#51 reveal).
  */
 export function projectionContent(
-  snapshot: SessionSnapshot | null
+  snapshot: SessionSnapshot | null,
+  hostVenue?: Pick<ProjectionWindowState, 'venueRun' | 'hostPerformanceId'>
 ): ProjectionContent {
-  if (snapshot === null) return { kind: 'standby' }
-  if (snapshot.status === 'starting') {
-    // The starting snapshot already carries the project path — the
-    // README read begins while the engine loads, and the gate is
-    // reset in the same breath (reset_run_state).
+  if (
+    !snapshot ||
+    (snapshot.status !== 'starting' && snapshot.status !== 'ready')
+  ) {
+    return { kind: 'standby' }
+  }
+  const intro: ProjectionIntro = {
+    kind: 'intro',
+    projectPath: snapshot.projectPath ?? '',
+    projectName: snapshot.projectName,
+  }
+  if (snapshot.status !== 'ready' || !snapshot.projectionStarted) return intro
+  if (snapshot.projectionVenue) {
+    const { url, performanceId } = snapshot.projectionVenue
+    if (!hostVenue?.venueRun || hostVenue.hostPerformanceId !== performanceId)
+      return intro
     return {
-      kind: 'intro',
-      projectPath: snapshot.projectPath ?? '',
-      projectName: snapshot.projectName,
+      kind: 'venue',
+      url,
+      performanceId,
+      venueRun: hostVenue.venueRun,
+      intro,
     }
   }
-  if (snapshot.status === 'ready') {
-    if (!snapshot.projectionStarted) {
-      return {
-        kind: 'intro',
-        projectPath: snapshot.projectPath ?? '',
-        projectName: snapshot.projectName,
-      }
-    }
-    // #130: gate open — but a ready session without address facts
-    // falls back to the intro: a session IS running; 「无演出」 would be
-    // a lie, and a malformed URL is worse.
-    const host = snapshot.hostAddress ?? snapshot.lanIp ?? null
-    const port = snapshot.health?.scoreServer?.monitorPort ?? null
-    if (host === null || port === null || port <= 0) {
-      return {
-        kind: 'intro',
-        projectPath: snapshot.projectPath ?? '',
-        projectName: snapshot.projectName,
-      }
-    }
-    return {
-      kind: 'monitor',
-      host,
-      port,
-      ...(snapshot.runtimeGeneration
-        ? { generation: snapshot.runtimeGeneration }
-        : {}),
-    }
+  const host = snapshot.hostAddress ?? snapshot.lanIp
+  const port = snapshot.health?.scoreServer?.monitorPort
+  if (!host || !port || port <= 0) return intro
+  return {
+    kind: 'monitor',
+    host,
+    port,
+    ...(snapshot.runtimeGeneration
+      ? { generation: snapshot.runtimeGeneration }
+      : {}),
   }
-  // idle / stopping / error — nothing on stage.
-  return { kind: 'standby' }
+}
+
+export function projectionActionLabel(
+  started: boolean,
+  phase: ProjectionVenuePhase | undefined
+) {
+  if (phase === 'failed') return 'projection.retryAction'
+  return started ? 'projection.withdrawAction' : 'projection.startAction'
 }
 
 /**
@@ -94,8 +166,10 @@ export function projectionContentKey(content: ProjectionContent): string {
   switch (content.kind) {
     case 'monitor':
       return `monitor:${content.host}:${content.port}${content.generation ? `:${content.generation}` : ''}`
+    case 'venue':
+      return `venue:${content.venueRun}:${content.url}`
     case 'intro':
-      return `intro:${content.projectPath}`
+      return `intro:${content.remote?.key ?? content.projectPath}`
     default:
       return 'standby'
   }

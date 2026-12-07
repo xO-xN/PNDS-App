@@ -1,6 +1,7 @@
 //! App-owned participation lifecycle. Musical messages remain project-owned.
 use crate::controller_mapping::ControllerScope;
 use crate::lan_discovery::LanNodeRole;
+use crate::participation_host::{ENTRY_BUSY_HEADER, ENTRY_BUSY_RETRY_SECONDS, PROTOCOL_VERSION};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -22,6 +23,12 @@ pub struct ClientPerformance {
     pub performance_id: String,
     pub project_name: String,
     pub performer_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub native_performer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub venue_url: Option<String>,
     pub supports_performer_url: bool,
 }
 
@@ -161,6 +168,7 @@ pub struct ClientCoordinator {
 #[derive(Default)]
 struct ClientState {
     epoch: u32,
+    poll_request: u64,
     page_epoch: u32,
     committing: bool,
     handoff_failed: bool,
@@ -223,6 +231,10 @@ impl ClientCoordinator {
     }
     pub fn snapshot(&self) -> ClientSnapshot {
         self.inner.lock().unwrap().public_snapshot()
+    }
+
+    fn is_current_epoch(&self, epoch: u32) -> bool {
+        self.inner.lock().unwrap().epoch == epoch
     }
     pub(crate) fn view_target(&self) -> Option<ClientPageTarget> {
         let state = self.inner.lock().unwrap();
@@ -291,7 +303,8 @@ impl ClientCoordinator {
             state.epoch
         };
         self.publish();
-        let result = fetch_host(&normalized, target).await;
+        let result =
+            fetch_host_for_entry(&normalized, target, || self.is_current_epoch(epoch)).await;
         {
             let mut state = self.inner.lock().unwrap();
             if state.epoch != epoch {
@@ -343,7 +356,8 @@ impl ClientCoordinator {
             (state.epoch, address, target, host)
         };
         self.publish();
-        let latest = fetch_host(&address, target).await;
+        let latest =
+            verify_entry_result(fetch_host(&address, target).await, &confirmed, target).await;
         {
             let mut state = self.inner.lock().unwrap();
             if state.epoch != epoch {
@@ -356,8 +370,8 @@ impl ClientCoordinator {
     }
     /// Discovery may revoke network admission, never ownership of a loaded document.
     pub async fn poll(&self) -> ClientSnapshot {
-        let current = {
-            let state = self.inner.lock().unwrap();
+        let (epoch, poll_request, address, target) = {
+            let mut state = self.inner.lock().unwrap();
             if matches!(
                 state.snapshot.phase,
                 ClientPhase::Idle
@@ -368,15 +382,17 @@ impl ClientCoordinator {
             ) {
                 return state.public_snapshot();
             }
-            let (Some(address), Some(target)) = (&state.snapshot.address, state.target) else {
+            let (Some(address), Some(target)) = (state.snapshot.address.clone(), state.target)
+            else {
                 return state.public_snapshot();
             };
-            (state.epoch, address.clone(), target)
+            state.poll_request = state.poll_request.wrapping_add(1);
+            (state.epoch, state.poll_request, address, target)
         };
-        let result = fetch_host(&current.1, current.2).await;
+        let result = fetch_host(&address, target).await;
         {
             let mut state = self.inner.lock().unwrap();
-            if state.epoch != current.0 {
+            if state.epoch != epoch || state.poll_request != poll_request {
                 return state.public_snapshot();
             }
             match result {
@@ -404,13 +420,14 @@ impl ClientCoordinator {
                     state.snapshot.host = Some(host);
                     state.snapshot.error = None;
                 }
+                Err(HostReadError::Busy) => return state.public_snapshot(),
                 Err(error) => {
-                    if let Some(proxy) = &state.proxy {
-                        proxy.set_admission(false);
-                    }
-                    state.snapshot.phase = match &error {
-                        HostReadError::Unavailable(_) => ClientPhase::Disconnected,
-                        HostReadError::Rejected(_) => ClientPhase::Error,
+                    // A control-plane failure is not evidence that the bound score
+                    // listener changed; keep its existing run-scoped admission.
+                    state.snapshot.phase = if matches!(&error, HostReadError::Rejected(_)) {
+                        ClientPhase::Error
+                    } else {
+                        ClientPhase::Disconnected
                     };
                     state.snapshot.error = Some(error.to_string().into());
                 }
@@ -572,7 +589,8 @@ impl ClientCoordinator {
             state.snapshot.revision = state.snapshot.revision.wrapping_add(1);
         }
         self.publish();
-        let latest = fetch_host(&address, target).await;
+        let latest = fetch_host_for_entry(&address, target, || self.is_current_epoch(epoch)).await;
+        let latest = verify_entry_result(latest, &confirmed, target).await;
         {
             let mut state = self.inner.lock().unwrap();
             if state.epoch != epoch {
@@ -653,7 +671,9 @@ fn same_context(a: &ClientHostInfo, b: &ClientHostInfo) -> bool {
             .as_ref()
             .zip(b.performance.as_ref())
             .is_some_and(|(a, b)| {
-                a.project_id == b.project_id && a.performance_id == b.performance_id
+                a.project_id == b.project_id
+                    && a.performance_id == b.performance_id
+                    && a.native_performer_url == b.native_performer_url
             })
 }
 fn parse_address(address: &str) -> Result<(String, SocketAddr), String> {
@@ -695,11 +715,13 @@ fn parse_address(address: &str) -> Result<(String, SocketAddr), String> {
 enum HostReadError {
     Unavailable(String),
     Rejected(String),
+    Busy,
 }
 impl std::fmt::Display for HostReadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(error) | Self::Rejected(error) => formatter.write_str(error),
+            Self::Busy => formatter.write_str("participation.errors.entryBusy"),
         }
     }
 }
@@ -732,6 +754,14 @@ async fn fetch_host(address: &str, target: SocketAddr) -> Result<ClientHostInfo,
             HostReadError::Unavailable(format!("participation.errors.unavailable: {error}"))
         })?;
     let status = response.status();
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        && response
+            .headers()
+            .get(ENTRY_BUSY_HEADER)
+            .is_some_and(|value| value == "1")
+    {
+        return Err(HostReadError::Busy);
+    }
     if status != reqwest::StatusCode::OK {
         let detail = format!("GET {METADATA_PATH} returned HTTP {status}");
         return Err(
@@ -756,7 +786,186 @@ async fn fetch_host(address: &str, target: SocketAddr) -> Result<ClientHostInfo,
         }
         bytes.extend_from_slice(&chunk);
     }
-    parse_host_metadata(&bytes).map_err(HostReadError::Rejected)
+    let host = parse_host_metadata(&bytes).map_err(HostReadError::Rejected)?;
+    if let Some(performance) = host.performance.as_ref() {
+        check_direct_urls(performance, target).map_err(HostReadError::Rejected)?;
+    }
+    Ok(host)
+}
+
+fn direct_score_target(
+    performance: &ClientPerformance,
+    control: SocketAddr,
+) -> Result<SocketAddr, String> {
+    let address = performance
+        .native_performer_url
+        .as_deref()
+        .ok_or("participation.errors.adaptation")?;
+    let (_, direct) = parse_address(address)?;
+    if direct.ip() != control.ip() {
+        return Err(
+            "participation.errors.invalidMetadata: score listener is on a different Host address"
+                .into(),
+        );
+    }
+    Ok(direct)
+}
+
+fn check_direct_urls(performance: &ClientPerformance, control: SocketAddr) -> Result<(), String> {
+    if !performance.performer_url.is_empty() {
+        let invitation = reqwest::Url::parse(&performance.performer_url)
+            .map_err(|_| "participation.errors.invalidMetadata: invalid performer URL")?;
+        if !matches!(invitation.scheme(), "http" | "https")
+            || invitation.host().is_none()
+            || !invitation.username().is_empty()
+            || invitation.password().is_some()
+        {
+            return Err("participation.errors.invalidMetadata: invalid performer URL".into());
+        }
+    }
+    if performance.native_performer_url.is_some() {
+        direct_score_target(performance, control)?;
+    }
+    if let Some(url) = &performance.venue_url {
+        let venue = reqwest::Url::parse(url)
+            .map_err(|_| "participation.errors.invalidMetadata: invalid venue URL")?;
+        let origin = venue
+            .join("/")
+            .map_err(|_| "participation.errors.invalidMetadata: invalid venue URL")?;
+        let (_, direct) = parse_address(origin.as_str())?;
+        if direct.ip() != control.ip()
+            || venue.path() != "/__pnds/venue"
+            || venue.query().is_some()
+            || venue.fragment().is_some()
+            || !venue.username().is_empty()
+            || venue.password().is_some()
+        {
+            return Err("participation.errors.invalidMetadata: invalid venue URL".into());
+        }
+    }
+    Ok(())
+}
+
+/// Verify the real performer listener before creating or committing a native
+/// page. Keeping the same ID in its request headers protects later reconnects.
+async fn verify_direct_score(
+    host: &ClientHostInfo,
+    control: SocketAddr,
+) -> Result<(), HostReadError> {
+    let performance = host
+        .performance
+        .as_ref()
+        .ok_or_else(|| HostReadError::Rejected("participation.errors.ended".into()))?;
+    let target = direct_score_target(performance, control).map_err(HostReadError::Rejected)?;
+    let address = format!("http://{target}/");
+    let mut response = participation_http_client(&address, target)?
+        .get(format!("{address}__pnds/performance"))
+        .header("x-pnds-performance-id", &performance.performance_id)
+        .send()
+        .await
+        .map_err(|error| {
+            HostReadError::Unavailable(format!("participation.errors.unavailable: {error}"))
+        })?;
+    match response.status() {
+        reqwest::StatusCode::OK => {}
+        reqwest::StatusCode::CONFLICT | reqwest::StatusCode::GONE => {
+            return Err(HostReadError::Rejected(
+                "participation.errors.changed".into(),
+            ));
+        }
+        status if status.is_server_error() => {
+            return Err(HostReadError::Unavailable(format!(
+                "participation.errors.unavailable: project verification returned HTTP {status}"
+            )));
+        }
+        _ => {
+            return Err(HostReadError::Rejected(
+                "participation.errors.adaptation".into(),
+            ))
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        HostReadError::Unavailable(format!("participation.errors.unavailable: {error}"))
+    })? {
+        if bytes.len() + chunk.len() > 4096 {
+            return Err(HostReadError::Rejected(
+                "participation.errors.adaptation".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PerformanceProof {
+        performance_id: String,
+    }
+    let proof: PerformanceProof = serde_json::from_slice(&bytes)
+        .map_err(|_| HostReadError::Rejected("participation.errors.adaptation".into()))?;
+    if proof.performance_id != performance.performance_id {
+        return Err(HostReadError::Rejected(
+            "participation.errors.changed".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn verify_entry_result(
+    latest: Result<ClientHostInfo, HostReadError>,
+    expected: &ClientHostInfo,
+    target: SocketAddr,
+) -> Result<ClientHostInfo, HostReadError> {
+    let host = latest?;
+    if same_context(expected, &host) {
+        verify_direct_score(&host, target).await?;
+    }
+    Ok(host)
+}
+
+async fn fetch_host_for_entry(
+    address: &str,
+    target: SocketAddr,
+    current: impl Fn() -> bool,
+) -> Result<ClientHostInfo, HostReadError> {
+    let first = fetch_host(address, target).await;
+    let delay = match &first {
+        Err(HostReadError::Busy) => Duration::from_secs(ENTRY_BUSY_RETRY_SECONDS),
+        Err(HostReadError::Unavailable(_)) => Duration::from_millis(250),
+        _ => return first,
+    };
+    if !current() {
+        return first;
+    }
+    let mut jitter = [0];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut jitter);
+    tokio::time::sleep(delay + Duration::from_millis(u64::from(jitter[0]))).await;
+    if !current() {
+        return first;
+    }
+    fetch_host(address, target).await
+}
+
+pub(crate) async fn confirm_client_invitation(
+    address: &str,
+    host_id: &str,
+    performance_id: &str,
+    url: &str,
+) -> Result<(), String> {
+    let (address, target) = parse_address(address)?;
+    let host = fetch_host(&address, target)
+        .await
+        .map_err(|error| error.to_string())?;
+    if host.host_id == host_id
+        && host.performance.is_some_and(|run| {
+            run.performance_id == performance_id
+                && !run.performer_url.is_empty()
+                && run.performer_url == url
+        })
+    {
+        Ok(())
+    } else {
+        Err("participation.errors.changed".into())
+    }
 }
 
 pub(crate) async fn preview_client_node(
@@ -766,7 +975,7 @@ pub(crate) async fn preview_client_node(
     known_performance_id: Option<&str>,
 ) -> Result<ClientNodePreview, String> {
     let (address, target) = parse_address(address)?;
-    let host = fetch_host(&address, target)
+    let host = fetch_host_for_entry(&address, target, || true)
         .await
         .map_err(|error| error.to_string())?;
     if expected_host_id.is_some_and(|expected| expected != host.host_id) {
@@ -877,14 +1086,13 @@ pub(crate) fn parse_host_metadata(bytes: &[u8]) -> Result<ClientHostInfo, String
             "participation.errors.invalidMetadata: protocolVersion must be an unsigned integer"
                 .to_string()
         })?;
-    if version != 1 {
+    if version != u64::from(PROTOCOL_VERSION) {
         return Err(format!(
-            "participation.errors.incompatible: Host protocolVersion {version}; Client supports protocolVersion 1"
+            "participation.errors.incompatible: Host protocolVersion {version}; Client supports protocolVersion {PROTOCOL_VERSION}"
         ));
     }
     let host: ClientHostInfo = serde_json::from_value(metadata).map_err(|_| {
-        "participation.errors.invalidMetadata: participation fields do not match the protocolVersion 1 schema"
-            .to_string()
+        format!("participation.errors.invalidMetadata: participation fields do not match the protocolVersion {PROTOCOL_VERSION} schema")
     })?;
     let validate = |field: &str, value: &str| {
         if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
@@ -949,16 +1157,24 @@ impl ClientProxy {
             .performance
             .as_ref()
             .ok_or("participation.errors.ended")?;
-        if !performance.supports_performer_url {
-            return Err("participation.errors.adaptation".into());
-        }
+        let target = direct_score_target(performance, target)?;
         let key = format!("{}\n{}", host.host_id, performance.project_id);
+        let context = serde_json::json!({
+            "protocolVersion": 1,
+            "hostId": host.host_id,
+            "projectId": performance.project_id,
+            "performanceId": performance.performance_id,
+            "basePath": "/",
+            "storagePrefix": format!("pnds:{}:{}:", host.host_id, performance.project_id),
+        });
         let headers = vec![
             ("x-pnds-host-id", host.host_id.clone()),
             ("x-pnds-project-id", performance.project_id.clone()),
             ("x-pnds-performance-id", performance.performance_id.clone()),
         ];
-        Self::start_forwarding(data_dir, target, &key, headers, None)
+        let script = include_str!("../resources/browser-participation/context.js")
+            .replace("__PNDS_CONTEXT__", &context.to_string());
+        Self::start_forwarding(data_dir, target, &key, headers, Some(script), None)
     }
 
     /// App-owned local pages use the same first-party forwarding mechanism,
@@ -968,6 +1184,7 @@ impl ClientProxy {
         target: SocketAddr,
         key: &str,
         listeners: &[SocketAddr],
+        host_monitor: bool,
     ) -> Result<Self, String> {
         if !target.ip().is_loopback()
             || listeners
@@ -976,7 +1193,19 @@ impl ClientProxy {
         {
             return Err("A local project page requires a loopback upstream".into());
         }
-        Self::start_forwarding(data_dir, target, key, Vec::new(), Some(listeners.to_vec()))
+        let headers = if host_monitor {
+            vec![(crate::gateway::LOCAL_MONITOR_HEADER, "1".into())]
+        } else {
+            Vec::new()
+        };
+        Self::start_forwarding(
+            data_dir,
+            target,
+            key,
+            headers,
+            None,
+            Some(listeners.to_vec()),
+        )
     }
 
     fn start_forwarding(
@@ -984,6 +1213,7 @@ impl ClientProxy {
         target: SocketAddr,
         key: &str,
         headers: Vec<(&'static str, String)>,
+        native_context: Option<String>,
         local_listeners: Option<Vec<SocketAddr>>,
     ) -> Result<Self, String> {
         use sha2::{Digest, Sha256};
@@ -1024,6 +1254,7 @@ impl ClientProxy {
             .map(LocalPageRoutes::socket_sources)
             .unwrap_or_default();
         let policy=format!("default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:{alias_http}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' {websocket_origin}{alias_http}{alias_sockets}; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'");
+        let native_context = native_context.map(hyper::body::Bytes::from);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1062,6 +1293,7 @@ impl ClientProxy {
                     let proxy_origin=proxy_origin.clone();
                     let routes=routes.clone();
                     let policy=policy.clone();
+                    let native_context = native_context.clone();
                     let mut connection_stop = stop.clone();
                     let mut connection_admission = admitted.clone();
                     connection_admission.borrow_and_update();
@@ -1069,6 +1301,7 @@ impl ClientProxy {
                     let permit_slot = Arc::new(Mutex::new(Some(permit)));
                     tokio::spawn(async move {
                         let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+                            request.headers_mut().remove(crate::gateway::LOCAL_MONITOR_HEADER);
                             for (name, value) in &headers {
                                 request.headers_mut().insert(hyper::header::HeaderName::from_static(name), value.parse().expect("validated identity header"));
                             }
@@ -1078,10 +1311,21 @@ impl ClientProxy {
                             let client=client.clone();
                             let permit_slot=permit_slot.clone();
                             let mut request_admission=request_admission.clone();
+                            let native_context = native_context.clone();
                             async move {
                                 let admitted = *request_admission.borrow_and_update();
                                 if !admitted {
                                     return Ok(crate::gateway::error_body(hyper::StatusCode::GONE, "participationNetworkSuspended"));
+                                }
+                                if request.uri().path() == "/__pnds/context.js" && request.method() == hyper::Method::GET {
+                                    if let Some(script) = native_context {
+                                        use http_body_util::BodyExt as _;
+                                        let body = http_body_util::Full::new(script).map_err(|never| match never {}).boxed();
+                                        return Ok(hyper::Response::builder()
+                                            .header("content-type", "text/javascript; charset=utf-8")
+                                            .header("cache-control", "no-store")
+                                            .body(body).expect("static native context headers"));
+                                    }
                                 }
                                 let target = match &routes {
                                     Some(routes) => match routes.target(request.uri()) {
@@ -1288,6 +1532,7 @@ mod tests {
             viewport_height: 100.0,
             sidebar: None,
             toast: None,
+            block_input: false,
         };
         let sequence = 1_800_000_000_000_000.0;
         crate::client_score_view::sync(app.handle().clone(), first.clone(), sequence, None)
@@ -1440,6 +1685,7 @@ mod tests {
         pub(super) metadata: Arc<Mutex<ClientHostInfo>>,
         pub(super) metadata_response: Arc<Mutex<Option<(u16, String)>>>,
         pub(super) score_response: Arc<Mutex<String>>,
+        busy_responses: Arc<std::sync::atomic::AtomicUsize>,
         requests: Arc<Mutex<Vec<String>>>,
         pause: Arc<Mutex<Option<(std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>)>>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
@@ -1451,7 +1697,7 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let address = format!("http://{}/", listener.local_addr().unwrap());
             let metadata = Arc::new(Mutex::new(ClientHostInfo {
-                protocol_version: 1,
+                protocol_version: PROTOCOL_VERSION,
                 host_id: "host-a".into(),
                 node_name: "Stage".into(),
                 role: None,
@@ -1460,12 +1706,16 @@ mod tests {
                     performance_id: "run-a".into(),
                     project_name: "Score".into(),
                     performer_url: address.clone(),
+                    native_performer_url: Some(address.clone()),
+                    venue_url: None,
                     supports_performer_url: true,
                 }),
             }));
             let shared = metadata.clone();
             let metadata_response = Arc::new(Mutex::new(None::<(u16, String)>));
             let responding = metadata_response.clone();
+            let busy_responses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let busy_responder = busy_responses.clone();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let observed = requests.clone();
             let score_response = Arc::new(Mutex::new("score-page".to_string()));
@@ -1477,7 +1727,7 @@ mod tests {
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stopping = stop.clone();
             let thread = std::thread::spawn(move || {
-                let mut upgrades = Vec::new();
+                let mut handlers = Vec::new();
                 while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
                     let (mut stream, _) = match listener.accept() {
                         Ok(value) => value,
@@ -1498,56 +1748,94 @@ mod tests {
                         bytes.push(byte[0]);
                     }
                     let request = String::from_utf8_lossy(&bytes).to_string();
-                    if let Some((release, arrived)) = pausing.lock().unwrap().take() {
-                        arrived.send(()).unwrap();
-                        release.recv_timeout(Duration::from_secs(6)).unwrap();
-                    }
                     if request.to_lowercase().contains("upgrade: websocket") {
                         observed.lock().unwrap().push(request);
-                        upgrades.push(std::thread::spawn(move || {
+                        handlers.push(std::thread::spawn(move || {
                         write!(stream,"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").unwrap();
                         let mut payload = [0; 4];
-                        let read = stream.read_exact(&mut payload);
-                        if read.is_ok() {
-                            stream.write_all(&payload).unwrap();
-                            let mut end = [0];
-                            let _ = stream.read(&mut end);
+                        while stream.read_exact(&mut payload).is_ok() {
+                            if stream.write_all(&payload).is_err() {
+                                break;
+                            }
                         }
                         }));
                         continue;
                     }
-                    let (status, body, content_type) =
-                        if request.starts_with("GET /__pnds/participation ") {
-                            let (status, body) =
-                                responding.lock().unwrap().clone().unwrap_or_else(|| {
-                                    (
-                                        200,
-                                        serde_json::to_string(&*shared.lock().unwrap()).unwrap(),
-                                    )
-                                });
-                            (status, body, "application/json")
-                        } else if request.starts_with("GET /__pnds/participation/readme ") {
-                            observed.lock().unwrap().push(request);
-                            (
-                                200,
-                                "# Score preview".to_string(),
-                                "text/markdown; charset=utf-8",
+                    let is_metadata = request.starts_with("GET /__pnds/participation ");
+                    let is_busy = is_metadata
+                        && busy_responder
+                            .fetch_update(
+                                std::sync::atomic::Ordering::Relaxed,
+                                std::sync::atomic::Ordering::Relaxed,
+                                |remaining| remaining.checked_sub(1),
                             )
-                        } else if request.starts_with("GET /__pnds/participation/readme-cover ") {
-                            observed.lock().unwrap().push(request);
-                            (200, "sample image bytes".to_string(), "image/png")
-                        } else {
-                            observed.lock().unwrap().push(request);
-                            (200, score.lock().unwrap().clone(), "text/html")
-                        };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} Fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                            .is_ok();
+                    let (status, body, content_type) = if is_busy {
+                        (503, r#"{"error":"entryBusy"}"#.into(), "application/json")
+                    } else if is_metadata {
+                        let (status, body) =
+                            responding.lock().unwrap().clone().unwrap_or_else(|| {
+                                (
+                                    200,
+                                    serde_json::to_string(&*shared.lock().unwrap()).unwrap(),
+                                )
+                            });
+                        (status, body, "application/json")
+                    } else if request.starts_with("GET /__pnds/performance ") {
+                        let performance_id = shared
+                            .lock()
+                            .unwrap()
+                            .performance
+                            .as_ref()
+                            .map(|performance| performance.performance_id.clone());
+                        match performance_id {
+                            Some(performance_id) => (
+                                200,
+                                serde_json::json!({"performanceId":performance_id}).to_string(),
+                                "application/json",
+                            ),
+                            None => (410, "{}".into(), "application/json"),
+                        }
+                    } else if request.starts_with("GET /__pnds/participation/readme ") {
+                        observed.lock().unwrap().push(request);
+                        (
+                            200,
+                            "# Score preview".to_string(),
+                            "text/markdown; charset=utf-8",
+                        )
+                    } else if request.starts_with("GET /__pnds/participation/readme-cover ") {
+                        observed.lock().unwrap().push(request);
+                        (200, "sample image bytes".to_string(), "image/png")
+                    } else {
+                        observed.lock().unwrap().push(request);
+                        (200, score.lock().unwrap().clone(), "text/html")
+                    };
+                    let busy_headers = if is_busy {
+                        "Retry-After: 1\r\nX-PNDS-Entry-Busy: 1\r\n"
+                    } else {
+                        ""
+                    };
+                    let send = move || {
+                        let mut stream = stream;
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} Fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{busy_headers}Connection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    };
+                    if let Some((release, arrived)) = pausing.lock().unwrap().take() {
+                        // Capture the response now and let newer reads complete.
+                        handlers.push(std::thread::spawn(move || {
+                            arrived.send(()).unwrap();
+                            release.recv_timeout(Duration::from_secs(6)).unwrap();
+                            send();
+                        }));
+                    } else {
+                        send();
+                    }
                 }
-                for upgrade in upgrades {
-                    upgrade.join().unwrap();
+                for handler in handlers {
+                    handler.join().unwrap();
                 }
             });
             Self {
@@ -1555,12 +1843,61 @@ mod tests {
                 metadata,
                 metadata_response,
                 score_response,
+                busy_responses,
                 requests,
                 pause,
                 stop,
                 thread: Some(thread),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn explicit_client_entry_retries_busy_metadata_and_poll_keeps_the_active_source() {
+        use std::sync::atomic::Ordering;
+
+        let host = HostFixture::new();
+        let data = tempfile::tempdir().unwrap();
+        let client = ClientCoordinator::default();
+        client.set_view_prepare(Arc::new(|_| Box::pin(async { Ok(()) })));
+        client.set_view_commit(Arc::new(|_| Ok(())));
+        host.busy_responses.store(1, Ordering::Relaxed);
+        let inspected = client
+            .inspect_guarded(host.address.clone(), None, || false)
+            .await
+            .unwrap();
+        assert_eq!(inspected.phase, ClientPhase::Confirm);
+
+        host.busy_responses.store(1, Ordering::Relaxed);
+        let opened = client
+            .enter(data.path(), inspected.host.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(opened.phase, ClientPhase::Open);
+        host.busy_responses.store(1, Ordering::Relaxed);
+        assert_eq!(client.poll().await.phase, ClientPhase::Open);
+        assert_eq!(
+            reqwest::get(opened.page_url.unwrap())
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "score-page"
+        );
+
+        host.busy_responses.store(3, Ordering::Relaxed);
+        client.leave();
+        let busy = client
+            .inspect_guarded(host.address.clone(), None, || false)
+            .await
+            .unwrap();
+        assert_eq!(busy.phase, ClientPhase::Error);
+        assert_eq!(
+            busy.error.as_ref().unwrap().code,
+            "participation.errors.entryBusy"
+        );
+        assert_eq!(host.busy_responses.load(Ordering::Relaxed), 1);
     }
     #[tokio::test]
     async fn node_preview_fetches_only_the_named_performances_intro_assets() {
@@ -1733,7 +2070,7 @@ mod tests {
                 "participation.errors.invalidMetadata",
             ),
             (
-                r#"{"protocolVersion":2}"#.into(),
+                r#"{"protocolVersion":1}"#.into(),
                 "participation.errors.incompatible",
             ),
             (" ".repeat(65537), "participation.errors.metadataTooLarge"),
@@ -1750,7 +2087,7 @@ mod tests {
             let detail = error.detail.unwrap();
             assert!(!detail.contains("private-response-body"), "{detail}");
             if expected_code == "participation.errors.incompatible" {
-                assert!(detail.contains("protocolVersion 2"), "{detail}");
+                assert!(detail.contains("protocolVersion 1"), "{detail}");
             }
             assert!(inspected.page_url.is_none());
             assert!(host.requests.lock().unwrap().is_empty());
@@ -1792,7 +2129,7 @@ mod tests {
                 "participation.errors.invalidMetadata",
             ),
             (
-                r#"{"protocolVersion":2}"#,
+                r#"{"protocolVersion":1}"#,
                 "participation.errors.incompatible",
             ),
         ] {
@@ -1819,7 +2156,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_metadata_closes_old_websocket_but_recovery_keeps_the_page_source() {
+    async fn rejected_metadata_leaves_direct_realtime_and_document_running() {
         let host = HostFixture::new();
         let dir = tempfile::tempdir().unwrap();
         let client = ClientCoordinator::default();
@@ -1839,42 +2176,24 @@ mod tests {
             headers.push(byte[0]);
         }
         assert!(String::from_utf8_lossy(&headers).starts_with("HTTP/1.1 101"));
-        websocket.write_all(b"ping").unwrap();
-        let mut echo = [0; 4];
-        websocket.read_exact(&mut echo).unwrap();
-        assert_eq!(&echo, b"ping");
         *host.metadata_response.lock().unwrap() = Some((200, "invalid metadata".into()));
         let failed = client.poll().await;
         assert_eq!(failed.phase, ClientPhase::Error);
         assert_eq!(failed.page_url, opened.page_url);
-        match websocket.read(&mut [0]) {
-            Ok(0) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                ) => {}
-            other => panic!("old websocket survived metadata rejection: {other:?}"),
-        }
-        let before = host.requests.lock().unwrap().len();
+        websocket.write_all(b"ping").unwrap();
+        let mut echo = [0; 4];
+        websocket.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"ping");
         assert_eq!(
             reqwest::get(opened.page_url.as_ref().unwrap())
                 .await
                 .unwrap()
                 .status(),
-            reqwest::StatusCode::GONE
+            reqwest::StatusCode::OK
         );
-        assert_eq!(host.requests.lock().unwrap().len(), before);
         *host.metadata_response.lock().unwrap() = None;
         assert_eq!(client.poll().await.phase, ClientPhase::Open);
         assert_eq!(client.view_target().unwrap().page_url, target.page_url);
-        assert_eq!(
-            reqwest::get(opened.page_url.unwrap())
-                .await
-                .unwrap()
-                .status(),
-            reqwest::StatusCode::OK
-        );
         client.leave();
     }
 
@@ -2381,6 +2700,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_status_read_cannot_replace_the_verified_new_performance() {
+        let host = HostFixture::new();
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(ClientCoordinator::default());
+        client
+            .inspect_guarded(host.address.clone(), None, || false)
+            .await
+            .unwrap();
+        let opened = client.join(dir.path()).await.unwrap();
+
+        let (release, arrived) = host.pause_next_response();
+        let delayed = {
+            let client = client.clone();
+            tokio::spawn(async move { client.poll().await })
+        };
+        tokio::task::spawn_blocking(move || arrived.recv_timeout(TIMEOUT).unwrap())
+            .await
+            .unwrap();
+        host.metadata
+            .lock()
+            .unwrap()
+            .performance
+            .as_mut()
+            .unwrap()
+            .performance_id = "run-b".into();
+        let current = client.poll().await;
+        assert_eq!(current.phase, ClientPhase::Changed);
+        release.send(()).unwrap();
+        let completed = delayed.await.unwrap();
+        assert_eq!(
+            completed.host.unwrap().performance.unwrap().performance_id,
+            "run-b"
+        );
+        assert_eq!(completed.page_url, opened.page_url);
+        assert_eq!(
+            reqwest::get(opened.page_url.unwrap())
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::GONE
+        );
+        client.leave();
+    }
+
+    #[tokio::test]
     async fn verified_stop_keeps_document_and_discovers_later_candidates_without_joining() {
         let host = HostFixture::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2476,24 +2840,53 @@ mod tests {
         assert!(final_state.page_url.is_none());
     }
     #[tokio::test]
-    async fn public_join_traverses_the_real_host_gate_for_http_and_websocket() {
+    async fn explicit_join_routes_score_directly_and_rejects_reused_run_context() {
         use crate::participation_host::{HostEntry, HostRun};
         let score = HostFixture::new();
         let host_data = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let client_data = tempfile::tempdir().unwrap();
         let entry = HostEntry::bind(host_data.path(), "Stage", Ipv4Addr::LOCALHOST).unwrap();
-        let port = reqwest::Url::parse(&score.address).unwrap().port().unwrap();
-        entry
-            .begin(HostRun {
-                project_root: project.path(),
-                project_name: "Score",
-                performer_port: port,
-                supports_performer_url: true,
-                browser_participation: None,
-            })
-            .unwrap();
+        let publish = |id| {
+            entry
+                .begin(HostRun {
+                    project_root: project.path(),
+                    project_name: "Score",
+                    performance_id: id,
+                    performer_url: Some(score.address.clone()),
+                    native_performer_url: Some(score.address.clone()),
+                    venue_url: None,
+                })
+                .unwrap();
+        };
+        publish("run-a");
         let client = ClientCoordinator::default();
+        let confirmation = client
+            .inspect_guarded(entry.url(), None, || false)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.phase, ClientPhase::Confirm);
+        assert!(confirmation.page_url.is_none());
+        assert!(score.requests.lock().unwrap().is_empty());
+
+        // The control endpoint is unchanged but the project was replaced before Join.
+        score
+            .metadata
+            .lock()
+            .unwrap()
+            .performance
+            .as_mut()
+            .unwrap()
+            .performance_id = "run-b".into();
+        let stale_join = client.join(client_data.path()).await.unwrap();
+        assert!(stale_join.page_url.is_none());
+        assert_eq!(
+            stale_join.error.unwrap().code,
+            "participation.errors.changed"
+        );
+        assert!(score.requests.lock().unwrap().is_empty());
+
+        publish("run-b");
         client
             .inspect_guarded(entry.url(), None, || false)
             .await
@@ -2505,6 +2898,13 @@ mod tests {
             "score-page"
         );
         let origin = reqwest::Url::parse(&page_url).unwrap();
+        let script = reqwest::get(origin.join("/__pnds/context.js").unwrap())
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(script.contains(r#""performanceId":"run-b""#));
         let mut websocket =
             std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, origin.port().unwrap())).unwrap();
         websocket.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -2512,9 +2912,7 @@ mod tests {
         let mut headers = Vec::new();
         while !headers.ends_with(b"\r\n\r\n") {
             let mut byte = [0];
-            websocket
-                .read_exact(&mut byte)
-                .expect("upgraded response headers");
+            websocket.read_exact(&mut byte).unwrap();
             headers.push(byte[0]);
         }
         assert!(String::from_utf8_lossy(&headers).starts_with("HTTP/1.1 101"));
@@ -2522,25 +2920,21 @@ mod tests {
         let mut echo = [0; 4];
         websocket.read_exact(&mut echo).unwrap();
         assert_eq!(&echo, b"ping");
-        drop(websocket);
+        assert!(score.requests.lock().unwrap().iter().any(|request| {
+            request
+                .to_lowercase()
+                .contains("x-pnds-performance-id: run-b")
+        }));
         entry.stop().unwrap();
+        assert_eq!(client.poll().await.phase, ClientPhase::Ended);
         assert_eq!(
             reqwest::get(&page_url).await.unwrap().status(),
             reqwest::StatusCode::GONE
         );
-        entry
-            .begin(HostRun {
-                project_root: project.path(),
-                project_name: "Score",
-                performer_port: port,
-                supports_performer_url: true,
-                browser_participation: None,
-            })
-            .unwrap();
-        assert_eq!(
-            reqwest::get(&page_url).await.unwrap().status(),
-            reqwest::StatusCode::CONFLICT
-        );
+        assert_eq!(websocket.read(&mut [0]).unwrap(), 0);
+        drop(websocket);
+
+        publish("run-c");
         assert_eq!(client.poll().await.phase, ClientPhase::Changed);
         assert_eq!(
             reqwest::get(&page_url).await.unwrap().status(),

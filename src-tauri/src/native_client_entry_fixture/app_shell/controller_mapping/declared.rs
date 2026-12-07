@@ -85,10 +85,15 @@ pub(in super::super) async fn exercise(app: &AppHandle, port: u16, role: Role) -
     learn_from_settings(app, "Wet mix").await;
     numeric("/wet-mix", port, 0.5);
     await_shell(app, "JSON.stringify(globalThis.fixtureControllerSnapshot()?.mappings.some(({target})=>target.name==='Wet mix'))").await;
-    shell(app, r#"(() => {
-      const form = document.querySelector('[aria-label="Remove mapping for Wet mix"]').closest('li').querySelector('form');
-      form.elements.targetMin.value='20'; form.elements.targetMax.value='80'; form.querySelector('button[type=submit]').click()
-    })();JSON.stringify(true)"#).await;
+    let range_form = r#"form[aria-label="Ranges for Wet mix"]"#;
+    edit_range_fields(app, range_form, json!({"targetMin":20,"targetMax":80})).await;
+    shell(
+        app,
+        &format!(
+            "document.querySelector({range_form:?}).elements.targetMax.blur();JSON.stringify(true)"
+        ),
+    )
+    .await;
     await_shell(app, "JSON.stringify(globalThis.fixtureControllerSnapshot()?.mappings.some(({target,range})=>target.name==='Wet mix'&&range.targetMin===20&&range.targetMax===80))").await;
     learn_from_settings(app, "Latch").await;
     numeric("/latch", port, 1.0);

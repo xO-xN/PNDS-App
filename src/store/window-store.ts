@@ -16,7 +16,9 @@ import {
   prepareCreationQuit,
 } from '@/lib/creation-lifecycle'
 import {
+  adoptRetainedCreationTerminal,
   blockCreationTerminalOpen,
+  syncRetainedCreationTerminal,
   useCreationTerminalStore,
 } from '@/store/creation-terminal-store'
 
@@ -188,7 +190,22 @@ export async function markQuitting(): Promise<void> {
 export async function requestQuit(
   isCurrent: () => boolean = () => true
 ): Promise<void> {
-  if (!isCurrent() || useWindowStore.getState().quitConfirmOpen) return
+  const canRequest = () =>
+    isCurrent() && !useWindowStore.getState().quitConfirmOpen
+  if (!canRequest()) return
+  if (!useCreationTerminalStore.getState().hasSession) {
+    try {
+      if (!(await syncRetainedCreationTerminal(canRequest)) || !canRequest())
+        return
+    } catch (error) {
+      if (canRequest())
+        notifications.error(
+          i18n.t('creation.terminal.endFailed'),
+          String(error)
+        )
+      return
+    }
+  }
   const identity = useCreationTerminalStore.getState().identity
   const pending = prepareTerminalQuitConfirmation()
   let approval: TerminalQuitIntent | null = null
@@ -262,6 +279,19 @@ export async function quitNow(
     // separate this last draft check from dispatching the actual exit.
     const result = await commands.quitApp()
     if (result.status === 'error') {
+      if (result.error === 'creation.terminal.confirmQuitOwner') {
+        try {
+          const owner = expectOk(await commands.getProjectTerminalQuitOwner())
+          if (owner) adoptRetainedCreationTerminal(owner)
+          useWindowStore.getState().setQuitConfirmOpen(true)
+        } catch (error) {
+          notifications.error(
+            i18n.t('creation.terminal.endFailed'),
+            String(error)
+          )
+        }
+        return false
+      }
       console.error('quitApp failed:', result.error)
       const terminalPrefix = 'creation.terminal.exitFailed:'
       notifications.error(

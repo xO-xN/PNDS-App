@@ -202,13 +202,24 @@ export function createPiece({
     }
     changed()
   }
+  function resumeLiveClock() {
+    positionMs = positionAt(now())
+    anchorAt = globalThis.performance.now()
+    clock = 'live'
+  }
+  function releasePlayback(sourceIds) {
+    for (const id of sourceIds) {
+      voices.delete(id)
+      selections.delete(id)
+    }
+    resumeLiveClock()
+    changed()
+  }
   function release() {
     const failAfterRelease = releaseFailureArmed
     releaseFailureArmed = false
-    positionMs = positionAt(now())
+    resumeLiveClock()
     playing = false
-    anchorAt = globalThis.performance.now()
-    clock = 'live'
     voices.clear()
     changed()
     if (failAfterRelease) throw new Error('Authored release failure')
@@ -224,6 +235,7 @@ export function createPiece({
     restore,
     apply,
     release,
+    releasePlayback,
     advance,
     prepareConductor,
     prepareAction,

@@ -359,6 +359,7 @@ fn inventory(root: &Path, repo: Option<&Repository>) -> Result<SavedFiles, Creat
     }
     let mut files = BTreeMap::new();
     let project = OpenProject {
+        bundle_snapshot: None,
         merge_active: false,
         merge_audio_grants: Default::default(),
         descriptor: CreationProject {
@@ -405,19 +406,9 @@ fn entry(
 
 pub(super) fn initialize_generated(
     root: &Path,
-    options: &NewProjectOptions,
+    (name, email): (&str, &str),
 ) -> Result<String, CreationError> {
-    let signature = local_signature(
-        options
-            .git_name
-            .as_deref()
-            .unwrap_or(if options.author.trim().is_empty() {
-                "PNDS Creator"
-            } else {
-                &options.author
-            }),
-        options.git_email.as_deref().unwrap_or(""),
-    )?;
+    let signature = local_signature(name, email)?;
     let repo = initialize(root)?;
     local_config(&repo)?;
     let files = inventory(root, Some(&repo))?;

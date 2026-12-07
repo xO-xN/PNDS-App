@@ -142,7 +142,15 @@ export async function chooseSelectOption(
   await userEvent.click(await screen.findByRole('option', { name: option }))
 }
 
-/** Activate a browsing folder through the app's manually activated tabs. */
+/** Open the inline browser before interacting with one of its named tabs. */
+export function openFolderPicker() {
+  const trigger = document.querySelector('[data-folder-browser-trigger]')
+  if (trigger) fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+}
+export function folderTab(name: string) {
+  openFolderPicker()
+  return screen.getByRole('tab', { name })
+}
 export async function selectFolderInPicker(name: string): Promise<void> {
-  await userEvent.click(screen.getByRole('tab', { name }))
+  await userEvent.click(folderTab(name))
 }

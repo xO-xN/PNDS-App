@@ -1,5 +1,20 @@
 [
   {
+    "id": "terminal-agent-handoff",
+    "docId": "app-tutorial",
+    "section": {
+      "zh-CN": "工程终端与-agent-交接",
+      "en": "project-terminal-and-agent-handoff"
+    },
+    "queries": {
+      "zh-CN": ["工程终端", "如何把方案交给终端 Agent？"],
+      "en": [
+        "project terminal",
+        "How do I hand off a plan to a terminal agent?"
+      ]
+    }
+  },
+  {
     "id": "audio-modes",
     "docId": "reference-audio-modes",
     "section": {

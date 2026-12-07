@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ChevronRight,
@@ -97,16 +97,27 @@ export function CreationFileTree({
   const [renaming, setRenaming] = useState(false)
   const [error, setError] = useState<CreationError | null>(null)
   const renameAfterMenu = useRef<string | null>(null)
+  const renameReturn = useRef<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const tree = useRef<HTMLElement>(null)
   const renamePath = rename?.path
-  useEffect(() => {
+  useLayoutEffect(() => {
     const field = input.current
     if (renamePath && field) {
       field.focus()
       const dot = field.value.lastIndexOf('.')
       field.setSelectionRange(0, dot > 0 ? dot : field.value.length)
     }
+    if (renamePath || renameReturn.current === null) return
+    const path = renameReturn.current
+    renameReturn.current = null
+    const row = Array.from(
+      tree.current?.querySelectorAll<HTMLButtonElement>('[data-tree-path]') ??
+        []
+    ).find(item => item.dataset.treePath === path && !item.disabled)
+    const target = row ?? searchInput.current
+    target?.focus()
   }, [renamePath])
   const [observedSelection, setObservedSelection] = useState(selected)
   if (observedSelection !== selected) {
@@ -166,6 +177,7 @@ export function CreationFileTree({
     if (
       disabled ||
       !editable ||
+      renaming ||
       path === 'manifest.json' ||
       draft?.saving ||
       draft?.renaming
@@ -174,6 +186,14 @@ export function CreationFileTree({
     setError(null)
     setFocused(path)
     setRename({ path, value: path.split('/').at(-1) ?? path })
+  }
+  const closeRename = (path: string) => {
+    if (
+      document.activeElement === input.current ||
+      document.activeElement === document.body
+    )
+      renameReturn.current = path
+    setRename(null)
   }
   const finishRename = async () => {
     if (!rename || renaming || disabled) return
@@ -187,7 +207,7 @@ export function CreationFileTree({
       : ''
     const next = parent + name
     if (next === rename.path) {
-      setRename(null)
+      closeRename(rename.path)
       return
     }
     setRenaming(true)
@@ -199,8 +219,7 @@ export function CreationFileTree({
     setRenaming(false)
     if (failure) setError(failure)
     else {
-      setRename(null)
-      setFocused(useCreationFilesStore.getState().activePath)
+      closeRename(useCreationFilesStore.getState().activePath ?? next)
     }
   }
   const renderRow = (row: CreationTreeRow) => {
@@ -230,7 +249,7 @@ export function CreationFileTree({
               aria-expanded={
                 !file ? !collapsed.has(row.path) || !!search : undefined
               }
-              aria-selected={current === row.path}
+              aria-selected={file ? selected === row.path : undefined}
               disabled={disabled}
               data-tree-path={row.path}
               data-project-file={
@@ -370,13 +389,13 @@ export function CreationFileTree({
                   setError(null)
                 }}
                 onKeyDown={event => {
-                  if (event.nativeEvent.isComposing) {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) {
                     if (event.key === 'Enter') event.preventDefault()
                     return
                   }
                   if (event.key === 'Escape' && !renaming) {
                     event.preventDefault()
-                    setRename(null)
+                    closeRename(rename.path)
                   }
                 }}
               />
@@ -466,6 +485,7 @@ export function CreationFileTree({
       )}
       <div className="creation-tree-searchbar">
         <SearchField
+          ref={searchInput}
           className="creation-file-search"
           variant="secondary"
           size="sm"

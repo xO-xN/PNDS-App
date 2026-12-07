@@ -3,14 +3,16 @@
 在 App 仓库根目录运行以下命令，将快照导出到一个尚不存在的目录。命令完成后会输出该快照的 Git 标签。
 
 ```sh
-cargo run --manifest-path src-tauri/Cargo.toml --features blank-template-export --bin blank-template-export -- ../PNDS-Blank-candidate
+cargo run --manifest-path src-tauri/Cargo.toml --features blank-template-export --bin blank-template-export -- --audio-mode external ../PNDS-Blank-External-candidate
 ```
 
-导出复用 App 新建 Blank 的工程生成器，并加入初始化命令和双语使用说明。模板包含固定的 `pnds-blank-template` 占位 ID。从模板建出的仓库通过 `npm run init:pnds` 生成独立 ID。App 新建工程继续在创建时生成 ID，并建立本地 Git 历史。
+分别指定 `--audio-mode internal`、`external` 和 `none`，生成三个官方仓的默认分支文件树。Internal 发布到 `xO-xN/PNDS-Template`，External 发布到 `xO-xN/PNDS-Template-External`，None 发布到 `xO-xN/PNDS-Template-None`。
+
+导出复用 App 新建 Blank 的工程生成器，并加入初始化命令和双语使用说明。模板包含固定的 `pnds-blank-template` 占位 ID。从模板建出的仓库通过 `npm run init:pnds` 生成独立 ID。三份模板都用 `npm run preview:score` 预览网页。
 
 ## 快照标签与核验
 
-标签采用 `pnds-blank-v<version>`，其中 `<version>` 取自导出快照内 `docs/template-source.json` 的 Blank `version`。本次版本为 `pnds-blank-v1.7.0`。候选仓与正式仓使用同一规则，并保留每个已发布标签所指向的文件树。需要发布不同的文件树时，先更新 Blank 来源版本，再导出和打标。初始化会保留该来源记录。
+三个模板的 Blank 来源版本均为 `1.7.2`，记录在 `docs/template-source.json`。各仓用 `pnds-blank-v1.7.2` 固定直连快照。已有标签继续验证各自的文件树，包括 Internal 的 `pnds-blank-v1.7.0-audio-modes`。初始化保留来源版本和 `audioMode`。
 
 在候选仓提交导出的完整文件树，并在该提交上打上导出命令给出的标签。通过 GitHub 的 **Use this template** 建仓时选择默认分支。对建出的初始提交和标签分别运行 `git rev-parse '<ref>^{tree}'`，两次结果应相同。比较涵盖全部 Git 路径、内容和文件模式。
 

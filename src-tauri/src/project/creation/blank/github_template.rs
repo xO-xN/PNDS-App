@@ -17,7 +17,7 @@ const FILES: &[(&str, &[u8])] = &[
 ];
 
 /// Export the Blank snapshot to a new directory for the maintainer to commit.
-pub fn export(target: &Path) -> Result<String, CreationError> {
+pub fn export(target: &Path, mode: AudioMode) -> Result<String, CreationError> {
     let folder = target.file_name().ok_or_else(|| {
         CreationError::new(CreationErrorCode::InvalidProject, "Choose a new directory")
     })?;
@@ -48,6 +48,7 @@ pub fn export(target: &Path) -> Result<String, CreationError> {
         author: String::new(),
         description: String::new(),
         locale: "en".into(),
+        audio_mode: Some(mode),
         git_name: None,
         git_email: None,
     };
@@ -58,5 +59,5 @@ pub fn export(target: &Path) -> Result<String, CreationError> {
     check_directory_identity(&parent, &held)?;
     check_directory_identity(staging.path(), &root)?;
     publish_staged_directory(&held, staging, &target)?;
-    Ok(format!("pnds-blank-v{TEMPLATE_VERSION}"))
+    Ok(github_snapshot_tag(TEMPLATE_VERSION, Some(mode)))
 }

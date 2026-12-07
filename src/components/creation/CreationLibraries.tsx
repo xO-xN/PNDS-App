@@ -1,17 +1,8 @@
-import { TooltipHint } from '@/components/ui/tooltip'
-import {
-  useEffect,
-  useEffectEvent,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft,
   BrainCircuit,
-  LoaderCircle,
   Network,
   PackagePlus,
   Paintbrush,
@@ -63,26 +54,78 @@ export function CreationLibraries({
   disabled,
   active,
   onClose,
-  navigation,
   onReturnFocus,
 }: {
   identity: string
   disabled: boolean
-  active?: boolean
-  onClose?: () => void
-  onReturnFocus?: () => void
-  navigation?: (busy: boolean) => ReactNode
+  active: boolean
+  onClose: () => void
+  onReturnFocus: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const dialog = useRef<HTMLDivElement>(null)
+  return (
+    <Dialog
+      open={active}
+      onOpenChange={next => {
+        if (!next && !busy) onClose()
+      }}
+    >
+      <DialogContent
+        ref={dialog}
+        className="creation-modules-dialog"
+        showCloseButton={false}
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          dialog.current
+            ?.querySelector<HTMLElement>('.creation-modules-title')
+            ?.focus({ preventScroll: true })
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+          onReturnFocus()
+        }}
+      >
+        <CreationLibraryPanel
+          key={identity}
+          identity={identity}
+          disabled={disabled}
+          busy={busy}
+          setBusy={setBusy}
+          onClose={onClose}
+          standalone
+        />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function CreationLibraryPanel({
+  identity,
+  disabled,
+  busy,
+  setBusy,
+  onClose,
+  catalogRevision = 0,
+  onChanged,
+  standalone = false,
+}: {
+  identity: string
+  disabled: boolean
+  busy: boolean
+  setBusy: (busy: boolean) => void
+  onClose: () => void
+  catalogRevision?: number
+  onChanged?: () => void
+  standalone?: boolean
 }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const [catalog, setCatalog] = useState<CreationLibraryCatalog | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [projectVersion, setProjectVersion] = useState('')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CreationError | null>(null)
   const [complete, setComplete] = useState(false)
   const descriptionId = useId()
-  const trigger = useRef<HTMLButtonElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const cards = useRef<Record<string, HTMLButtonElement | null>>({})
@@ -101,19 +144,14 @@ export function CreationLibraries({
   const entry = catalog?.libraries.find(library => library.id === selected)
   const alreadyAdded = entry?.referencedVersion === entry?.version && !!entry
   const DetailIcon = libraryIcons[selected ?? ''] ?? PackagePlus
+  const Title = standalone ? DialogTitle : 'h2'
+  const Description = standalone ? DialogDescription : 'p'
   useEffect(() => {
-    if (!open) return
+    if (!selected && !returnFocus.current) return
     if (body.current) body.current.scrollTop = 0
-    if (selected || !returnFocus.current)
-      title.current?.focus({ preventScroll: true })
-    else cards.current[returnFocus.current]?.focus()
-  }, [open, selected])
-  const close = () => {
-    if (submitting.current) return
-    request.current++
-    setOpen(false)
-    onClose?.()
-  }
+    if (selected) title.current?.focus({ preventScroll: true })
+    else if (returnFocus.current) cards.current[returnFocus.current]?.focus()
+  }, [selected])
   const choose = (id: string | null) => {
     if (busy) return
     if (id) returnFocus.current = id
@@ -122,7 +160,7 @@ export function CreationLibraries({
     setError(null)
     setComplete(false)
   }
-  const load = async (showWhenReady = false) => {
+  const load = async () => {
     if (submitting.current) return
     const captured = ++request.current
     setBusy(true)
@@ -147,10 +185,7 @@ export function CreationLibraries({
         setError(creationTransportError(cause))
       }
     } finally {
-      if (owns(captured)) {
-        setBusy(false)
-        if (showWhenReady) setOpen(true)
-      }
+      if (owns(captured)) setBusy(false)
     }
   }
   const manifestDraftBlocked = () => {
@@ -201,6 +236,7 @@ export function CreationLibraries({
         return
       }
       setComplete(true)
+      if (!result.data.alreadyAdded) onChanged?.()
       const savedFilesSynced = await useCreationFilesStore
         .getState()
         .synchronizeSaved(identity)
@@ -221,320 +257,250 @@ export function CreationLibraries({
       if (owns(captured)) setBusy(false)
     }
   }
-  const synchronizeOpen = useEffectEvent((next: boolean) => {
-    if (next) {
-      returnFocus.current = null
-      setSelected(null)
-      setCatalog(null)
-      setComplete(false)
-      setProjectVersion('')
-      setOpen(true)
-      void load()
-    } else {
-      request.current++
-      setOpen(false)
-      setBusy(false)
-    }
-  })
+  const readCatalog = useEffectEvent(() => void load())
   useEffect(() => {
-    if (active !== undefined) synchronizeOpen(active)
-  }, [active])
+    readCatalog()
+  }, [identity, catalogRevision])
   return (
-    <>
-      <TooltipHint
-        content={
-          busy && !open ? t('creation.loading') : t('creation.libraries.open')
-        }
-      >
-        <button
-          hidden={active !== undefined}
-          type="button"
-          ref={trigger}
-          className="creation-icon-button pnds-focus-ring"
-          aria-label={t('creation.libraries.open')}
-          aria-busy={busy && !open}
-          disabled={disabled || busy}
-          onClick={() => {
-            returnFocus.current = null
-            setSelected(null)
-            setCatalog(null)
-            setComplete(false)
-            setProjectVersion('')
-            void load(true)
-          }}
+    <div
+      className="creation-resource-panel"
+      data-view={selected ? 'details' : 'catalog'}
+    >
+      <DialogHeader className="creation-modules-header">
+        <Title
+          ref={title}
+          tabIndex={-1}
+          className="creation-modules-title font-semibold"
         >
-          {busy && !open ? (
-            <LoaderCircle className="animate-spin" aria-hidden="true" />
+          {selected ? (
+            <>
+              <DetailIcon aria-hidden="true" />
+              {selected}
+            </>
           ) : (
-            <PackagePlus aria-hidden="true" />
+            t('creation.libraries.open')
           )}
-        </button>
-      </TooltipHint>
-      <Dialog
-        open={open}
-        onOpenChange={next => {
-          if (!busy && !next) close()
-        }}
-      >
-        <DialogContent
-          className="creation-modules-dialog"
-          data-view={selected ? 'details' : 'catalog'}
-          showCloseButton={false}
-          onOpenAutoFocus={event => {
-            event.preventDefault()
-            title.current?.focus({ preventScroll: true })
-          }}
-          onCloseAutoFocus={event => {
-            event.preventDefault()
-            if (active === undefined) trigger.current?.focus()
-            else onReturnFocus?.()
-          }}
-        >
-          <DialogHeader className="creation-modules-header">
-            {navigation?.(busy)}
-            <DialogTitle
-              ref={title}
-              tabIndex={-1}
-              className="creation-modules-title"
+        </Title>
+        <Description className="creation-modules-description text-muted-foreground text-sm">
+          {entry
+            ? t(`creation.libraries.purpose.${entry.id}`)
+            : t('creation.libraries.hint')}
+        </Description>
+        {standalone && (
+          <button
+            type="button"
+            className="creation-modules-close pnds-focus-ring"
+            aria-label={t('creation.libraries.close')}
+            disabled={busy}
+            onClick={onClose}
+          >
+            <X aria-hidden="true" />
+          </button>
+        )}
+      </DialogHeader>
+      <div ref={body} className="creation-modules-body">
+        {!selected && catalog && (
+          <>
+            <div className="creation-modules-release">
+              <span className="creation-modules-badge">
+                {t('creation.modules.appVersion', {
+                  version: __APP_VERSION__,
+                })}
+              </span>
+              <span>
+                {t('creation.libraries.offline', {
+                  count: catalog.libraries.length,
+                })}
+              </span>
+            </div>
+            <ul
+              className="creation-modules-grid"
+              aria-label={t('creation.libraries.select')}
             >
-              {selected ? (
-                <>
-                  <DetailIcon aria-hidden="true" />
-                  {selected}
-                </>
-              ) : (
-                t('creation.libraries.open')
-              )}
-            </DialogTitle>
-            <DialogDescription className="creation-modules-description">
-              {entry
-                ? t(`creation.libraries.purpose.${entry.id}`)
-                : t('creation.libraries.hint')}
-            </DialogDescription>
-            <button
-              type="button"
-              className="creation-modules-close pnds-focus-ring"
-              aria-label={t('creation.libraries.close')}
-              disabled={busy}
-              onClick={close}
-            >
-              <X aria-hidden="true" />
-            </button>
-          </DialogHeader>
-          <div ref={body} className="creation-modules-body">
-            {!selected && catalog && (
-              <>
-                <div className="creation-modules-release">
-                  <span className="creation-modules-badge">
-                    {t('creation.modules.appVersion', {
-                      version: __APP_VERSION__,
-                    })}
-                  </span>
-                  <span>
-                    {t('creation.libraries.offline', {
-                      count: catalog.libraries.length,
-                    })}
-                  </span>
-                </div>
-                <ul
-                  className="creation-modules-grid"
-                  aria-label={t('creation.libraries.select')}
-                >
-                  {catalog.libraries.map(library => {
-                    const Icon = libraryIcons[library.id] ?? PackagePlus
-                    const id = `${descriptionId}-${library.id}`
-                    const state =
-                      library.referencedVersion === library.version
-                        ? 'added'
-                        : library.referencedVersion
-                          ? 'different'
-                          : 'available'
-                    return (
-                      <li key={library.id}>
-                        <button
-                          type="button"
-                          ref={node => {
-                            cards.current[library.id] = node
-                          }}
-                          className="creation-module-card pnds-focus-ring"
-                          aria-label={library.id}
-                          aria-describedby={`${id}-summary ${id}-state`}
-                          disabled={busy}
-                          onClick={() => choose(library.id)}
+              {catalog.libraries.map(library => {
+                const Icon = libraryIcons[library.id] ?? PackagePlus
+                const id = `${descriptionId}-${library.id}`
+                const state =
+                  library.referencedVersion === library.version
+                    ? 'added'
+                    : library.referencedVersion
+                      ? 'different'
+                      : 'available'
+                return (
+                  <li key={library.id}>
+                    <button
+                      type="button"
+                      ref={node => {
+                        cards.current[library.id] = node
+                      }}
+                      className="creation-module-card pnds-focus-ring"
+                      aria-label={library.id}
+                      aria-describedby={`${id}-summary ${id}-state`}
+                      disabled={busy}
+                      onClick={() => choose(library.id)}
+                    >
+                      <span className="creation-module-card-heading">
+                        <Icon aria-hidden="true" />
+                        <strong>{library.id}</strong>
+                      </span>
+                      <span
+                        className="creation-module-summary"
+                        id={`${id}-summary`}
+                      >
+                        {t(`creation.libraries.purpose.${library.id}`)}
+                      </span>
+                      <span className="creation-module-card-footer">
+                        <span>
+                          {library.version} ·{' '}
+                          {t(`creation.libraries.scope.${library.kind}`)}
+                        </span>
+                        <span
+                          id={`${id}-state`}
+                          className="creation-modules-badge"
+                          data-state={state}
                         >
-                          <span className="creation-module-card-heading">
-                            <Icon aria-hidden="true" />
-                            <strong>{library.id}</strong>
-                          </span>
-                          <span
-                            className="creation-module-summary"
-                            id={`${id}-summary`}
-                          >
-                            {t(`creation.libraries.purpose.${library.id}`)}
-                          </span>
-                          <span className="creation-module-card-footer">
-                            <span>
-                              {library.version} ·{' '}
-                              {t(`creation.libraries.scope.${library.kind}`)}
-                            </span>
-                            <span
-                              id={`${id}-state`}
-                              className="creation-modules-badge"
-                              data-state={state}
-                            >
-                              {t(`creation.libraries.badge.${state}`)}
-                            </span>
-                          </span>
-                        </button>
-                      </li>
-                    )
-                  })}
-                </ul>
-                <p className="creation-modules-note">
-                  {t('creation.libraries.wiring')}
-                </p>
-              </>
-            )}
-            {entry && catalog && (
-              <>
-                <div className="creation-modules-release">
-                  <span className="creation-modules-badge">
-                    {entry.version}
-                  </span>
-                  <span>{t(`creation.libraries.scope.${entry.kind}`)}</span>
-                  {alreadyAdded && (
-                    <span className="creation-modules-badge" data-state="added">
-                      {t('creation.libraries.badge.added')}
-                    </span>
-                  )}
-                </div>
-                <dl className="creation-module-facts">
-                  <dt>{t('creation.libraries.facts.version')}</dt>
-                  <dd>
-                    <p>
-                      {t('creation.libraries.fixedVersion', {
-                        version: entry.version,
-                      })}
-                    </p>
-                    {entry.referencedVersion && (
-                      <p>
-                        {t('creation.libraries.reference', {
-                          version: entry.referencedVersion,
-                        })}
-                      </p>
-                    )}
-                    {entry.referencedVersion && !alreadyAdded && (
-                      <p className="creation-modules-version-note">
-                        {t('creation.libraries.replaceReference')}
-                      </p>
-                    )}
-                    <details className="creation-module-source">
-                      <summary className="pnds-focus-ring">
-                        {t('creation.libraries.sourceDetails')}
-                      </summary>
-                      <p>{entry.source.url}</p>
-                      <p className="creation-module-path">
-                        {entry.source.integrity}
-                      </p>
-                    </details>
-                  </dd>
-                  <dt>{t('creation.libraries.facts.runtime')}</dt>
-                  <dd>{t(`creation.libraries.kind.${entry.kind}`)}</dd>
-                  <dt>{t('creation.libraries.facts.wiring')}</dt>
-                  <dd>{t('creation.libraries.wiring')}</dd>
-                  {!alreadyAdded && (
-                    <>
-                      <dt>{t('creation.libraries.facts.projectVersion')}</dt>
-                      <dd className="space-y-2">
-                        <label className="grid gap-2">
-                          <span>{t('creation.libraries.projectVersion')}</span>
-                          <Input
-                            aria-describedby="creation-shared-current-version"
-                            value={projectVersion}
-                            disabled={busy}
-                            placeholder={catalog.projectVersion}
-                            onChange={event =>
-                              setProjectVersion(event.target.value)
-                            }
-                          />
-                        </label>
-                        <p
-                          id="creation-shared-current-version"
-                          className="text-xs"
-                        >
-                          {t('creation.libraries.currentProjectVersion', {
-                            version: catalog.projectVersion,
-                          })}
-                        </p>
-                      </dd>
-                    </>
-                  )}
-                </dl>
-                {alreadyAdded && (
-                  <p className="creation-module-state" role="status">
-                    {t('creation.libraries.alreadyAdded')}
-                  </p>
-                )}
-              </>
-            )}
-            {complete && (
-              <p
-                className="creation-module-result"
-                role="status"
-                aria-atomic="true"
-              >
-                {t('creation.libraries.complete')}
-              </p>
-            )}
-            {error && <CreationErrorNotice error={error} />}
-            {busy && (
-              <p className="creation-module-state" role="status">
-                {t('creation.loading')}
-              </p>
-            )}
-          </div>
-          <DialogFooter className="creation-modules-footer">
-            {selected ? (
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => choose(null)}
-              >
-                <ArrowLeft className="rtl:rotate-180" aria-hidden="true" />
-                {t('creation.libraries.back')}
-              </Button>
-            ) : (
-              <Button variant="outline" disabled={busy} onClick={close}>
-                {t('creation.cancel')}
-              </Button>
-            )}
-            <div className="creation-modules-footer-actions">
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => void load()}
-              >
-                {t('creation.libraries.reload')}
-              </Button>
-              {selected && (
-                <Button
-                  disabled={
-                    busy ||
-                    disabled ||
-                    !entry ||
-                    alreadyAdded ||
-                    !projectVersion.trim() ||
-                    projectVersion.trim() === catalog?.projectVersion
-                  }
-                  onClick={() => void adopt()}
-                >
-                  {t('creation.libraries.adopt')}
-                </Button>
+                          {t(`creation.libraries.badge.${state}`)}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            <p className="creation-modules-note">
+              {t('creation.libraries.wiring')}
+            </p>
+          </>
+        )}
+        {entry && catalog && (
+          <>
+            <div className="creation-modules-release">
+              <span className="creation-modules-badge">{entry.version}</span>
+              <span>{t(`creation.libraries.scope.${entry.kind}`)}</span>
+              {alreadyAdded && (
+                <span className="creation-modules-badge" data-state="added">
+                  {t('creation.libraries.badge.added')}
+                </span>
               )}
             </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+            <dl className="creation-module-facts">
+              <dt>{t('creation.libraries.facts.version')}</dt>
+              <dd>
+                <p>
+                  {t('creation.libraries.fixedVersion', {
+                    version: entry.version,
+                  })}
+                </p>
+                {entry.referencedVersion && (
+                  <p>
+                    {t('creation.libraries.reference', {
+                      version: entry.referencedVersion,
+                    })}
+                  </p>
+                )}
+                {entry.referencedVersion && !alreadyAdded && (
+                  <p className="creation-modules-version-note">
+                    {t('creation.libraries.replaceReference')}
+                  </p>
+                )}
+                <details className="creation-module-source">
+                  <summary className="pnds-focus-ring">
+                    {t('creation.libraries.sourceDetails')}
+                  </summary>
+                  <p>{entry.source.url}</p>
+                  <p className="creation-module-path">
+                    {entry.source.integrity}
+                  </p>
+                </details>
+              </dd>
+              <dt>{t('creation.libraries.facts.runtime')}</dt>
+              <dd>{t(`creation.libraries.kind.${entry.kind}`)}</dd>
+              <dt>{t('creation.libraries.facts.wiring')}</dt>
+              <dd>{t('creation.libraries.wiring')}</dd>
+              {!alreadyAdded && (
+                <>
+                  <dt>{t('creation.libraries.facts.projectVersion')}</dt>
+                  <dd className="space-y-2">
+                    <label className="grid gap-2">
+                      <span>{t('creation.libraries.projectVersion')}</span>
+                      <Input
+                        aria-describedby="creation-shared-current-version"
+                        value={projectVersion}
+                        disabled={busy}
+                        placeholder={catalog.projectVersion}
+                        onChange={event =>
+                          setProjectVersion(event.target.value)
+                        }
+                      />
+                    </label>
+                    <p id="creation-shared-current-version" className="text-xs">
+                      {t('creation.libraries.currentProjectVersion', {
+                        version: catalog.projectVersion,
+                      })}
+                    </p>
+                  </dd>
+                </>
+              )}
+            </dl>
+            {alreadyAdded && (
+              <p className="creation-module-state" role="status">
+                {t('creation.libraries.alreadyAdded')}
+              </p>
+            )}
+          </>
+        )}
+        {complete && (
+          <p
+            className="creation-module-result"
+            role="status"
+            aria-atomic="true"
+          >
+            {t('creation.libraries.complete')}
+          </p>
+        )}
+        {error && <CreationErrorNotice error={error} />}
+        {busy && (
+          <p className="creation-module-state" role="status">
+            {t('creation.loading')}
+          </p>
+        )}
+      </div>
+      <DialogFooter className="creation-modules-footer">
+        {selected ? (
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => choose(null)}
+          >
+            <ArrowLeft className="rtl:rotate-180" aria-hidden="true" />
+            {t('creation.libraries.back')}
+          </Button>
+        ) : (
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t('creation.cancel')}
+          </Button>
+        )}
+        <div className="creation-modules-footer-actions">
+          <Button variant="outline" disabled={busy} onClick={() => void load()}>
+            {t('creation.libraries.reload')}
+          </Button>
+          {selected && (
+            <Button
+              disabled={
+                busy ||
+                disabled ||
+                !entry ||
+                alreadyAdded ||
+                !projectVersion.trim() ||
+                projectVersion.trim() === catalog?.projectVersion
+              }
+              onClick={() => void adopt()}
+            >
+              {t('creation.libraries.adopt')}
+            </Button>
+          )}
+        </div>
+      </DialogFooter>
+    </div>
   )
 }

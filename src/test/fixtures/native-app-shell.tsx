@@ -7,6 +7,7 @@ import '@/i18n'
 import i18n from '@/i18n/config'
 import '@/App.css'
 import { AppShell } from '@/components/shell/AppShell'
+import { useHostEntry } from '@/hooks/use-host-entry'
 import { CloseConfirmDialog } from '@/components/shell/CloseConfirmDialog'
 import { QuitConfirmDialog } from '@/components/shell/QuitConfirmDialog'
 import { SettingsPanel } from '@/components/settings'
@@ -42,8 +43,11 @@ const fixture = globalThis as typeof globalThis & {
     case?:
       | 'score'
       | 'creation-terminal'
+      | 'close-shortcut'
+      | 'monitor-seam'
       | 'controller-mapping'
       | 'client-controller-mapping'
+    nameless?: boolean
     interactive?: boolean
   }
   fixtureState: string
@@ -61,6 +65,7 @@ const fixture = globalThis as typeof globalThis & {
   fixtureClientSidebar: (open: boolean) => void
   fixtureSidebar: (open: boolean) => void
   fixtureTheme: (theme: ColorTheme) => Promise<void>
+  fixtureMonitorZoom: (zoom: number) => void
   fixtureCreation: () => Promise<void>
   fixtureRunCreationChecks: () => Promise<void>
   fixtureResult?: Record<string, unknown>
@@ -93,6 +98,12 @@ if (clientControllerMapping) {
   fixture.fixtureClientSidebar = open =>
     useClientSidebarStore.getState().setOpen(open)
 }
+
+function HostEntryFixture() {
+  useHostEntry()
+  return null
+}
+
 fixture.fixtureSidebar = open => {
   const element = document.querySelector(
     open ? '[data-sidebar-hover-zone]' : '[data-sidebar-motion]'
@@ -110,6 +121,8 @@ fixture.fixtureTheme = async theme => {
   setColorThemeAttribute(theme)
   useSettingsStore.setState({ colorThemeSetting: theme })
 }
+fixture.fixtureMonitorZoom = zoom =>
+  useSessionStore.setState({ monitorZoom: zoom })
 fixture.fixtureCreation = async () => {
   await useCreationStore.getState().prepareModeSwitch(config.project)
   if (!(await useCreationStore.getState().commitModeSwitch()))
@@ -177,6 +190,15 @@ const click = (selector: string, scope: ParentNode = document) => {
   )
   assert(button && !button.disabled, `Missing enabled button: ${selector}`)
   button.click()
+}
+const endTerminalFromToolbar = async () => {
+  click('[data-terminal-action="end"]')
+  const selector = '[data-terminal-action="confirm-end"]'
+  await wait(
+    () => visible(document.querySelector(selector)),
+    'terminal end confirmation'
+  )
+  click(selector)
 }
 const clickNavigation = async (name: string) => {
   const identity = workspaceIdentity()
@@ -542,6 +564,21 @@ const palette = {
 >
 const rgb = (color: { r: number; g: number; b: number }) =>
   `#${[color.r, color.g, color.b].map(value => value.toString(16).padStart(2, '0')).join('')}`
+const cssHex = (value: string) => {
+  const channels = value
+    .match(/[\d.]+/g)
+    ?.slice(0, 3)
+    .map(Number)
+  assert(channels?.length === 3, `Unexpected CSS color: ${value}`)
+  const [r = 0, g = 0, b = 0] = channels
+  return rgb({ r, g, b })
+}
+const ansiForegrounds = (vt: NonNullable<Terminal['wasmTerm']>) =>
+  vt
+    .getLine(0)
+    ?.slice(0, 16)
+    .map(cell => rgb({ r: cell.fg_r, g: cell.fg_g, b: cell.fg_b }))
+
 async function checkTheme(theme: ColorTheme, identity: string) {
   await applyColorThemeSetting(theme)
   if (terminalPhase() === 'ended') click('[data-terminal-action="open"]')
@@ -575,10 +612,7 @@ async function checkTheme(theme: ColorTheme, identity: string) {
     rgb(colors.foreground) === palette[theme].foreground,
     `${theme}: wrong foreground`
   )
-  const cells = terminal.wasmTerm.getLine(0) ?? []
-  const actualAnsi = cells
-    .slice(0, 16)
-    .map(cell => rgb({ r: cell.fg_r, g: cell.fg_g, b: cell.fg_b }))
+  const actualAnsi = ansiForegrounds(terminal.wasmTerm)
   assert(
     JSON.stringify(actualAnsi) === JSON.stringify(palette[theme].ansi),
     `${theme}: standard 16 colors changed: ${JSON.stringify(actualAnsi)}`
@@ -603,11 +637,41 @@ async function checkTheme(theme: ColorTheme, identity: string) {
     'Explicit extended-index color changed'
   )
   await capture(`terminal-theme-${theme}`)
+  const readingPalettes = []
+  for (const [title, selector, name] of [
+    [i18n.t('assistant.title'), '.creation-assistant', 'assistant'],
+    [i18n.t('creation.versions.tab'), '.creation-git-page', 'versions'],
+  ] as const) {
+    await clickNavigation(title)
+    const page = [...document.querySelectorAll(selector)].find(visible)
+    assert(page, `${theme}: ${name} reading page is not visible`)
+    const style = getComputedStyle(page)
+    assert(
+      cssHex(style.backgroundColor) === palette[theme].background,
+      `${theme}: ${name} background differs from terminal`
+    )
+    assert(
+      cssHex(style.color) === palette[theme].foreground,
+      `${theme}: ${name} text differs from terminal`
+    )
+    await capture(`${name}-theme-${theme}`)
+    readingPalettes.push({
+      name,
+      background: style.backgroundColor,
+      foreground: style.color,
+    })
+  }
+  await clickNavigation(i18n.t('creation.terminal.title'))
+  assert(
+    expectOk(await commands.getProjectTerminal(identity))?.id === session.id,
+    'Reading-page color checks replaced the live terminal'
+  )
   return {
     theme,
     sessionId: session.id,
     colors,
     ansi: actualAnsi,
+    readingPalettes,
     screenshot: `terminal-theme-${theme}.png`,
   }
 }
@@ -694,7 +758,7 @@ fixture.fixtureRunCreationChecks = () =>
       ).join('')
       assert(
         wasmSha256 ===
-          '9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543',
+          '569ce7c956d63ad072e5b3b42215da38680e09b8b80536ff068c5d5aac4413e9',
         'The WKWebView did not receive the adopted WASM bytes'
       )
       evidence.servedWasm = { url: wasmUrl, sha256: wasmSha256 }
@@ -798,28 +862,79 @@ fixture.fixtureRunCreationChecks = () =>
       await clickNavigation(i18n.t('creation.terminal.title'))
       const themes: unknown[] = []
       themes.push(await checkTheme('pond', identity))
+
+      currentStep = 'live theme with active terminal search'
+      const terminal = observedTerminal?.deref()
+      const vt = terminal?.wasmTerm
+      const canvas = terminal?.renderer?.getCanvas()
+      const context = canvas?.getContext('2d')
+      const header = terminalPane()?.querySelector('.creation-terminal-header')
+      assert(vt && canvas && context && header, 'Missing live theme surface')
+      click('.creation-terminal-search button')
+      const searchInput = '.creation-terminal-search input'
+      await wait(() =>
+        visible(terminalPane()?.querySelector(searchInput) ?? null)
+      )
+      const search =
+        terminalPane()?.querySelector<HTMLInputElement>(searchInput)
+      assert(search, 'Missing terminal search field')
+      const query = 'THEME_pond_354'
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value'
+      )?.set?.call(search, query)
+      search.dispatchEvent(new InputEvent('input', { bubbles: true }))
+      const highlight = '[data-terminal-search-match="current"]'
+      await wait(
+        () => document.querySelector(highlight),
+        'highlight the existing Pond sample'
+      )
+      const mark = document.querySelector(highlight)
+      assert(mark, 'Missing live terminal search highlight')
+      const before = getComputedStyle(mark).backgroundColor
       await applyColorThemeSetting('stage')
+      await wait(() => {
+        const pixel = context.getImageData(
+          Math.floor(canvas.width / 2),
+          canvas.height - 2,
+          1,
+          1
+        ).data
+        const [r = 0, g = 0, b = 0, alpha] = pixel
+        return alpha === 255 && rgb({ r, g, b }) === palette.stage.background
+      }, 'paint Stage on the existing canvas')
       assert(
-        expectOk(await commands.getProjectTerminal(identity))?.id === first.id,
+        expectOk(await commands.getProjectTerminal(identity))?.id ===
+          first.id && terminal?.wasmTerm === vt,
         'Theme switch restarted the shell'
       )
       assert(
-        rgb(
-          observedTerminal?.deref()?.wasmTerm?.getColors().background ?? {
-            r: -1,
-            g: -1,
-            b: -1,
-          }
-        ) === palette.pond.background,
-        'Existing terminal changed its creation palette'
+        rgb(vt.getColors().foreground) === palette.stage.foreground &&
+          JSON.stringify(ansiForegrounds(vt)) ===
+            JSON.stringify(palette.stage.ansi),
+        'Theme switch did not recolor existing terminal text'
+      )
+      assert(
+        cssHex(getComputedStyle(header).backgroundColor) ===
+          palette.stage.background &&
+          cssHex(getComputedStyle(header).color) === palette.stage.foreground,
+        'Theme switch left the header in Pond'
+      )
+      assert(
+        mark.isConnected &&
+          search.value === query &&
+          cssHex(getComputedStyle(mark).outlineColor) === '#b5cdbb' &&
+          getComputedStyle(mark).backgroundColor !== before,
+        'Theme switch lost the active search or its highlight colors'
       )
       evidence.liveTheme = {
         sessionId: first.id,
         appTheme: 'stage',
-        terminalTheme: 'pond',
+        terminalTheme: 'stage',
+        preservedSearch: true,
       }
       for (const theme of ['sand', 'stage', 'brutal'] as const) {
-        click('[data-terminal-action="end"]')
+        await endTerminalFromToolbar()
         await wait(
           () => terminalPhase() === 'ended',
           `end terminal before ${theme}`
@@ -838,7 +953,7 @@ fixture.fixtureRunCreationChecks = () =>
         exited?.exitCode === 7,
         'The workbench did not observe the actual shell exit code'
       )
-      click('[data-terminal-action="end"]')
+      await endTerminalFromToolbar()
       await wait(() => terminalPhase() === 'ended', 'end exited terminal')
       click('[data-terminal-action="open"]')
       await wait(() => terminalPhase() === 'running', 'reopen ended terminal')
@@ -876,7 +991,7 @@ fixture.fixtureRunCreationChecks = () =>
         'external native channel revocation surfaces error'
       )
       await capture('terminal-channel-error')
-      click('[data-terminal-action="end"]')
+      await endTerminalFromToolbar()
       await wait(
         () => terminalPhase() === 'ended',
         'end externally revoked view'
@@ -961,6 +1076,7 @@ fixture.fixtureProbe = () => {
   const surface = document.querySelector<HTMLElement>(
     '[data-native-project-page]'
   )
+  const bar = document.querySelector('.desktop-bar')
   const ancestors: unknown[] = []
   for (let node = surface; node; node = node.parentElement) {
     const s = getComputedStyle(node)
@@ -988,6 +1104,12 @@ fixture.fixtureProbe = () => {
     loaded: useSessionStore.getState().monitorLoaded,
     timeout: useSessionStore.getState().monitorLoadTimedOut,
     surface: !!surface,
+    bar: bar && {
+      top: bar.getBoundingClientRect().top,
+      border: getComputedStyle(bar).borderBlockStartColor,
+      borderWidth: getComputedStyle(bar).borderBlockStartWidth,
+    },
+    viewport: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
     ancestors,
     covers: [
       ...document.querySelectorAll(
@@ -1069,11 +1191,12 @@ function installCreationControls() {
 }
 ;(async () => {
   await i18n.changeLanguage('en')
-  await syncWindowCorners('pond')
-  setColorThemeAttribute('pond')
+  const theme = config.case === 'monitor-seam' ? 'stage' : 'pond'
+  await syncWindowCorners(theme)
+  setColorThemeAttribute(theme)
   useSettingsStore.setState({
     nodeNameSetting: 'AppShell fixture',
-    colorThemeSetting: 'pond',
+    colorThemeSetting: theme,
   })
   usePerformanceRoleStore
     .getState()
@@ -1083,6 +1206,7 @@ function installCreationControls() {
   createRoot(root).render(
     <ThemeProvider>
       <TooltipProvider>
+        {config.nameless && <HostEntryFixture />}
         <AppShell />
         {(creationTerminal || controllerMapping) && <SettingsPanel />}
         {creationTerminal && (
@@ -1156,6 +1280,7 @@ function installCreationControls() {
   )
   await wait(() => !document.querySelector('.desktop-runtime-cover'))
   await new Promise(resolve => setTimeout(resolve, 400))
+  if (config.case === 'close-shortcut') await buildAppMenu()
   fixture.fixtureState = 'monitor-revealed'
 })().catch(error => {
   fixture.fixtureErrors.push(String(error))

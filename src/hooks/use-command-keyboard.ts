@@ -8,10 +8,10 @@ import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useCreationReadingStore } from '@/store/creation-reading-store'
 import { HANDOFF_PATH } from '@/store/creation-handoff-store'
 import { useEffect } from 'react'
-import { useKeyboardStore } from '@/store/keyboard-store'
+import { releaseCommandKey, useKeyboardStore } from '@/store/keyboard-store'
 import { saveActiveCreationParticipant } from '@/lib/creation-lifecycle'
 import { useSettingsStore } from '@/store/settings-store'
-import { visibleProjectPaths, useProjectStore } from '@/store/project-store'
+import { visibleProjectCards, useProjectStore } from '@/store/project-store'
 import {
   selectProject,
   moveProjectSelection,
@@ -81,31 +81,9 @@ export function hasOpenOverlayBesidesSettings(): boolean {
   )
 }
 
-/**
- * v1.3.5 (#106): self-heal for a stuck ⌘-held state. The Meta keyup can
- * be swallowed when focus sits inside the out-of-process monitor iframe
- * at release — no main-frame keyup arrives, and the iframe's blur never
- * fires either — leaving `commandKeyPressed` stuck at true: badges that
- * won't clear and a sidebar peek that won't quit. Every heal below acts
- * only on that stuck-true state; a real hold never trips it. Native
- * selection reveal follows the same release/self-heal path (#202).
- */
-function healStuckCommandKey(): void {
-  const {
-    commandKeyPressed,
-    setCommandKeyPressed,
-    projectSelectionRevealed,
-    setProjectSelectionRevealed,
-  } = useKeyboardStore.getState()
-  if (commandKeyPressed) setCommandKeyPressed(false)
-  if (projectSelectionRevealed) setProjectSelectionRevealed(false)
-}
-
-/** The pointer half of the self-heal: a mousemove/pointerdown whose
- * modifier report says Meta is UP is authoritative proof the key was
- * released — a real hold reports Meta down and changes nothing. */
+/** Repair a keyup missed by the shell when the pointer reports Meta up. */
 function healIfPointerReportsMetaUp(event: MouseEvent): void {
-  if (!event.getModifierState('Meta')) healStuckCommandKey()
+  if (!event.getModifierState('Meta')) releaseCommandKey()
 }
 
 /**
@@ -113,7 +91,7 @@ function healIfPointerReportsMetaUp(event: MouseEvent): void {
  * level, active in every window state — the shortcuts must not depend on
  * sidebar visibility.
  *
- * - ⌘ held → `commandKeyPressed` (badges + running-state sidebar peek)
+ * - ⌘ held → `commandKeyPressed` (running-state sidebar peek)
  * - ⌘, → toggle the in-app settings panel (v1.2.0, issue #13)
  * - ⌘R → rename the selected project (folder name inside a folder view
  *   with nothing selected) via the same entry as the Edit-menu item
@@ -166,7 +144,7 @@ export function useCommandKeyboard(): void {
       // #106: a non-Meta keydown carrying no modifier while the store
       // says ⌘ is held is proof the Meta keyup was swallowed — heal.
       if (!event.metaKey) {
-        healStuckCommandKey()
+        releaseCommandKey()
         return
       }
       if (event.repeat) return
@@ -280,30 +258,21 @@ export function useCommandKeyboard(): void {
       if (!/^[1-9]$/.test(event.key)) return
       if (isEditableTarget(event.target)) return
       event.preventDefault()
-      const { recentProjectPaths, projectFolders, activeFolderId } =
-        useProjectStore.getState()
-      const path = visibleProjectPaths(
-        recentProjectPaths,
-        projectFolders,
-        activeFolderId
-      )[Number(event.key) - 1]
+      const project = useProjectStore.getState()
+      const path = visibleProjectCards(project, project.activeFolderId)[
+        Number(event.key) - 1
+      ]?.path
       if (path) selectProject(path)
     }
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (event.key === 'Meta') {
-        healStuckCommandKey()
-      }
-    }
-
-    const handleBlur = () => {
-      healStuckCommandKey()
+      if (event.key === 'Meta') releaseCommandKey()
     }
 
     window.addEventListener('keydown', handleEscape, true)
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
-    window.addEventListener('blur', handleBlur)
+    window.addEventListener('blur', releaseCommandKey)
     // #106: pointer self-heal — the first main-frame mousemove/pointerdown
     // after a swallowed Meta keyup carries the true modifier state.
     window.addEventListener('mousemove', healIfPointerReportsMetaUp)
@@ -312,7 +281,7 @@ export function useCommandKeyboard(): void {
       window.removeEventListener('keydown', handleEscape, true)
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
-      window.removeEventListener('blur', handleBlur)
+      window.removeEventListener('blur', releaseCommandKey)
       window.removeEventListener('mousemove', healIfPointerReportsMetaUp)
       window.removeEventListener('pointerdown', healIfPointerReportsMetaUp)
     }

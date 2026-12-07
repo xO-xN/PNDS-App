@@ -16,7 +16,7 @@
 npm run init:pnds -- --name '潮线' --author '林' --description '双人演奏的数字乐谱'
 ```
 
-初始化会写入独立的工程 ID 和填写的工程信息。`docs/template-source.json` 记录实际采用的 Blank 来源版本。重复运行会保留已有工程身份和文件。随后可用自己习惯的工具继续创作。[Blank 实现说明](./implementation.md)
+初始化会写入独立的工程 ID 和填写的工程信息。`docs/template-source.json` 记录 Blank 来源版本和所选音频模式。重复运行会保留已有工程身份和文件。随后可用自己习惯的工具继续创作。 [Blank 实现说明](./implementation.md)
 
 如果初始化中断且留下 `.pnds-init/`，先确认初始化命令已经停止。若 `manifest.json` 中仍是 `pnds-blank-template`，先另存中断后做过的修改，再在备份目录存在时运行 `cp -R .pnds-init/backup/. .` 恢复原文件。将 `.pnds-init/` 移出仓库，再运行初始化命令。如果 manifest 已经写入你的工程 ID，移走临时目录即可继续编辑。
 
@@ -34,7 +34,7 @@ git push
 
 ```sh
 npm install
-npm start -- --audio-mode none
+npm run preview:score
 ```
 
 - 演奏端（performer）在 [http://localhost:6868/](http://localhost:6868/)
@@ -42,7 +42,7 @@ npm start -- --audio-mode none
 
 在 Codespaces 中，从 **Ports** 面板转发 `6868` 和 `6869`，再打开各自的转发地址。自己预览时使用私有转发即可。[Codespaces 端口转发说明](https://docs.github.com/zh/codespaces/developing-in-a-codespace/forwarding-ports-in-your-codespace)
 
-在终端按 Ctrl+C 停止预览。需要 Internal 音频时，在 PNDS App 中运行工程，由 Host 提供音频环境。
+在终端按 Ctrl+C 停止预览。按实现说明测试工程所选的音频模式。 [Blank 实现说明](./implementation.md)
 
 ## 在 PNDS App 继续创作
 

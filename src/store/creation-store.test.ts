@@ -4,7 +4,6 @@ import { commands, type CreationWorkspace } from '@/lib/tauri-bindings'
 import { useCreationStore } from './creation-store'
 import { useSessionStore } from './session-store'
 import { useCreationFilesStore } from './creation-files-store'
-import { open } from '@tauri-apps/plugin-dialog'
 
 const workspace: CreationWorkspace = {
   project: {
@@ -38,10 +37,10 @@ describe('creation workflow', () => {
 
   it('discards a native selection returned after leaving and entering creation again', async () => {
     let resolvePicker!: (path: string) => void
-    vi.mocked(open).mockImplementationOnce(
+    vi.mocked(commands.pickProjectOrBundle).mockImplementationOnce(
       () =>
         new Promise(resolve => {
-          resolvePicker = resolve
+          resolvePicker = path => resolve({ status: 'ok', data: path })
         })
     )
     await useCreationStore.getState().enter()

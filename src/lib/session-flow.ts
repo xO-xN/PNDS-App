@@ -37,6 +37,7 @@ import {
   isNodeConfigComplete,
   isValidOscTarget,
   updatePreferences,
+  waitForPreferenceWrites,
 } from '@/lib/preferences'
 
 /**
@@ -468,6 +469,7 @@ async function dispatchStart(
   const update = useCreationStore.getState().active
     ? await useCreationFilesStore.getState().capture(plan.path)
     : null
+  await waitForPreferenceWrites()
   if (!owns()) return false
   if (replace) {
     // Warning recovery belongs to the runtime the operator saw. Consent,
@@ -586,6 +588,7 @@ export async function startCreationTest(
   if (
     !creation.active ||
     creation.workspace?.project.identity !== identity ||
+    creation.workspace.project.source !== 'folder' ||
     creation.opening ||
     creation.modePhase !== 'idle' ||
     startInFlight ||
@@ -750,6 +753,7 @@ export async function startMergeCandidateTest(
       candidate.id
     )
     if (disposed.status === 'error') throw disposed.error
+    await waitForPreferenceWrites()
     if (!owns()) return null
     const checkpoint = mainSessionFacts.capture()
     const result = await commands.startMergeCandidateRuntime(

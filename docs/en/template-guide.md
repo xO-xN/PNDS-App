@@ -4,11 +4,18 @@
 
 ## Create a Blank project
 
-Choose **Blank** from the Creation home or project picker. Enter a project name, a folder name and a parent folder. Creator, introduction and Git identity are optional. Choose an unused destination. The workspace opens after creation, ready for you to start a test. Blank starts silent.
+Choose **Blank** from Creation Home or the project picker. Enter the project name and location, then select its audio mode. Internal starts with silence on the App's audio engine. External uses the configured OSC device. None runs score pages and interactions. The chosen mode determines the manifest, audio files and agent instructions. Start a test from the workspace.
+
+From a terminal, use the CLI bundled with your target PNDS App. Choose a new directory under an existing parent. The default audio mode is Internal and this example selects None. The JSON result includes the project path, independent ID and Blank template version.
+
+```sh
+"/Applications/PNDS.app/Contents/MacOS/pnds" init ./my-score \
+  --name "My Score" --audio-mode none --json
+```
 
 ## Start from GitHub
 
-To work in an external editor or Codespaces, open the [official PNDS template](https://github.com/xO-xN/PNDS-Template) and choose **Use this template → Create a new repository**. Use the default branch. Follow the instructions in the new repository to initialize the project, preview it without audio, and open it in the App later.
+To work in an external editor or Codespaces, choose the official template for your audio mode and use **Use this template → Create a new repository** to copy its default branch. Initialize the new project, then run `npm run preview:score` to check the score and performer pages without audio. [Internal](https://github.com/xO-xN/PNDS-Template) · [External](https://github.com/xO-xN/PNDS-Template-External) · [None](https://github.com/xO-xN/PNDS-Template-None)
 
 If you already created a Blank project in the App, use the [first template backup workflow](./app-tutorial.md#verify-an-official-template-repository-for-the-first-backup).
 
@@ -38,13 +45,26 @@ See [hub](./modules/hub.md) for integration and dependencies.
 
 Ordinary touch participation uses HTTP. Set up [trusted HTTPS](./reference/https.md) when browser APIs require a secure context. See [native media](./reference/native-media.md) for native device input.
 
+### Wire External master volume
+
+Authors and agents reserve `/pnds/v1/master/gain` for the PNDS Host and give the work's parameters their own OSC addresses. Register the volume handler on the same UDP listener as the work at `PNDS_OSC_TARGET`. Validate one float32 linear gain in `[0.0, 1.0]` and apply it with a short ramp to every channel of the work's mix bus. A gain of `0.0` mutes the bus. Set the single project OSC target in the App. During rehearsal, exercise the work's messages, the bottom-bar fader and `⌘M` to verify the wiring. [Protocol and SuperCollider example](./reference/osc.md#external-master-volume-v1)
+
 ## 3. Dress rehearsal self-check
 
-Start the saved project with [live testing](./app-tutorial.md#real-time-testing-and-performer-windows). Compile edited SynthDefs and confirm they are loaded. Check the monitor or projection, performer phone and sound as the work requires.
+Start the saved project with [live testing](./app-tutorial.md#real-time-testing-and-performer-windows). Compile edited SynthDefs and confirm they are loaded. Record each operator's entry, first action and observable result in the project's `docs/implementation.md`. Exercise the main App monitor and creation test QR as the work requires, and check projection and sound.
+
+For works that use the performance QR, open the full performer URL on a phone, follow the project's own admission flow and verify the effect of a real action. When delivering a `.pnds`, repeat these checks from the installed project. [QR codes](./modules/qr.md) · [Browser participation protocol](./reference/browser-participation.md)
 
 ## 4. Packaging and publishing
 
 Choose **Generate .pnds** in the workspace project menu, confirm the saved version and select the output. See the [bundle contract](./reference/pnds-bundle.md).
+
+The terminal command uses the same packer on saved files. It defaults to a sibling `<name>-<version>.pnds`. Use `--output` to choose a path outside the project and `--overwrite` to replace an existing bundle. The JSON result includes the actual path and SHA-256.
+
+```sh
+"/Applications/PNDS.app/Contents/MacOS/pnds" pack ./my-score \
+  --output ./dist/my-score.pnds --json
+```
 
 ## Discuss, edit and check independently
 

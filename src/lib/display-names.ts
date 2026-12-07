@@ -58,14 +58,15 @@ export function projectDisplayName(
   path: string,
   overrides: Readonly<Record<string, string>>,
   manifestNames: Readonly<Record<string, string>>,
-  currentProject: CurrentProject | null
+  currentProject: CurrentProject | null,
+  sessionName?: string | null
 ): string {
   if (overrides[path]) return overrides[path]
   const builtinAlias = BUILTIN_UTILITY_DISPLAY_NAMES[builtinUtilityId(path)]
   if (builtinAlias) return builtinAlias
   if (manifestNames[path]) return manifestNames[path]
   if (path === currentProject?.path) return currentProject.manifest.name
-  return titleCasePath(path)
+  return sessionName ?? titleCasePath(path)
 }
 
 /**

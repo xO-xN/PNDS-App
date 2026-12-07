@@ -4,7 +4,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import i18n from '@/i18n/config'
 import { commands } from '@/lib/tauri-bindings'
 import type { SessionSnapshot } from '@/lib/tauri-bindings'
-import { MONITOR_REVEAL_FADE_MS } from '@/lib/monitor-reveal'
+import {
+  MONITOR_REVEAL_FADE_MS,
+  MONITOR_REVEAL_TIMEOUT_MS,
+} from '@/lib/monitor-reveal'
 import { ProjectionApp } from './ProjectionApp'
 
 /**
@@ -86,6 +89,25 @@ const settleSwap = async () => {
 }
 
 const intro = () => screen.getByTestId('projection-intro')
+const audienceFrame = () =>
+  screen.getByTitle<HTMLIFrameElement>('Audience view')
+
+function venueMessage(
+  frame: HTMLIFrameElement,
+  data: object,
+  options: MessageEventInit = {}
+) {
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data,
+        origin: new URL(frame.src).origin,
+        source: frame.contentWindow,
+        ...options,
+      })
+    )
+  })
+}
 
 describe('ProjectionApp (#130 gate)', () => {
   beforeEach(() => {
@@ -134,6 +156,202 @@ describe('ProjectionApp (#130 gate)', () => {
     publish({ ...ready, performerQr: null })
     expect(screen.queryByTestId('performer-qr-overlay')).not.toBeInTheDocument()
     expect(intro()).toBe(original)
+  })
+
+  it('shows the selected performance and overlays its invitation without replacing the venue page', async () => {
+    vi.useFakeTimers()
+    render(<ProjectionApp />)
+    await flush()
+    const source = {
+      key: 'host:piece:run-one',
+      performanceId: 'run-one',
+      projectName: 'Remote Score',
+      venueUrl: 'http://192.168.1.20:43891/__pnds/venue',
+      readme: '# Audience notes',
+      cover: null,
+    }
+    const publishProjection = (
+      revision: number,
+      started: boolean,
+      invitation: unknown
+    ) => {
+      act(() => {
+        listeners.get('pnds:projection-state')?.({
+          publisherStartedAt: 1000,
+          revision,
+          role: 'client',
+          source,
+          venueRun: started ? 'visible-run' : null,
+          invitation,
+        })
+      })
+    }
+    publishProjection(1, false, null)
+    await settleSwap()
+    expect(screen.getByText('Audience notes')).toBeVisible()
+    expect(screen.queryByTitle('Project monitor')).not.toBeInTheDocument()
+
+    publishProjection(2, true, null)
+    const venue = audienceFrame()
+    expect(venue.getAttribute('src')).toContain(
+      '/__pnds/venue?pndsPerformanceId=run-one'
+    )
+    expect(
+      new URL(venue.getAttribute('src') ?? '').searchParams.get('surface')
+    ).toBe('venue')
+    expect(venue.closest('[inert]')).toHaveClass('opacity-0')
+    expect(venue).toHaveAttribute('tabindex', '-1')
+    fireEvent.load(venue)
+    venueMessage(venue, {
+      type: 'pnds:venue-connection',
+      performanceId: 'run-one',
+      connected: true,
+    })
+    venueMessage(venue, { type: 'pnds:venue-ready', performanceId: 'old-run' })
+    venueMessage(
+      venue,
+      { type: 'pnds:venue-ready', performanceId: 'run-one' },
+      { origin: 'http://foreign.test' }
+    )
+    await settleSwap()
+    expect(screen.getByText('Audience notes')).toBeVisible()
+    expect(venue.closest('[inert]')).toHaveClass('opacity-0')
+    expect(document.activeElement).not.toBe(venue)
+
+    venueMessage(venue, { type: 'pnds:venue-ready', performanceId: 'run-one' })
+    await settleSwap()
+    expect(screen.queryByTestId('projection-intro')).not.toBeInTheDocument()
+    expect(venue.closest('[inert]')).not.toHaveClass('opacity-0')
+    const invitation = {
+      url: 'https://example.test:9443/',
+      dataUrl: 'data:image/png;base64,aW1hZ2U=',
+    }
+    publishProjection(3, true, invitation)
+    expect(screen.getByText(invitation.url)).toBeVisible()
+    expect(audienceFrame()).toBe(venue)
+    publishProjection(4, true, null)
+    expect(screen.queryByText(invitation.url)).not.toBeInTheDocument()
+    expect(audienceFrame()).toBe(venue)
+
+    act(() => {
+      listeners.get('pnds:projection-state')?.({
+        publisherStartedAt: 1000,
+        revision: 5,
+        role: 'client',
+        source: null,
+        venueRun: null,
+        invitation: null,
+      })
+    })
+    expect(screen.getByTestId('projection-standby')).toBeVisible()
+    expect(venue).not.toBeInTheDocument()
+  })
+
+  it('keeps the Host intro on timeout and retries the audience page for the same show', async () => {
+    vi.useFakeTimers()
+    const ready = snapshot({
+      projectionStarted: true,
+      projectionVenue: {
+        url: 'http://127.0.0.1:59738/__pnds/venue',
+        performanceId: 'local-show',
+      },
+    })
+    vi.mocked(commands.getSessionState).mockResolvedValue({
+      status: 'ok',
+      data: ready,
+    })
+    render(<ProjectionApp />)
+    await flush()
+    const prepare = (revision: number, hostPerformanceId: string) => {
+      act(() => {
+        listeners.get('pnds:projection-state')?.({
+          publisherStartedAt: 1000,
+          revision,
+          role: 'host',
+          source: null,
+          venueRun: `attempt-${revision}`,
+          hostPerformanceId,
+          invitation: null,
+        })
+      })
+    }
+    prepare(1, 'previous-show')
+    expect(intro()).toBeVisible()
+    expect(screen.queryByTitle('Audience view')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Project monitor')).not.toBeInTheDocument()
+
+    prepare(2, 'local-show')
+    const first = audienceFrame()
+    const oldFrame = first.contentWindow
+    expect(first.src).toContain('127.0.0.1:59738/__pnds/venue')
+    await act(async () => {
+      vi.advanceTimersByTime(MONITOR_REVEAL_TIMEOUT_MS)
+    })
+    expect(first).not.toBeInTheDocument()
+    expect(intro()).toBeVisible()
+    expect(emitTo).toHaveBeenCalledWith('main', 'pnds:projection-venue', {
+      venueRun: 'attempt-2',
+      phase: 'failed',
+    })
+
+    prepare(3, 'local-show')
+    const current = audienceFrame()
+    venueMessage(
+      current,
+      { type: 'pnds:venue-ready', performanceId: 'local-show' },
+      { source: oldFrame }
+    )
+    await settleSwap()
+    expect(intro()).toBeVisible()
+    venueMessage(current, {
+      type: 'pnds:venue-ready',
+      performanceId: 'local-show',
+    })
+    await settleSwap()
+    expect(audienceFrame()).toBe(current)
+    expect(screen.queryByTestId('projection-intro')).not.toBeInTheDocument()
+    expect(emitTo).toHaveBeenCalledWith('main', 'pnds:projection-venue', {
+      venueRun: 'attempt-3',
+      phase: 'ready',
+    })
+  })
+
+  it('accepts restarted main-window publication and ignores pending messages from the older document', async () => {
+    vi.useFakeTimers()
+    render(<ProjectionApp />)
+    await flush()
+    const publish = (
+      publisherStartedAt: number,
+      revision: number,
+      projectName: string
+    ) =>
+      act(() => {
+        listeners.get('pnds:projection-state')?.({
+          publisherStartedAt,
+          revision,
+          role: 'client',
+          source: {
+            key: projectName,
+            performanceId: projectName,
+            projectName,
+            venueUrl: null,
+            readme: null,
+            cover: null,
+          },
+          venueRun: null,
+          invitation: null,
+        })
+      })
+    publish(1000, 80, 'Previous rehearsal')
+    await settleSwap()
+    expect(screen.getByText('Previous rehearsal')).toBeVisible()
+    publish(2000, 1, 'New rehearsal')
+    await settleSwap()
+    expect(screen.getByText('New rehearsal')).toBeVisible()
+    publish(1000, 81, 'Late message')
+    await settleSwap()
+    expect(screen.getByText('New rehearsal')).toBeVisible()
+    expect(screen.queryByText('Late message')).toBeNull()
   })
 
   it('renders the project README from #125 channel — text only', async () => {

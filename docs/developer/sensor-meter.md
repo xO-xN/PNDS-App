@@ -1,10 +1,27 @@
 # Sensor Meter 手势执行边界
 
-Sensor Meter 是独立工具工程。当前修复源码位于父目录的
-`PNDS-1.6.2-projects/Mobile-Sensor-Meter`，对应仓库
-`xO-xN/Mobile-Sensor-Meter`；父目录另一份 `Mobile-Sensor-Meter`
-是旧版，不能混作本次修改来源。运行规则及工具测试归该工程的
+Sensor Meter 是独立工具工程。维护路径为
+`../PNDS Projects/Tools/Sensor-Meter`，对应仓库
+`xO-xN/Mobile-Sensor-Meter`。第一轮整理把 0.3.1 旧副本迁入
+`../PNDS-development-archive-2026-11-22/legacy-tools/`。运行规则及工具测试归维护工程的
 `AGENTS.md` 和 `docs/shared-libraries.md`，App 只负责运行与分发。
+
+从源码候选 0.4.6 起，工程清单、演奏页和监看页统一使用 Sensor Meter。工程 ID
+`mobile-sensor-meter` 继续用于安装和池客识别。内置发行包以 `utilities.json` 的固定版本为准。
+
+## 电脑池客的摄像头和麦克风
+
+内置 0.4.5 在演奏页提供「手部（ml5 HandPose）」和「麦克风（电平）」的独立启用按钮，电脑池客也可以操作。手部识别申请摄像头权限，由 WebKit 或浏览器优先选择前置摄像头。电平表申请使用默认麦克风。工具没有设备选择器。Host monitor 显示收到的手部关键点和 RMS、峰值、dBFS，采集和分析在演奏端本地完成。
+
+原生池客通过受管的 `.localhost` 安全上下文打开演奏页，活动页面按自身来源向 WebKit 请求权限。电脑或手机直接在普通浏览器访问时，使用可信 HTTPS 演奏地址。真实授权、设备采集和系统权限提示仍需实机验证。[池客页面接续](./native-client-continuity.md) · [原生媒体](../zh-CN/reference/native-media.md)
+
+## 设备选择器源码候选
+
+维护工程的手部卡在预览上方加入「摄像头」下拉框。首次使用可用「自动选择（优先前置）」启用。授权后刷新设备名称。采集中选择另一设备后点「切换摄像头」，旧流先释放，再按所选设备精确请求。外接设备拔出后刷新列表，采集轨结束时释放摄像头与识别 Worker。设备选择只属于当前演奏页。
+
+麦克风卡提供「系统默认输入」和 WebKit 或浏览器在授权后开放的音频输入。采集中选好设备后点「切换音频输入」。旧流与分析器先释放，再按 `audio.deviceId.exact` 申请选中的输入。电平表关闭回声消除、降噪和自动增益，向 Host 发送 RMS、峰值和 dBFS。轨道结束时停止电平表并提示重试。后台释放采集，回到前台时按原输入恢复。 [W3C 媒体设备规范](https://www.w3.org/TR/mediacapture-streams/#enumerating-devices)
+
+实机测试从 App 打开维护工程文件夹，由 Host 加载工程，再让 Client 加入本次演出。核对内建与外接输入的设备名、切换后的电平、拔出设备后的反馈和恢复默认。普通浏览器通过可信 HTTPS 加入。
 
 ## 线程与加载状态
 
@@ -52,30 +69,6 @@ Chromium 已用真实 ml5 和工程模型验证 Worker 加载与计算；平台�
 打开并作为独立工程测试。其 SHA-256、allowlist、模型 pin 和暂存一致性记录在
 [验收记录](../acceptance/sensor-handpose-isolation.md#本地候选与暂存证据)；这是本地
 开发产物，不是正式注册表更新。
-
-完成工具检查后，在 App 仓库根目录执行以下命令，只复制运行所需文件；随后由用户
-重载开发 App 的 Sensor Meter。命令不安装依赖，也不启动服务：
-
-```sh
-node --input-type=module <<'NODE'
-import fs from 'node:fs';
-import path from 'node:path';
-const source = path.resolve('../PNDS-1.6.2-projects/Mobile-Sensor-Meter');
-const target = path.resolve('src-tauri/resources/utilities/mobile-sensor-meter');
-const manifest = JSON.parse(fs.readFileSync(path.join(source, 'manifest.json')));
-if (manifest.id !== 'mobile-sensor-meter' || manifest.version !== '0.4.3') {
-  throw new Error('Expected the Mobile Sensor Meter 0.4.3 local candidate');
-}
-fs.mkdirSync(target, { recursive: true });
-for (const item of ['manifest.json', 'package.json', 'server.js', 'lib', 'public']) {
-  fs.cpSync(path.join(source, item), path.join(target, item), { recursive: true });
-}
-for (const name of ['README.md', 'README.zh-CN.md']) {
-  fs.copyFileSync(path.join(source, '.github/bundle', name), path.join(target, name));
-}
-console.log(`Staged local candidate ${manifest.version}: ${target}`);
-NODE
-```
 
 ## 验证边界
 

@@ -6,6 +6,7 @@ import {
   type CreationMaterial,
   type CreationPendingMedia,
   type MaterialError,
+  type PendingIntegrationSource,
 } from '@/lib/tauri-bindings'
 import type { TextBuffer } from '@/lib/text-buffer'
 import type { CreationParticipant } from '@/lib/creation-lifecycle'
@@ -59,6 +60,12 @@ interface PendingState {
   save: (id: string, overwriteVersion?: string) => Promise<boolean>
   adoptExternal: (id: string) => void
   remove: (id: string) => Promise<boolean>
+  clearIntegratedMedia: (
+    identity: string,
+    sources: PendingIntegrationSource[]
+  ) => Promise<Awaited<
+    ReturnType<typeof commands.clearCreationIntegratedPendingMedia>
+  > | null>
   reveal: (id: string) => Promise<boolean>
   close: () => void
   saveAll: () => Promise<boolean>
@@ -521,6 +528,44 @@ export const useCreationPendingStore = create<PendingState>((set, get) => ({
         set({ removing })
         patch(id, { saving: false })
       }
+    }
+  },
+  clearIntegratedMedia: async (identity, sources) => {
+    const captured = epoch
+    const ids = sources.map(source => source.id)
+    if (
+      !owner(identity, captured) ||
+      get().identity !== identity ||
+      !ids.length ||
+      ids.some(id => get().removing.has(id))
+    )
+      return null
+    set(state => ({ removing: new Set([...state.removing, ...ids]) }))
+    try {
+      const result = await commands.clearCreationIntegratedPendingMedia(
+        identity,
+        sources
+      )
+      if (!owner(identity, captured)) return null
+      if (result.status === 'ok') {
+        mutationRevision++
+        const active = get().activeId
+        const wasActive = active !== null && ids.includes(active)
+        set(state => ({
+          media: state.media.filter(item => !ids.includes(item.id)),
+          activeId: wasActive ? null : state.activeId,
+        }))
+        if (wasActive && useCreationReadingStore.getState().view === 'pending')
+          useCreationReadingStore.getState().showDiscussion()
+      }
+      return result
+    } finally {
+      if (owner(identity, captured))
+        set(state => ({
+          removing: new Set(
+            [...state.removing].filter(id => !ids.includes(id))
+          ),
+        }))
     }
   },
   reveal: async id => {

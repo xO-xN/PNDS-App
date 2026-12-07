@@ -9,6 +9,8 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex;
 
+use crate::types::AudioMode;
+
 mod api;
 mod keychain;
 
@@ -17,6 +19,14 @@ use api::{Api, DeviceGrant, OAuthReply};
 
 pub(crate) const OFFICIAL_TEMPLATE_REPOSITORY: &str = "xO-xN/PNDS-Template";
 const OFFICIAL_TEMPLATE_ID: u64 = 1326767366;
+
+pub(crate) fn official_template_repository(mode: AudioMode) -> &'static str {
+    match mode {
+        AudioMode::Internal => OFFICIAL_TEMPLATE_REPOSITORY,
+        AudioMode::External => "xO-xN/PNDS-Template-External",
+        AudioMode::None => "xO-xN/PNDS-Template-None",
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Type, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -443,10 +453,15 @@ impl GithubAuth {
 
     pub(crate) async fn require_official_template_branch(
         &self,
+        mode: AudioMode,
         branch: &str,
     ) -> Result<(), GithubError> {
-        let template = self.public_repository(OFFICIAL_TEMPLATE_REPOSITORY).await?;
-        if template.id.parse::<u64>().ok() != Some(OFFICIAL_TEMPLATE_ID) {
+        let template = self
+            .public_repository(official_template_repository(mode))
+            .await?;
+        if mode == AudioMode::Internal
+            && template.id.parse::<u64>().ok() != Some(OFFICIAL_TEMPLATE_ID)
+        {
             return Err(GithubError::Conflict);
         }
         if template.default_branch != branch {
@@ -465,12 +480,13 @@ impl GithubAuth {
     pub(crate) async fn generate_template(
         &self,
         access: &GithubAccess,
+        mode: AudioMode,
         owner: &str,
         name: &str,
         private: bool,
     ) -> Result<GithubRepository, GithubError> {
         self.api()?
-            .generate_template(access.token(), owner, name, private)
+            .generate_template(access.token(), mode, owner, name, private)
             .await
     }
 
@@ -478,7 +494,7 @@ impl GithubAuth {
         &self,
         access: &GithubAccess,
         expected: &GithubRepository,
-    ) -> Result<bool, GithubError> {
+    ) -> Result<Option<AudioMode>, GithubError> {
         self.api()?
             .official_template_source(access.token(), expected)
             .await

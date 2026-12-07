@@ -1,4 +1,5 @@
 import {
+  folderTab,
   render,
   screen,
   fireEvent,
@@ -71,9 +72,7 @@ describe('Sidebar capacity caps (v1.2.1 #26, menu since v1.2.2 #28)', () => {
     })
     render(<Sidebar variant="static" />)
 
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Home' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Home'))
 
     const create = within(menu).getByTestId('menu-new-folder')
     expect(create).not.toHaveAttribute('aria-disabled', 'true')
@@ -93,9 +92,7 @@ describe('Sidebar capacity caps (v1.2.1 #26, menu since v1.2.2 #28)', () => {
     })
     render(<Sidebar variant="static" />)
 
-    const menu = await openFolderContextMenu(
-      screen.getByRole('tab', { name: 'Home' })
-    )
+    const menu = await openFolderContextMenu(folderTab('Home'))
 
     const create = within(menu).getByTestId('menu-new-folder')
     expect(create).not.toHaveAttribute('aria-disabled', 'true')
@@ -124,15 +121,13 @@ describe('Sidebar capacity caps (v1.2.1 #26, menu since v1.2.2 #28)', () => {
     await waitFor(() =>
       expect(screen.getByTestId('drag-clone')).toBeInTheDocument()
     )
-    mockBoundingClientRect(screen.getByTestId('folder-drop-choices'), {
+    mockBoundingClientRect(screen.getByRole('tablist'), {
       top: 0,
       left: 20,
       width: 280,
       height: 256,
     })
-    const segment = screen.getByText('Full', {
-      selector: '[data-folder-drop-id]',
-    })
+    const segment = screen.getByRole('tab', { name: 'Full' })
     mockBoundingClientRect(segment, {
       top: 200,
       left: 100,

@@ -46,10 +46,12 @@ pub(super) fn project(parent: &Path) -> PathBuf {
     .unwrap();
     root
 }
+#[cfg(feature = "native-client-fixture")]
 pub(super) fn hide_middle(root: &Path) {
     let file = root.join("public/libraries/A1/A1P15.png");
     std::fs::rename(&file, file.with_extension("held")).unwrap();
 }
+#[cfg(feature = "native-client-fixture")]
 pub(super) fn restore_middle(root: &Path) {
     let file = root.join("public/libraries/A1/A1P15.png");
     std::fs::rename(file.with_extension("held"), file).unwrap();

@@ -84,8 +84,9 @@ async function openReadmeSync() {
   await act(async () =>
     useCreationHandoffStore.getState().open(pending.task.id)
   )
+  const dialog = await screen.findByRole('dialog')
   fireEvent.click(
-    await screen.findByRole('button', {
+    await within(dialog).findByRole('button', {
       name: i18n.t('creation.handoff.editTask'),
     })
   )
@@ -116,18 +117,31 @@ async function readRecordedHandoff() {
 }
 
 async function coverField(name: string) {
-  const current = screen.queryByRole('textbox', { name })
-  if (current) return current
-  const done = screen.queryByRole('button', {
-    name: i18n.t('creation.readme.done'),
+  const current = screen.queryByLabelText(name, {
+    selector: 'input, textarea',
   })
+  if (current) {
+    expect(current).toBeVisible()
+    return current
+  }
+  const dialog = screen.queryByRole('dialog')
+  const done =
+    dialog &&
+    within(dialog).queryByRole('button', {
+      name: i18n.t('creation.readme.done'),
+    })
   if (done) fireEvent.click(done)
+  const cover = await screen.findByTestId('project-cover-page')
   fireEvent.click(
-    await screen.findByRole('button', {
+    await within(cover).findByRole('button', {
       name: i18n.t('creation.readme.editElement', { field: name }),
     })
   )
-  return screen.findByRole('textbox', { name })
+  const input = await screen.findByLabelText(name, {
+    selector: 'input, textarea',
+  })
+  expect(input).toBeVisible()
+  return input
 }
 
 it('edits on the finished cover while retaining the same artwork and unsaved draft', async () => {
@@ -529,7 +543,9 @@ it('offers saved README language sync and preserves the task on conflict, cancel
   fireEvent.click(
     within(dialog).getByRole('button', { name: 'Preview handoff' })
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm write' }))
+  fireEvent.click(
+    await within(dialog).findByRole('button', { name: 'Confirm write' })
+  )
   await screen.findByDisplayValue('Agent marked previous task complete')
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -551,7 +567,9 @@ it('offers saved README language sync and preserves the task on conflict, cancel
   fireEvent.click(
     within(reopened).getByRole('button', { name: 'Preview handoff' })
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm write' }))
+  fireEvent.click(
+    await within(reopened).findByRole('button', { name: 'Confirm write' })
+  )
   await screen.findByDisplayValue('Agent changed disk again')
   const syncTask = useCreationHandoffStore
     .getState()
@@ -579,7 +597,9 @@ it('offers saved README language sync and preserves the task on conflict, cancel
       name: 'Preview handoff',
     })
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm write' }))
+  fireEvent.click(
+    await within(reopened).findByRole('button', { name: 'Confirm write' })
+  )
   await readRecordedHandoff()
   expect(useCreationHandoffStore.getState().receipt?.task).toEqual(syncTask)
   expect(commands.previewCreationHandoff).toHaveBeenLastCalledWith(

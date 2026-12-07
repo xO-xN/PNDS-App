@@ -1,70 +1,19 @@
-# Network invitations (#303)
+# 工程演奏地址与局域网核验
 
-The bottom network control displays the held public listener's IP in
-Performance and Client presentation. Its status remains available to assistive
-technology and in the popover. Creation displays the current workspace's
-ready test performer URL, including its actual applied port or trusted HTTPS
-entry, with status and warning feedback on the control. LAN preferences and
-another selected project never supply an invitation.
-Opening the popover reads the existing Host-entry store and does not allocate,
-repair or stop a listener or acquire a performance role.
+底栏网络弹层按模式和角色显示工程演奏地址。复制、二维码、投影二维码使用该次运行的同一个完整网址。
 
-The narrow bottom popover stacks “Performer entry”, a small numeric address
-with a separate copy button, then a full-width QR code, all centered. The LAN
-interface/IP selector follows below. It has no Address label or divider below that selector.
-Copying always uses the complete original URL, including its scheme. The QR's
-existing encoded quiet zone remains intact; the surrounding panel padding and
-image margins are reduced instead. It has no node-name input, section
-heading, project name, running badge or port summary. The settings link opens
-the Node section, which retains node/Hub configuration, project OSC/Room
-controls, compatibility guidance and connection diagnostics. The quick selector
-does not provide a second, legacy performer-address copy action.
+| 模式 | 地址来源                                            | 本机 LAN 选择 |
+| ---- | --------------------------------------------------- | ------------- |
+| 池主 | 当前就绪演出的已应用端口或可信 HTTPS 地址           | 底栏网络弹层  |
+| 池客 | 左侧栏显式选中且已核验的池主的演奏地址              | 完整网络设置  |
+| 创作 | 当前工作台的就绪测试及其已应用端口或可信 HTTPS 地址 | 底栏网络弹层  |
 
-`PublicEntryDetails` owns public-address copy and the QR view. Settings retains
-the optional QR toggle; the compact bottom invitation shows it directly. Both use
-the same `PublicEntrySnapshot.url`. `getHostEntryQr(expectedUrl)` verifies the
-held, available address before and after using the existing shipped Node QR
-encoder. It does not change session QR visibility or session/projection state.
-Closing the QR view or popover, changing the URL, or receiving an entry fault
-retires its pending UI request. Late results cannot reopen it. Encoding failure
-has localized feedback and an explicit retry.
+池主停止或替换演出时，旧地址从分享入口撤下。原端口复用时，二维码请求仍按运行代数隔离。HTTPS 状态准备完成后公布其完整 URL，失败时显示不可用。创作还需核对工作台身份和规范化的运行路径。手动设置网卡在下次启动应用到工程。
 
-`CreationEntryDetails` owns the compact Creation invitation. Workspace identity
-and canonical runtime-path ownership, the current ready generation and entry
-availability gate both copy and QR. With no matching ready test, it shows the
-test state and offers no waiting-room QR. `getCreationPerformerQr` uses the same
-shipped encoder, validating the current generation and exact performer URL
-before and after encoding without publishing a public performance or showing a
-Monitor overlay. Applied ports take precedence over health metadata; a failed
-HTTPS entry never falls back to HTTP. Closing the popover, restarting, changing
-workspace or losing the entry retires pending results; a reused URL in a new
-generation cannot accept an old image. Copying rechecks current ownership.
+Bonjour 广播和池客手动核验使用稳定的池客连接地址。在池主的「工程演奏地址」设置中可以复制该地址。控制监听器提供 `/__pnds/participation` 与绑定当前演出身份的简介资源。等待中的池主使用同一个控制地址报告就绪变化。浏览器直接连接工程服务。
 
-The snapshot includes the published project's name and optional browser protocol
-version from the listener's current metadata. Absence of browser support in a
-published project produces an adaptation explanation. A separately labeled
-legacy performer address is available under connection details only for that
-unadapted running project; it preserves the actual runtime HTTP/HTTPS selection,
-never redirects, and explains that cross-project stability is not promised.
-Copies recheck current runtime ownership. A failed HTTPS entry does not gain an
-HTTP fallback.
+池客左侧选择与打开的谱面各有独立生命周期。选择在线池主后显示池主名和运行状态，或在手动核验成功后建立同样选择。控件读取最后核验的演出身份及地址，更新结果须匹配当前选择。核验暂时失败时先提示状态并保留已核验的演出简介，二维码叠层和谱面的继续使用分别遵循场次与连接规则。取消或更换选择时清空该分享目标。
 
-Connection details in Settings disclose the public port and the running snapshot's actual
-performer/monitor ports. Applied ports win over health metadata, and missing
-values are omitted. Public-entry failure and a healthy local performance remain
-separate facts. The Host sidebar retains role, node and project controls but no
-longer renders a running information card. Performance mode has neither a
-separate QR button nor a main/projection QR overlay. Creation uses the bottom
-network invitation for real-device testing and has no duplicate performer-list
-QR button or Monitor QR overlay. The test remains private: the stable public
-listener continues reporting no public performance during Creation testing.
+`getHostEntryQr`、`getClientEntryQr` 和 `getCreationPerformerQr` 使用同一个随包二维码编码器。池主和创作按当前运行代数核对完整 URL，池客按选中的池主与演出身份核对完整 URL。编码前后均校验，界面按当前选择卸载过期结果。支持投影时，底栏二维码图片旁展示投码控制。窗口状态与演出身份变化负责撤下旧叠层。
 
-The UI uses native buttons, Radix popover focus restoration, localized status and
-errors, logical CSS properties, and LTR address isolation. Tests exercise the
-actual copy/QR controls, failures/retries/late replies, Client-mode network
-access and Escape restoration, running-project facts while another card is
-selected, the sidebar/popover composition, performance QR removal and Creation's
-test address, exact applied ports, HTTPS failures, ownership, retry and late
-generation results. The native listener regression covers idle availability, exact
-address validation and fault rejection without starting a project. GUI QR scan,
-physical devices and signed-App LAN behavior remain separate acceptance work.
+本地演出请同时升级池主和池客。连接协议 v2 与旧公共演出链接的迁移见 [直连 ADR](../adr/0028-direct-project-performance-connections.md)。

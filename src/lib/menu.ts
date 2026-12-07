@@ -58,6 +58,11 @@ import {
   toggleProjectionGate,
 } from '@/lib/projection-window'
 import { emitProjectionAction } from '@/lib/events'
+import {
+  canStartClientProjection,
+  restartHostProjectionVenue,
+} from '@/lib/projection-participation'
+import { projectionActionLabel } from '@/lib/projection-state'
 import { commands } from '@/lib/tauri-bindings'
 import { useWindowStore } from '@/store/window-store'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -201,7 +206,8 @@ function refreshScorePages(): void {
       logger.warn('Could not refresh monitor', { error })
       void notifications.error(i18n.t('toast.error.generic'))
     })
-  void emitProjectionAction({ kind: 'reload-monitor' })
+  if (!restartHostProjectionVenue())
+    void emitProjectionAction({ kind: 'reload-monitor' })
 }
 
 /**
@@ -496,7 +502,18 @@ export async function buildAppMenu(): Promise<Menu> {
     } = useSessionStore.getState()
     // v1.5.0 (#130): the ⌘⏎ projection-gate entry's label and
     // enablement read the same mirrors the ▶ button renders from.
-    const projectionWindowExists = useProjectionStore.getState().windowExists
+    const { windowExists: projectionWindowExists, venue } =
+      useProjectionStore.getState()
+    const clientRole = usePerformanceRoleStore.getState().role === 'client'
+    const projectingClient = clientRole && !useCreationStore.getState().active
+    const clientProjectionStarted = venue !== null
+    const clientSelection = useClientParticipationStore.getState()
+    const projectionEnabled = projectingClient
+      ? (clientProjectionStarted && venue.phase !== 'failed') ||
+        canStartClientProjection(clientSelection)
+      : !useCreationStore.getState().active &&
+        hostControls &&
+        sessionStatus === 'ready'
     const currentProject = useProjectStore.getState().currentProject
     const manifest = currentProject?.manifest
     const scoreServer = manifest?.scoreServer
@@ -584,14 +601,31 @@ export async function buildAppMenu(): Promise<Menu> {
         // button all move on the snapshot it publishes.
         await MenuItem.new({
           id: 'projection-start',
-          text: projectionStarted
-            ? t('projection.withdrawAction')
-            : t('projection.startAction'),
+          text: t(
+            projectionActionLabel(
+              projectingClient ? clientProjectionStarted : projectionStarted,
+              venue?.phase
+            )
+          ),
           accelerator: 'Cmd+Return',
-          enabled:
-            hostControls && projectionWindowExists && sessionStatus === 'ready',
+          enabled: projectionWindowExists && projectionEnabled,
           action: () => {
-            if (hostControlsAllowed()) toggleProjectionGate()
+            const role = usePerformanceRoleStore.getState().role
+            const { windowExists, venue } = useProjectionStore.getState()
+            if (!windowExists || useCreationStore.getState().active) return
+            if (role === 'client') {
+              const selection = useClientParticipationStore.getState()
+              if (
+                (!venue || venue.phase === 'failed') &&
+                !canStartClientProjection(selection)
+              )
+                return
+            } else if (
+              role !== 'host' ||
+              useSessionStore.getState().sessionStatus !== 'ready'
+            )
+              return
+            toggleProjectionGate()
           },
         }),
       ],
@@ -807,7 +841,12 @@ export function setupMenuStateListener(): () => void {
   )
   const unsubProjectionWindow = subscribeIfChanged(
     useProjectionStore,
-    state => state.windowExists,
+    state => `${state.windowExists}:${state.venue?.phase ?? ''}`,
+    rebuild
+  )
+  const unsubProjectionSource = subscribeIfChanged(
+    useClientParticipationStore,
+    canStartClientProjection,
     rebuild
   )
   return () => {
@@ -831,6 +870,7 @@ export function setupMenuStateListener(): () => void {
     unsubHostAddress()
     unsubProjectionGate()
     unsubProjectionWindow()
+    unsubProjectionSource()
   }
 }
 

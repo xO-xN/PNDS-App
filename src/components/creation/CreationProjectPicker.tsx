@@ -121,7 +121,7 @@ export function CreationProjectPicker({
           }}
         >
           <FolderOpen aria-hidden="true" />
-          {t('creation.openFolder')}
+          {t('creation.openFolderOrBundle')}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={opening}

@@ -25,6 +25,7 @@ import { SectionTitle } from './SectionTitle'
 import { NodeNameField } from './DeviceIdentityGroup'
 import { SettingsField } from './SettingsField'
 import { SettingsGroup } from './SettingsGroup'
+import { blurOnEnter } from './blur-on-enter'
 
 /**
  * Shared connection preferences. The full page owns LAN, Hub and its
@@ -33,7 +34,7 @@ import { SettingsGroup } from './SettingsGroup'
  *
  * Everything here applies at the NEXT project start — the running session
  * keeps the environment it was spawned with — so no row needs a live
- * lock. Fields commit on blur. A node rename keeps the existing identity
+ * lock. Fields commit on blur or Enter. A node rename keeps the existing identity
  * until its replacement is persisted.
  */
 export function NodeSection({
@@ -225,6 +226,7 @@ export function NodeSection({
                 setModified(true)
               }}
               onBlur={commitHubConfig}
+              onKeyDown={blurOnEnter}
               className={inputClass}
             />
           </SettingsField>
@@ -251,6 +253,7 @@ export function NodeSection({
                 setModified(true)
               }}
               onBlur={commitHubConfig}
+              onKeyDown={blurOnEnter}
               className={inputClass}
             />
           </SettingsField>

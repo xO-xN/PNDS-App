@@ -8,6 +8,8 @@ const [performerPort, monitorPort] = JSON.parse(process.env.PNDS_FIXTURE_PORTS)
 const sockets = new Map()
 let state = { performers: [] },
   version = 0
+let venueVersion = 0,
+  venuePoints = null
 let page = null,
   delayModes = false,
   deliveredMode = null
@@ -125,7 +127,42 @@ try {
     try {
       const command = JSON.parse(line)
       let result
-      if (command.action === 'join') {
+      if (command.action === 'venue') {
+        const origin = `http://127.0.0.1:${performerPort}`
+        const url = new URL('/__pnds/venue', origin)
+        url.searchParams.set('pndsPerformanceId', command.performanceId)
+        const response = await fetch(url)
+        const html = await response.text()
+        const socket = io(`${origin}/__pnds/venue`, {
+          autoConnect: false,
+          forceNew: true,
+          transports: ['websocket'],
+          query: { pndsPerformanceId: command.performanceId },
+        })
+        sockets.set('venue', socket)
+        socket.on('pnds:venue', ({ points }) => {
+          venuePoints = points
+          venueVersion++
+        })
+        socket.connect()
+        await until(() => venueVersion > 0)
+        const cannotConduct = await new Promise(resolve => {
+          socket
+            .timeout(150)
+            .emit('pnds:conduct', {}, error => resolve(!!error))
+        })
+        socket.emit('pnds:join', {})
+        result = {
+          status: response.status,
+          hasPage: html.includes('/pnds-venue.js'),
+          permissions: response.headers.get('permissions-policy'),
+          cannotConduct,
+          points: venuePoints,
+        }
+      } else if (command.action === 'venue-state') {
+        await until(() => venuePoints?.length === command.contacts)
+        result = venuePoints
+      } else if (command.action === 'join') {
         const socket = await connect(command.name)
         const joined = once(socket, 'pnds:joined')
         socket.emit('pnds:join', { token: command.token ?? null })
@@ -213,9 +250,6 @@ try {
         await until(
           () => page.window.PNDS_INPUT.contacts.length === command.contacts
         )
-        result = { contacts: page.window.PNDS_INPUT.contacts }
-      } else if (command.action === 'page-attempt') {
-        mouse(command.phase, command.x)
         result = { contacts: page.window.PNDS_INPUT.contacts }
       } else if (command.action === 'page-input') {
         mouse(command.phase, command.x)

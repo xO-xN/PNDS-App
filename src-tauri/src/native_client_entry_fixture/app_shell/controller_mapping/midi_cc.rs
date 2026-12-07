@@ -40,9 +40,9 @@ async fn configure_range(app: &AppHandle, reversed: bool) {
         shell(app, &format!("JSON.stringify((() => {{ const form = document.querySelector({RANGE_FORM:?}); return [form.elements.inputMin.value,form.elements.inputMin.readOnly,form.elements.inputMax.value,form.elements.inputMax.readOnly] }})())")).await,
         json!(["0", true, "127", true])
     );
-    shell(app, &format!("(() => {{ const form = document.querySelector({RANGE_FORM:?}); form.elements.targetMin.value = '20'; form.elements.targetMax.value = '80'; const toggle = form.querySelector('[role=switch]'); if (toggle.getAttribute('aria-checked') !== '{reversed}') toggle.click() }})(); JSON.stringify(true)")).await;
+    edit_range_fields(app, RANGE_FORM, json!({"targetMin":20,"targetMax":80})).await;
+    shell(app, &format!("(() => {{ const form = document.querySelector({RANGE_FORM:?}); form.elements.targetMax.blur(); const toggle = form.querySelector('[role=switch]'); if (toggle.getAttribute('aria-checked') !== '{reversed}') toggle.click() }})(); JSON.stringify(true)")).await;
     await_shell(app, &format!("JSON.stringify(document.querySelector({RANGE_FORM:?}).querySelector('[role=switch]').getAttribute('aria-checked')==='{reversed}')")).await;
-    shell(app, &format!("document.querySelector({RANGE_FORM:?}).querySelector('button[type=submit]').click(); JSON.stringify(true)")).await;
     await_shell(app, &format!("JSON.stringify(globalThis.fixtureControllerSnapshot()?.mappings.some(({{address,range}})=>address.kind==='midiCc' && address.controller==={FADER} && range.inputMin===0 && range.inputMax===127 && range.targetMin===20 && range.targetMax===80 && range.reversed==={reversed}))")).await;
     close_settings(app).await;
 }

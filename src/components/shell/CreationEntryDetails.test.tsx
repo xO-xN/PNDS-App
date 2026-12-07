@@ -50,7 +50,7 @@ beforeEach(async () => {
 
 it('copies and encodes the actual applied test address without publishing or displaying an overlay', async () => {
   render(<CreationEntryDetails />)
-  expect(screen.getByText('test.local:52341')).toBeVisible()
+  expect(screen.getByText('http://test.local:52341/')).toBeVisible()
   expect(await screen.findByRole('img')).toHaveAttribute(
     'src',
     'data:image/png;base64,dGVzdA=='

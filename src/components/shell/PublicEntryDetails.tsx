@@ -5,6 +5,8 @@ import { ChevronDown, Copy } from 'lucide-react'
 import { commands } from '@/lib/tauri-bindings'
 import { useHostEntryStore } from '@/store/host-entry-store'
 import { useSessionStore } from '@/store/session-store'
+import { useProjectionStore } from '@/store/projection-store'
+import { clientProjectionSource } from '@/lib/projection-participation'
 import { participationErrorText } from '@/lib/participation-errors'
 import { performerQrUrl } from '@/lib/performer-qr'
 import { notifications } from '@/lib/notifications'
@@ -13,8 +15,13 @@ import { useCreationTestEntry } from '@/hooks/use-creation-test-entry'
 import { useCreationStore } from '@/store/creation-store'
 import { isCreationWorkspacePath } from '@/store/creation-files-store'
 import { SettingsGroup } from '@/components/settings/SettingsGroup'
+import { ProjectionQrButton } from './ProjectionQrButton'
+import {
+  selectClientInvitationStatus,
+  useClientParticipationStore,
+} from '@/store/client-participation-store'
 
-function EntryQr({ url }: { url: string }) {
+function EntryQr({ url, generation }: { url: string; generation: string }) {
   const { t } = useTranslation()
   const [shown, setShown] = useState(false)
   return (
@@ -31,27 +38,40 @@ function EntryQr({ url }: { url: string }) {
             : 'participation.publicEntry.showQr'
         )}
       </button>
-      {shown && <EntryQrImage url={url} />}
+      {shown && <EntryQrImage url={url} generation={generation} role="host" />}
     </>
   )
 }
 
+type EntryQrSource =
+  | { role: 'host' | 'creation'; address?: never; hostId?: never }
+  | { role: 'client'; address: string; hostId: string }
+
 export function EntryQrImage({
   url,
   generation,
-}: {
-  url: string
-  generation?: string
-}) {
+  role,
+  address,
+  hostId,
+  projection = false,
+}: EntryQrSource & { url: string; generation: string; projection?: boolean }) {
   const { t } = useTranslation()
+  const projectedImage = useProjectionStore(state =>
+    projection && state.invitation?.url === url
+      ? state.invitation.dataUrl
+      : null
+  )
   const [image, setImage] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let active = true
-    const request = generation
-      ? commands.getCreationPerformerQr(url, generation)
-      : commands.getHostEntryQr(url)
+    const request =
+      role === 'creation'
+        ? commands.getCreationPerformerQr(url, generation)
+        : role === 'client'
+          ? commands.getClientEntryQr(address, hostId, generation, url)
+          : commands.getHostEntryQr(url, generation)
     void request
       .then(result => {
         if (result.status === 'error') {
@@ -68,31 +88,39 @@ export function EntryQrImage({
     return () => {
       active = false
     }
-  }, [url, generation, attempt])
-  if (failed)
-    return (
-      <>
-        <p role="alert">{t('participation.publicEntry.qrFailed')}</p>
-        <button
-          type="button"
-          className="host-client-copy pnds-focus-ring"
-          onClick={() => {
-            setFailed(false)
-            setAttempt(attempt + 1)
-          }}
-        >
-          {t('participation.publicEntry.qrRetry')}
-        </button>
-      </>
-    )
-  return image ? (
-    <img
-      className="public-entry-qr"
-      src={image}
-      alt={t(generation ? 'qr.imageAlt' : 'participation.publicEntry.qrAlt')}
-    />
-  ) : (
-    <p role="status">{t('participation.publicEntry.qrPreparing')}</p>
+  }, [url, generation, role, address, hostId, attempt])
+  const visibleImage = image ?? projectedImage
+  return (
+    <div className="public-entry-qr-slot">
+      {visibleImage ? (
+        <>
+          <img
+            className="public-entry-qr"
+            src={visibleImage}
+            alt={t('qr.imageAlt')}
+          />
+          {projection && (
+            <ProjectionQrButton url={url} dataUrl={visibleImage} />
+          )}
+        </>
+      ) : failed ? (
+        <>
+          <p role="alert">{t('participation.publicEntry.qrFailed')}</p>
+          <button
+            type="button"
+            className="host-client-copy pnds-focus-ring"
+            onClick={() => {
+              setFailed(false)
+              setAttempt(attempt + 1)
+            }}
+          >
+            {t('participation.publicEntry.qrRetry')}
+          </button>
+        </>
+      ) : (
+        <p role="status">{t('participation.publicEntry.qrPreparing')}</p>
+      )}
+    </div>
   )
 }
 
@@ -203,6 +231,106 @@ function CreationSettingsEntry() {
 }
 
 /** Display only facts from the held native listener; opening this is read-only. */
+function copyInvite(url: string, t: ReturnType<typeof useTranslation>['t']) {
+  void writeText(url)
+    .then(() => notifications.success(t('menu.addressCopied')))
+    .catch(error => {
+      logger.warn('Failed to copy the performer address', { error })
+      notifications.error(t('participation.copyFailed'))
+    })
+}
+
+export function ClientEntryDetails() {
+  const { t } = useTranslation()
+  const host = useClientParticipationStore(state => state.selectedHost)
+  const address = useClientParticipationStore(state => state.selectedAddress)
+  const advertisedName = useClientParticipationStore(
+    state =>
+      state.peers.find(peer => peer.nodeId === state.selectedHostId)?.nodeName
+  )
+  const status = useClientParticipationStore(selectClientInvitationStatus)
+  const name = host?.nodeName ?? advertisedName
+  const url = host?.performance?.performerUrl
+  const generation = host?.performance?.performanceId
+  const sourceKey = useClientParticipationStore(
+    state => clientProjectionSource(state)?.key
+  )
+  const projectedInvitation = useProjectionStore(state =>
+    state.venue?.connected &&
+    state.invitation?.sourceKey === sourceKey &&
+    state.invitation?.url === url
+      ? state.invitation
+      : null
+  )
+  return (
+    <section
+      className="public-entry-details public-entry-compact"
+      aria-label={t('participation.publicEntry.title')}
+    >
+      {name && <p className="public-entry-caption">{name}</p>}
+      {status !== 'ready' && (
+        <p role={status === 'unverified' ? 'alert' : 'status'}>
+          {t(`participation.invitation.${status}`)}
+        </p>
+      )}
+      {status === 'unverified' && projectedInvitation && (
+        <ProjectionQrButton
+          url={projectedInvitation.url}
+          dataUrl={projectedInvitation.dataUrl}
+        />
+      )}
+      {status === 'ready' && host && url && generation && address && (
+        <>
+          <CompactAddress
+            url={url}
+            onCopy={() => {
+              const current = useClientParticipationStore.getState()
+              if (
+                current.selectedAddress === address &&
+                current.selectedHost?.hostId === host.hostId &&
+                current.selectedHost.performance?.performanceId ===
+                  generation &&
+                current.selectedHost.performance.performerUrl === url &&
+                !current.selectionError
+              ) {
+                copyInvite(url, t)
+              }
+            }}
+          />
+          <EntryQrImage
+            key={JSON.stringify([host.hostId, generation, address, url])}
+            role="client"
+            address={address}
+            hostId={host.hostId}
+            url={url}
+            generation={generation}
+            projection
+          />
+        </>
+      )}
+    </section>
+  )
+}
+
+function CompactAddress({ url, onCopy }: { url: string; onCopy: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div className="public-entry-address">
+      <bdi dir="ltr" title={url}>
+        {url}
+      </bdi>
+      <button
+        type="button"
+        className="public-entry-copy pnds-focus-ring"
+        aria-label={t('participation.copyEntry')}
+        onClick={onCopy}
+      >
+        <Copy aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
 export function PublicEntryDetails({
   compact = false,
   variant,
@@ -212,68 +340,84 @@ export function PublicEntryDetails({
 }) {
   const { t } = useTranslation()
   const entry = useHostEntryStore(state => state.snapshot)
-  const status = useSessionStore(state => state.sessionStatus)
   const snapshot = useSessionStore(state => state.latestSnapshot)
+  const sessionStatus = useSessionStore(state => state.sessionStatus)
   const creationActive = useCreationStore(state => state.active)
-  const live =
-    status === 'ready' && snapshot?.status === 'ready' ? snapshot : null
-  const ports = live?.appliedPorts ?? live?.health?.scoreServer
-  const available = entry.status !== 'error' && entry.status !== 'unbound'
-  const unadapted = !!entry.projectName && entry.browserParticipation !== 1
-  const legacy = unadapted && live ? performerQrUrl(live) : null
-  const copy = (url: string) =>
-    void writeText(url)
-      .then(() => notifications.success(t('menu.addressCopied')))
-      .catch(error => {
-        logger.warn('Failed to copy participation entry address', { error })
-        notifications.error(t('participation.copyFailed'))
-      })
+  const ports =
+    sessionStatus === 'ready' && snapshot?.status === 'ready'
+      ? (snapshot.appliedPorts ?? snapshot.health?.scoreServer)
+      : null
+  const available = entry.status === 'ready'
   const copyCurrent = () => {
     const current = useHostEntryStore.getState().snapshot
+    const runtime = useSessionStore.getState()
+    const latest = runtime.latestSnapshot
     if (
+      latest?.runtimeGeneration &&
+      (runtime.sessionStatus !== 'ready' ||
+        latest.runtimeGeneration !== current.generation ||
+        performerQrUrl(latest) !== current.url)
+    )
+      return
+    if (
+      current.status === 'ready' &&
       current.url &&
       current.url === entry.url &&
-      current.status !== 'error' &&
-      current.status !== 'unbound'
+      current.generation === entry.generation
     )
-      copy(current.url)
+      copyInvite(current.url, t)
   }
+  const control = entry.controlUrl
   const diagnostics = (
     <>
-      {entry.portChanged && (
-        <p role="status">{t('participation.publicEntry.portChanged')}</p>
+      {control && (
+        <div className="public-entry-legacy">
+          <h4>{t('participation.invitation.nativeControl')}</h4>
+          <p>
+            <bdi dir="ltr">{control}</bdi>
+          </p>
+          <button
+            type="button"
+            className="host-client-copy pnds-focus-ring"
+            onClick={() => {
+              if (useHostEntryStore.getState().snapshot.controlUrl === control)
+                copyInvite(control, t)
+            }}
+          >
+            {t('participation.copyAddress')}
+          </button>
+          {entry.portChanged && (
+            <p role="status">{t('participation.publicEntry.portChanged')}</p>
+          )}
+        </div>
       )}
       {entry.error && <p role="alert">{participationErrorText(entry.error)}</p>}
-      {entry.status === 'error' && live && (
-        <p>{t('participation.hostEntryFaultHint')}</p>
+      {entry.controlError && (
+        <p role="alert">{participationErrorText(entry.controlError)}</p>
       )}
-      {unadapted && (
-        <p role="status">{t('participation.publicEntry.adaptationRequired')}</p>
+      {entry.projectName && !entry.nativePerformerUrl && (
+        <p role="status">{t('participation.errors.adaptation')}</p>
       )}
-      {((variant !== 'settings' && (entry.url || live || entry.error)) ||
-        legacy ||
-        entry.error) && (
+      {(entry.error ||
+        entry.controlError ||
+        (ports && variant !== 'settings')) && (
         <details className="host-client-port-details">
           <summary className="pnds-focus-ring">
             {t('participation.hostPortDetails')}
             <ChevronDown aria-hidden="true" />
           </summary>
-          {live?.projectName && !entry.projectName && <p>{live.projectName}</p>}
           <dl>
-            {entry.error && (
+            {(entry.error || entry.controlError) && (
               <>
                 <dt>{t('participation.hostEntryFailureDetails')}</dt>
-                <dd>{entry.error}</dd>
+                <dd>{entry.error ?? entry.controlError}</dd>
               </>
             )}
-            {entry.url && (
+            {control && (
               <>
                 <dt>{t('participation.hostEntry')}</dt>
                 <dd>
-                  <bdi dir="ltr">
-                    {new URL(entry.url).port ||
-                      (entry.url.startsWith('https:') ? '443' : '80')}
-                  </bdi>
+                  <bdi dir="ltr">{new URL(control).port}</bdi>
                 </dd>
               </>
             )}
@@ -294,33 +438,6 @@ export function PublicEntryDetails({
               </>
             )}
           </dl>
-          {legacy && (
-            <div className="public-entry-legacy">
-              <h4>{t('participation.publicEntry.legacyTitle')}</h4>
-              <p>
-                <bdi dir="ltr">{legacy}</bdi>
-              </p>
-              <p>{t('participation.publicEntry.legacyHelp')}</p>
-              <button
-                type="button"
-                className="host-client-copy pnds-focus-ring"
-                onClick={() => {
-                  const current = useSessionStore.getState()
-                  const publicEntry = useHostEntryStore.getState().snapshot
-                  if (
-                    current.sessionStatus === 'ready' &&
-                    current.latestSnapshot === live &&
-                    publicEntry.projectName === entry.projectName &&
-                    publicEntry.browserParticipation !== 1 &&
-                    performerQrUrl(current.latestSnapshot) === legacy
-                  )
-                    copy(legacy)
-                }}
-              >
-                {t('participation.publicEntry.copyLegacy')}
-              </button>
-            </div>
-          )}
         </details>
       )}
     </>
@@ -334,11 +451,11 @@ export function PublicEntryDetails({
         tone={
           entry.status === 'error'
             ? 'danger'
-            : entry.status === 'ready'
+            : available
               ? 'success'
               : 'neutral'
         }
-        url={entry.url}
+        url={available ? entry.url : null}
         available={available}
         onCopy={copyCurrent}
       >
@@ -346,6 +463,8 @@ export function PublicEntryDetails({
       </SettingsEntryCard>
     )
   }
+  const { url, generation } = entry
+  const statusText = t(`participation.publicEntry.${entry.status}`)
   if (compact)
     return (
       <section
@@ -355,33 +474,21 @@ export function PublicEntryDetails({
         <p className="public-entry-caption">
           {t('participation.publicEntry.performerEntry')}
         </p>
-        <div className="public-entry-address">
-          {entry.url ? (
-            <>
-              <bdi dir="ltr" title={entry.url}>
-                {entry.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
-              </bdi>
-              <button
-                type="button"
-                className="public-entry-copy pnds-focus-ring"
-                disabled={!available}
-                aria-label={t('participation.copyEntry')}
-                onClick={copyCurrent}
-              >
-                <Copy aria-hidden="true" />
-              </button>
-            </>
-          ) : (
-            <span role="status">
-              {t(`participation.publicEntry.${entry.status}`)}
-            </span>
-          )}
-        </div>
-        {entry.url && available && (
-          <EntryQrImage key={entry.url} url={entry.url} />
+        {url && available ? (
+          <CompactAddress url={url} onCopy={copyCurrent} />
+        ) : (
+          <p role={entry.status === 'error' ? 'alert' : 'status'}>
+            {statusText}
+          </p>
         )}
-        {!available && entry.url && (
-          <p role="alert">{t(`participation.publicEntry.${entry.status}`)}</p>
+        {url && available && generation && (
+          <EntryQrImage
+            key={`${generation}:${url}`}
+            url={url}
+            generation={generation}
+            role="host"
+            projection
+          />
         )}
       </section>
     )
@@ -391,26 +498,16 @@ export function PublicEntryDetails({
       aria-label={t('participation.publicEntry.title')}
     >
       <h3>{t('participation.publicEntry.title')}</h3>
-      <p role={entry.status === 'error' ? 'alert' : 'status'}>
-        {t(`participation.publicEntry.${entry.status}`)}
-      </p>
+      <p role={entry.status === 'error' ? 'alert' : 'status'}>{statusText}</p>
       {entry.projectName && <p>{entry.projectName}</p>}
-      {entry.url && (
-        <>
-          <p className="host-client-address">
-            <bdi dir="ltr">{entry.url}</bdi>
-          </p>
-          <button
-            type="button"
-            className="host-client-copy pnds-focus-ring"
-            disabled={!available}
-            onClick={copyCurrent}
-          >
-            {t('participation.copyEntry')}
-          </button>
-        </>
+      {url && available && <CompactAddress url={url} onCopy={copyCurrent} />}
+      {url && available && generation && (
+        <EntryQr
+          key={`${generation}:${url}`}
+          url={url}
+          generation={generation}
+        />
       )}
-      {entry.url && available && <EntryQr key={entry.url} url={entry.url} />}
       {diagnostics}
     </section>
   )

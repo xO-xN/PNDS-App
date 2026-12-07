@@ -120,7 +120,7 @@ async fn verifies_private_template_origin_when_anonymous_rest_is_rate_limited() 
     });
     let result = auth.official_template_source(&access, &expected).await;
     server.abort();
-    assert_eq!(result, Ok(true));
+    assert_eq!(result, Ok(Some(AudioMode::Internal)));
 }
 
 fn grant(verification_uri: &str) -> DeviceGrantReply {
@@ -297,17 +297,24 @@ fn verifies_template_source_by_immutable_repository_id_and_fresh_target_metadata
     let matches = |reply| {
         serde_json::from_value::<TemplateTargetReply>(reply)
             .unwrap()
-            .matches(&expected)
+            .source_for(&expected)
+            .map(|source| source.map(|parent| (parent.id, parent.full_name)))
     };
     let official = serde_json::json!({"id": 1326767366, "full_name": "xO-xN/PNDS-Template"});
     let imposter = serde_json::json!({"id": 43, "full_name": "xO-xN/PNDS-Template"});
     let moved = serde_json::json!({"id": 1326767366, "full_name": "xO-xN/Old-PNDS-Template"});
-    assert_eq!(matches(reply(42, "main", official.clone())), Ok(true));
-    assert_eq!(matches(reply(42, "main", imposter)), Ok(false));
-    assert_eq!(matches(reply(42, "main", moved)), Ok(false));
+    assert_eq!(
+        matches(reply(42, "main", official.clone())),
+        Ok(Some((1326767366, "xO-xN/PNDS-Template".into())))
+    );
+    assert_eq!(matches(reply(42, "main", imposter)).unwrap().unwrap().0, 43);
+    assert_eq!(
+        matches(reply(42, "main", moved)).unwrap().unwrap().1,
+        "xO-xN/Old-PNDS-Template"
+    );
     assert_eq!(
         matches(reply(42, "main", serde_json::Value::Null)),
-        Ok(false)
+        Ok(None)
     );
     assert_eq!(
         matches(reply(44, "main", official.clone())),
@@ -322,7 +329,7 @@ fn verifies_template_source_by_immutable_repository_id_and_fresh_target_metadata
         .as_object_mut()
         .unwrap()
         .remove("permissions");
-    assert_eq!(matches(omitted_permissions.clone()), Ok(true));
+    assert!(matches(omitted_permissions.clone()).unwrap().is_some());
     omitted_permissions["permissions"] = serde_json::json!({"push": false});
     assert_eq!(matches(omitted_permissions), Err(GithubError::AccessDenied));
 }
@@ -349,7 +356,8 @@ async fn creates_the_confirmed_private_repository_from_the_official_template_onc
                 let header = String::from_utf8(request.clone())
                     .unwrap()
                     .to_ascii_lowercase();
-                assert!(header.starts_with("post /repos/xo-xn/pnds-template/generate http/1.1"));
+                assert!(header
+                    .starts_with("post /repos/xo-xn/pnds-template-external/generate http/1.1"));
                 assert!(header.contains("authorization: bearer test-token\r\n"));
                 let length = header
                     .lines()
@@ -383,7 +391,13 @@ async fn creates_the_confirmed_private_repository_from_the_official_template_onc
         );
     });
     let repository = api
-        .generate_template("test-token", "score-studio", "my-score", true)
+        .generate_template(
+            "test-token",
+            AudioMode::External,
+            "score-studio",
+            "my-score",
+            true,
+        )
         .await
         .unwrap();
     assert_eq!(repository.id, "42");
@@ -460,13 +474,19 @@ async fn refuses_an_unmatched_route_or_replaced_official_template_before_creatio
             stream.write_all(response.as_bytes()).await.unwrap();
         }
     });
-    assert_eq!(auth.require_official_template_branch("main").await, Ok(()));
     assert_eq!(
-        auth.require_official_template_branch("experiment").await,
+        auth.require_official_template_branch(AudioMode::Internal, "main")
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        auth.require_official_template_branch(AudioMode::Internal, "experiment")
+            .await,
         Err(GithubError::TemplateBranchMismatch)
     );
     assert_eq!(
-        auth.require_official_template_branch("main").await,
+        auth.require_official_template_branch(AudioMode::Internal, "main")
+            .await,
         Err(GithubError::Conflict)
     );
     server.await.unwrap();

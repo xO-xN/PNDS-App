@@ -1,4 +1,6 @@
 import { useId } from 'react'
+import { flushSync } from 'react-dom'
+import { useSettingsStore } from '@/store/settings-store'
 import { TooltipHint } from '@/components/ui/tooltip'
 import { DesktopActionGlass } from '@/components/shell/DesktopActionGlass'
 import { useTranslation } from 'react-i18next'
@@ -7,11 +9,8 @@ import { useCreationStore } from '@/store/creation-store'
 import { useCreationFilesStore } from '@/store/creation-files-store'
 import { useSessionStore } from '@/store/session-store'
 import { isValidOscTarget } from '@/lib/preferences'
-import {
-  volumeAdjustableAt,
-  fixedGainFrom,
-  setMasterVolumeTo,
-} from '@/lib/volume-control'
+import { setMasterVolumeTo } from '@/lib/volume-control'
+import { useMasterVolumeState } from '@/hooks/use-master-volume'
 import {
   Select,
   SelectContent,
@@ -31,6 +30,7 @@ export function CreationTestControls({
 }) {
   const { t } = useTranslation()
   const modeId = useId()
+  const reasonId = useId()
   const workspace = useCreationStore(state => state.workspace)
   const runtimeProject = useCreationStore(state => state.runtimeProject)
   const opening = useCreationStore(state => state.opening)
@@ -53,14 +53,8 @@ export function CreationTestControls({
   const path = useSessionStore(state => state.sessionProjectPath)
   const snapshot = useSessionStore(state => state.latestSnapshot)
   const lanIp = useSessionStore(state => state.lanIp)
-  const volume = useSessionStore(state => state.volume)
-  const planChannels = useSessionStore(
-    state => state.channelPlan?.projectChannels
-  )
-  const channels = manifest?.audio.outputChannels ?? 2
-  const adjustable = useSessionStore(state =>
-    volumeAdjustableAt(state, channels)
-  )
+  const { adjustable, volume, statusKey } = useMasterVolumeState()
+  const volumeStatus = statusKey ? t(statusKey) : undefined
   const matches =
     !!workspace &&
     (path === workspace.project.root ||
@@ -91,13 +85,34 @@ export function CreationTestControls({
   const busy =
     blocked || refreshing || status === 'starting' || status === 'stopping'
   const invalidTarget = mode === 'external' && !isValidOscTarget(target)
-  const fixed = fixedGainFrom(
-    applied?.audioMode ?? 'none',
-    planChannels,
-    channels
-  )
   const unavailable = !workspace
   if (placement !== 'bar' && (unavailable || expanded)) return null
+  // Resolve just the first blocker. Recovery never submits a test.
+  let reason: string | undefined
+  let recover: (() => void) | undefined
+  if (opening || switching) reason = t('creation.testGate.working')
+  else if (unavailable) reason = t('creation.testGate.workspace')
+  else if (status === 'starting' || status === 'stopping')
+    reason = t(`creation.testStatus.${status}`)
+  else if (pendingCommand || refreshing) reason = t('creation.testGate.working')
+  else if (merge && !merge.canTest) reason = t('creation.testGate.merge')
+  else if (loading) reason = t('creation.loading')
+  else if (!manifest) {
+    reason = t('creation.testGate.manifest')
+    recover = () => void useCreationTestStore.getState().loadManifest()
+  } else if (!lanIp) {
+    reason = t('creation.testGate.lan')
+    recover = () => useSettingsStore.getState().openSettings('node')
+  } else if (invalidTarget) {
+    reason = t('creation.testGate.osc')
+    recover = () => {
+      if (expanded)
+        flushSync(() => useCreationTestStore.getState().setExpanded(false))
+      document
+        .querySelector<HTMLInputElement>('[data-creation-osc-target]')
+        ?.focus()
+    }
+  }
   const runLabel = merge
     ? applied && !candidateRun
       ? t('creation.merge.stopAndTest')
@@ -178,7 +193,16 @@ export function CreationTestControls({
                     }
                     size="sm"
                   >
-                    <SelectValue />
+                    <SelectValue>
+                      {placement === 'pane' && pending ? (
+                        <>
+                          <span className="text-(--pnds-warning-text)">
+                            {t('settings.presentation.pending')}
+                          </span>
+                          {t(`creation.testMode.${mode}`)}
+                        </>
+                      ) : undefined}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {manifest?.audio.supportedModes.map(option => (
@@ -203,6 +227,7 @@ export function CreationTestControls({
               <span>{t('creation.testOscLabel')}</span>
               <input
                 dir="ltr"
+                data-creation-osc-target=""
                 aria-label={t('creation.testOscTarget')}
                 aria-invalid={invalidTarget}
                 className="pnds-focus-ring"
@@ -226,54 +251,70 @@ export function CreationTestControls({
       )}
       {placement !== 'pane' && (
         <div className="creation-test-actions">
-          <TooltipHint content={t('creation.testSavedHint')}>
-            <Button
-              size="sm"
-              className={
-                placement === 'bar'
-                  ? 'creation-test-run desktop-session-action'
-                  : 'creation-test-run'
-              }
-              data-desktop-tone={placement === 'bar' ? runTone : undefined}
-              aria-description={
-                pending ? t('creation.testConfigPending') : undefined
-              }
-              disabled={
-                unavailable ||
-                busy ||
-                loading ||
-                !manifest ||
-                !lanIp ||
-                invalidTarget
-              }
-              onClick={() => {
-                void useCreationTestStore.getState().run()
-              }}
-            >
-              {placement === 'bar' && <DesktopActionGlass />}
-              {applied ? (
-                <RotateCcw aria-hidden="true" />
+          <div className="creation-run-control">
+            <TooltipHint content={reason ?? t('creation.testSavedHint')}>
+              <Button
+                size="sm"
+                className={
+                  placement === 'bar'
+                    ? 'creation-test-run desktop-session-action'
+                    : 'creation-test-run'
+                }
+                data-desktop-tone={placement === 'bar' ? runTone : undefined}
+                aria-description={
+                  pending ? t('creation.testConfigPending') : undefined
+                }
+                aria-describedby={reason ? reasonId : undefined}
+                disabled={Boolean(reason)}
+                onClick={() => {
+                  void useCreationTestStore.getState().run()
+                }}
+              >
+                {placement === 'bar' && <DesktopActionGlass />}
+                {applied ? (
+                  <RotateCcw aria-hidden="true" />
+                ) : (
+                  <Play aria-hidden="true" />
+                )}
+                {runLabel}
+              </Button>
+            </TooltipHint>
+            {reason &&
+              (recover ? (
+                <button
+                  id={reasonId}
+                  type="button"
+                  className="creation-run-recovery pnds-focus-ring"
+                  onClick={recover}
+                >
+                  {reason}
+                </button>
               ) : (
-                <Play aria-hidden="true" />
-              )}
-              {runLabel}
-            </Button>
-          </TooltipHint>
-          {placement !== 'bar' && applied?.audioMode === 'internal' && (
+                <span
+                  id={reasonId}
+                  className="creation-run-reason"
+                  role="status"
+                >
+                  {reason}
+                </span>
+              ))}
+          </div>
+          {placement !== 'bar' && applied && adjustable && (
             <label className="creation-test-gain">
               <span>{t('creation.testGain')}</span>
               <input
                 aria-label={t('creation.testGain')}
+                aria-valuetext={volume === null ? volumeStatus : undefined}
                 type="range"
                 min={0}
                 max={100}
-                value={fixed ? 100 : volume}
-                disabled={!adjustable}
+                value={volume ?? 0}
                 onChange={event =>
                   setMasterVolumeTo(Number(event.target.value))
                 }
               />
-              <span>{fixed ? 100 : volume}%</span>
+              <span>{volume === null ? '—' : `${Math.round(volume)}%`}</span>
+              {volumeStatus && <span role="status">{volumeStatus}</span>}
             </label>
           )}
           {placement !== 'bar' && (
@@ -293,10 +334,10 @@ export function CreationTestControls({
           )}
         </div>
       )}
-      {placement !== 'bar' && !lanIp && (
+      {placement === 'pane' && !lanIp && (
         <p className="creation-test-note">{t('creation.testLanMissing')}</p>
       )}
-      {placement !== 'bar' && !manifest && !loading && (
+      {placement === 'pane' && !manifest && !loading && (
         <Button
           size="sm"
           variant="outline"

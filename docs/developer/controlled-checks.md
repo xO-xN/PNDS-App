@@ -258,6 +258,12 @@ incomplete reads, root replacement and later source/shared changes remain
 explicit. App stale rechecks rehash actual content; watcher revision only adds a
 conservative stale hint. A new report requires an explicit new check.
 
+Each saved copy owns a shared library resolver. Snapshot validation, static
+diagnostics, and runtime or Node test launch share its verified hashes. Each
+use checks the captured root and catalog identity, then reopens the required
+files and checks their identity and change timestamps before reusing a hash.
+Freshness checks still read the original project and App resources.
+
 HTTP readiness does not validate rendered pages, phone connections, model
 inference, actual sound, artistic quality, external audio, trusted HTTPS or the
 telematic hub. Physical audio and dual-architecture installed App acceptance are

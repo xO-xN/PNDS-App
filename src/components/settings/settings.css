@@ -6,9 +6,13 @@
   overflow: clip;
   inline-size: 866px;
   block-size: 594px;
-  top: calc(50% - var(--desktop-bar-height) / 2);
+  top: calc(
+    50% + (var(--desktop-topbar-height) - var(--desktop-bar-height)) / 2
+  );
   max-inline-size: calc(100vw - 48px);
-  max-block-size: calc(100vh - var(--desktop-bar-height) - 48px);
+  max-block-size: calc(
+    100dvh - var(--desktop-topbar-height) - var(--desktop-bar-height) - 32px
+  );
   font-family: var(--pnds-font-ui);
   background: var(--pnds-card);
   border-radius: 14px;
@@ -412,6 +416,13 @@ li.settings-feedback {
   gap: 6px;
   min-inline-size: 0;
 }
+.settings-audio-restart {
+  flex: none;
+  color: var(--pnds-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
 .settings-field-control > [data-slot='switch'] {
   margin-block-start: 8px;
 }
@@ -541,8 +552,15 @@ li.settings-feedback {
   padding-block: 8px;
   border: 0;
 }
+.desktop-network-popover .settings-field {
+  gap: 8px;
+}
 .desktop-network-popover .settings-network-fields > .settings-field:last-child {
   border-block-end: 0;
+}
+.desktop-network-popover .settings-field [data-lan-pending='true'] {
+  gap: 3px;
+  padding-inline: 5px;
 }
 .desktop-control-popover .settings-notice {
   margin-block-start: 10px;
@@ -656,9 +674,9 @@ li.settings-feedback {
   --theme-preview-line: #b8aa92;
 }
 .desktop-settings-theme-preview[data-theme='stage'] {
-  --theme-preview-bg: #171b1c;
-  --theme-preview-card: #232a29;
-  --theme-preview-line: #46554e;
+  --theme-preview-bg: #191d20;
+  --theme-preview-card: #292f32;
+  --theme-preview-line: #424e51;
 }
 .desktop-settings-theme-preview[data-theme='brutal'] {
   --theme-preview-bg: #ebb847;

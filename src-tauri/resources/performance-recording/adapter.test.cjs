@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const { createRecordingAdapter } = require('./adapter.cjs');
 
-function fixture() {
+function fixture(hooks = {}) {
   const applied = [];
   const adapter = createRecordingAdapter({ adapterId: 'test-v1', snapshot: () => ({ initial: true }),
-    restore: () => {}, apply: event => applied.push(event), release: () => {} });
+    restore: () => {}, apply: event => applied.push(event), release: () => {}, ...hooks });
   async function command(body) {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]);
     Object.assign(request, { url: '/__pnds/recording', method: 'POST',
@@ -23,6 +23,47 @@ async function overdub(f, operationId, livePassId) {
   return f.command({ action: 'begin', operationId, mode: 'overdub', livePassId,
     initialState: { initial: true }, replayPerformers: [] });
 }
+
+test('playback admits registered live performers without capture after work restore', async () => {
+  const restoring = Promise.withResolvers();
+  const restored = Promise.withResolvers();
+  let replayReleases = 0;
+  const f = fixture({
+    restore() { restoring.resolve(); return restored.promise; },
+    release() { assert.fail('healthy playback must not release live effects'); },
+    releasePlayback() { replayReleases++; },
+  });
+  f.adapter.register('connected', 'First');
+  const operationId = 'live-playback';
+  const begin = f.command({ action: 'begin', operationId, mode: 'playback', initialState: {}, replayPerformers: [] });
+  await restoring.promise;
+  assert.equal(f.adapter.admitted('connected'), false);
+  restored.resolve();
+  await begin;
+
+  f.adapter.register('late', 'Second');
+  assert.equal(f.adapter.capture('connected', 'touch', { x: 1 }), true);
+  assert.equal(f.adapter.capture('late', 'touch', { x: 2 }), true);
+  assert.equal(f.adapter.capture('unregistered', 'touch', {}), false);
+  assert.equal(f.adapter.capture(null, 'conductor', {}), false);
+  assert.equal(f.adapter.conductorAllowed, false);
+  f.adapter.unregister('late');
+  assert.equal(f.adapter.admitted('late'), false);
+  f.adapter.register('late', 'Second');
+  f.adapter.selection('late', 2);
+  assert.equal(f.adapter.capture('late', 'touch', { x: 3 }), true);
+
+  const polled = await f.command({ action: 'poll', operationId, afterSequence: 0 });
+  assert.deepEqual(polled.events, []);
+  assert.deepEqual(polled.performers, []);
+  assert.equal(polled.passId, null);
+  const end = { action: 'end', operationId, release: true };
+  const ended = await f.command(end);
+  assert.deepEqual(ended.events, []);
+  assert.deepEqual(await f.command(end), ended);
+  assert.equal(replayReleases, 1);
+  assert.equal(f.adapter.conductorAllowed, true);
+});
 
 test('a recording pass captures every existing and late-joining source independently', async () => {
   const f = fixture();

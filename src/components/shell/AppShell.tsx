@@ -9,9 +9,12 @@ import {
   ClientParticipationView,
 } from './ClientParticipation'
 import { CreationSpectrumTelemetry } from '@/components/creation/CreationSpectrum'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { onOpenBundle, onWindowState } from '@/lib/events'
-import { drainPendingBundleOpens } from '@/lib/bundle-project'
+import {
+  drainPendingBundleOpens,
+  installedBundleIdentities,
+} from '@/lib/bundle-project'
 import { logger } from '@/lib/logger'
 import { AppToaster } from './AppToaster'
 import {
@@ -19,7 +22,7 @@ import {
   useSessionStore,
   isSessionLive,
 } from '@/store/session-store'
-import { useProjectStore } from '@/store/project-store'
+import { selectSelectedPath, useProjectStore } from '@/store/project-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useWindowStore } from '@/store/window-store'
 import { attachTerminalQuitRequests } from '@/lib/terminal-quit'
@@ -50,16 +53,8 @@ import {
 /**
  * Application shell (§10.1): routes between the four window states.
  *
- * The dissolve gate (`loadingDone`) keeps the LoadingScreen mounted for a
- * brief moment after the session reaches "ready", so the logo canvas can
- * play its closure animation and fade out while the monitor fades in (§10.3
- * two-phase contract: the dissolve layer overlaps the monitor).
- *
- * v1.3.0 (#50): that overlap is now literal — the ready state mounts the
- * MonitorView (its iframe starts loading immediately) WITH the splash on
- * top, and the splash only cross-fades away once the reveal gate releases
- * (the iframe's own load event, or the timeout backstop). No unloaded
- * iframe can flash between the two layers.
+ * The monitor mounts behind the loading surface so navigation can finish
+ * before the reveal fade. Both layers stay mounted throughout the handover.
  */
 export function AppShell() {
   useEffect(() => attachTerminalQuitRequests(), [])
@@ -68,15 +63,46 @@ export function AppShell() {
   const hostNamed = useSettingsStore(state => !!state.nodeNameSetting.trim())
   useEffect(() => attachClientParticipation(), [])
   const frameRef = useRef<HTMLDivElement>(null)
+  const [hostSidebarVisible, setHostSidebarVisible] = useState(true)
   const [controlsOpen, setControlsOpen] = useState(false)
   const sessionMirror = useRef<SessionSnapshotMirror | null>(null)
   const sessionStatus = useSessionStore(state => state.sessionStatus)
   // §9.3: identifies the current loading session; a Retry bumps it so the
-  // logo canvas remounts and replays from its first stage.
+  // loading indicator remounts at the start of the new run.
   const runId = useSessionStore(state => state.runId)
   // §7.4: fullscreen has no rounded corners — the window fills the screen.
   const fullscreen = useWindowStore(state => state.fullscreen)
   const creationActive = useCreationStore(state => state.active)
+  const previousCreation = useRef(creationActive)
+  const modeReady = creationActive || role !== null
+  useLayoutEffect(() => {
+    const frame = frameRef.current
+    if (!frame || !modeReady || previousCreation.current === creationActive)
+      return
+    previousCreation.current = creationActive
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (motion.matches) return
+
+    // Fade newly presented chrome. The live score, native controls and transport
+    // have independent lifecycles and stay at their normal opacity.
+    const surfaces = frame.querySelectorAll<HTMLElement>(
+      creationActive
+        ? ':scope > [data-creation-topbar], :scope > [data-creation-view], :scope > [data-creation-test-idle]'
+        : ':scope > .desktop-performance-main, :scope > [data-sidebar-motion] > aside'
+    )
+    const animations = Array.from(surfaces, surface =>
+      surface.animate?.([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 180,
+        easing: 'ease-out',
+      })
+    )
+    const cancel = () => animations.forEach(animation => animation?.cancel())
+    motion.addEventListener('change', cancel)
+    return () => {
+      motion.removeEventListener('change', cancel)
+      cancel()
+    }
+  }, [creationActive, modeReady])
   const creationIdentity = useCreationStore(
     state => state.workspace?.project.identity
   )
@@ -98,7 +124,7 @@ export function AppShell() {
   // fallback would flash an error text instead of a fade).
   const health = useSessionStore(state => state.health)
 
-  // v1.1.2: shell-level Cmd keyboard layer (badges, Cmd+1..9, sidebar
+  // v1.1.2: shell-level Cmd keyboard layer (Cmd+1..9, sidebar
   // peek) — registered once, active in every window state (spec issue #4).
   useCommandKeyboard()
 
@@ -183,6 +209,9 @@ export function AppShell() {
           .restoreCreationParent(prefs?.lastCreationParent ?? null)
         const folders = prefs?.projectFolders ?? []
         if (paths.length > 0 || folders.length > 0) {
+          const identities = await installedBundleIdentities(paths)
+          if (disposed) return
+          useProjectStore.getState().rememberBundleIdentities(identities)
           useProjectStore.getState().restoreProjectIndex(paths, folders)
         }
         // v1.1.2 T6: custom display names (spec issue #10) — same serde
@@ -267,6 +296,19 @@ export function AppShell() {
     sessionStatus === 'ready' ||
     (sessionStatus === 'stopping' && health !== null)
   const preparing = sessionStatus === 'starting' || sessionStatus === 'stopping'
+  const selectedPath = useProjectStore(selectSelectedPath)
+  const selectedBundle = useProjectStore(state =>
+    selectedPath ? state.bundleIdentities[selectedPath] : undefined
+  )
+  const runningPath = useSessionStore(state => state.sessionProjectPath)
+  const previewingBundle =
+    !creationActive &&
+    role === 'host' &&
+    hostNamed &&
+    loadingDone &&
+    sessionStatus === 'ready' &&
+    selectedBundle !== undefined &&
+    selectedPath !== runningPath
   return (
     <>
       <div
@@ -283,7 +325,7 @@ export function AppShell() {
       >
         {/* Fixed sibling and key: chrome, layout and fullscreen never remount the runtime page. */}
         <CreationSpectrumTelemetry />
-        {monitorVisible && <MonitorView />}
+        {monitorVisible && <MonitorView covered={previewingBundle} />}
         {creationActive && creationWorkspace && !monitorVisible && (
           <CreationTestIdle />
         )}
@@ -294,9 +336,13 @@ export function AppShell() {
         {!creationActive && role === 'client' && <ClientParticipationView />}
         {!creationActive &&
           role === 'host' &&
-          !monitorVisible &&
+          (!monitorVisible || previewingBundle) &&
           !preparing && (
-            <main className="desktop-performance-main">
+            <main
+              className="desktop-performance-main"
+              data-performance-content=""
+              data-full-width={!hostSidebarVisible || undefined}
+            >
               {sessionStatus === 'error' ? (
                 <ErrorScreen />
               ) : (
@@ -325,14 +371,17 @@ export function AppShell() {
           />
         )}
         {!creationActive && role !== null && (
-          <HoverSidebar held={controlsOpen} />
+          <HoverSidebar
+            held={controlsOpen}
+            onVisibilityChange={setHostSidebarVisible}
+          />
         )}
         <RuntimeHealthWarning />
         <DesktopBar onPopupOpenChange={setControlsOpen} />
         {!fullscreen && <ResizeGrip />}
       </div>
       <AppToaster />
-      {role === 'client' && <ClientConnectionToast />}
+      {!creationActive && role === 'client' && <ClientConnectionToast />}
     </>
   )
 }

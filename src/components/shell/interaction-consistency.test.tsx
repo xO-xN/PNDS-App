@@ -1,6 +1,6 @@
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useSettingsStore } from '@/store/settings-store'
-import { render, screen } from '@/test/test-utils'
+import { folderTab, render, screen } from '@/test/test-utils'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useProjectStore } from '@/store/project-store'
 import { useSessionStore } from '@/store/session-store'
@@ -57,14 +57,6 @@ const SECOND_PATH = '/Users/test/PNDS Score 1'
  * Feel (ring geometry, darkening strength,
  * reduced-motion) is human-verified against `tauri dev`.
  */
-/** The sweep's enumerated sidebar controls, one locator each (issue #32's
- * own list) — both the focus-ring and the press tests walk this so the
- * enumeration cannot drift between them. */
-const NAMED_CONTROLS = [
-  'Remove from history',
-  'Open projection window',
-] as const
-
 describe('interaction consistency (v1.2.2, issue #32)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -81,9 +73,6 @@ describe('interaction consistency (v1.2.2, issue #32)', () => {
     useSessionStore.setState({
       sessionStatus: 'ready',
       projectName: 'Inarticulate III',
-      // The ready session runs FIRST_PATH — since the post-#63 rule its
-      // card is the one ✕-exempt card (the fixture always meant this;
-      // sessionProjectPath just was never set).
       sessionProjectPath: FIRST_PATH,
       audioMode: 'internal',
       lanIp: '192.168.1.10',
@@ -100,28 +89,17 @@ describe('interaction consistency (v1.2.2, issue #32)', () => {
     render(<Sidebar variant="static" />)
 
     // Folder tabs use their markers for focus rather than an outer ring.
-    for (const tab of [
-      screen.getByRole('tab', { name: 'Home' }),
-      screen.getByRole('tab', { name: 'Utilities' }),
-    ]) {
+    for (const tab of [folderTab('Home'), folderTab('Utilities')]) {
       expect(tab.className).not.toContain('pnds-focus-ring')
     }
 
-    // The list-tail import entry, the ✕, projection, and the mute toggle.
+    // The list-tail import entry, projection, and the mute toggle.
     for (const testId of ['add-project-button', 'mute-toggle'] as const) {
       expect(screen.getByTestId(testId).className).toContain('pnds-focus-ring')
     }
-    for (const name of NAMED_CONTROLS) {
-      expect(screen.getByRole('button', { name }).className).toContain(
-        'pnds-focus-ring'
-      )
-    }
-
-    // The ✕ is hover-hidden (opacity-0) — the ring can only show if
-    // keyboard focus also reveals it.
     expect(
-      screen.getByRole('button', { name: 'Remove from history' }).className
-    ).toContain('focus-visible:opacity-100')
+      screen.getByRole('button', { name: 'Open projection window' }).className
+    ).toContain('pnds-focus-ring')
   })
 
   it('keeps card feedback on one surface, marks the active folder and gives plain buttons press feedback', () => {
@@ -139,25 +117,17 @@ describe('interaction consistency (v1.2.2, issue #32)', () => {
 
     // Browsing tabs express the selected view independently of the
     // current project card and its running session.
-    expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
-    expect(screen.getByRole('tab', { name: 'Utilities' })).toHaveAttribute(
-      'aria-selected',
-      'false'
-    )
+    expect(folderTab('Home')).toHaveAttribute('aria-selected', 'true')
+    expect(folderTab('Utilities')).toHaveAttribute('aria-selected', 'false')
 
     // Plain buttons micro-shrink: ghost import entry, ✕, projection,
     // mute — each by its own scale magnitude.
     expect(screen.getByTestId('add-project-button').className).toContain(
       'active:scale-[0.98]'
     )
-    for (const name of NAMED_CONTROLS) {
-      expect(screen.getByRole('button', { name }).className).toContain(
-        name === 'Remove from history' ? 'active:scale-90' : 'active:opacity-70'
-      )
-    }
+    expect(
+      screen.getByRole('button', { name: 'Open projection window' }).className
+    ).toContain('active:opacity-70')
     expect(screen.getByTestId('mute-toggle').className).toContain(
       'desktop-icon-button'
     )

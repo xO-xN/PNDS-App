@@ -1,37 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { commands } from '@/lib/tauri-bindings'
-import { useProjectStore } from '@/store/project-store'
 import { useSessionStore } from '@/store/session-store'
 import {
-  isFixedGain,
   volumeAdjustable,
   setMasterVolumeTo,
   toggleMasterMute,
 } from './volume-control'
-import type { AudioMode, Manifest, SessionStatus } from '@/lib/tauri-bindings'
-
-const manifest = (outputChannels: number | null): Manifest =>
-  ({
-    schemaVersion: 1,
-    id: 'inarticulate-iii',
-    name: 'Inarticulate III',
-    version: '0.1.0',
-    description: null,
-    scoreServer: {
-      entry: 'server.js',
-      workingDirectory: '.',
-      performerPort: 6868,
-      monitorPort: 6869,
-    },
-    audio: {
-      defaultMode: 'internal',
-      supportedModes: ['internal', 'external', 'none'],
-      synthdefs: [],
-      scsynth: { sampleRate: 48000, blockSize: 64, audioBusChannels: 128 },
-      standaloneTarget: null,
-      ...(outputChannels === null ? {} : { outputChannels }),
-    },
-  }) as Manifest
+import type {
+  AudioMode,
+  SessionSnapshot,
+  SessionStatus,
+} from '@/lib/tauri-bindings'
 
 /** The session store's channel-plan shape. */
 type ChannelPlan = NonNullable<
@@ -47,20 +26,17 @@ function seedSession(
     volume: number
     muted: boolean
     prevVolume: number
-  }> = {},
-  project: { path: string; manifest: Manifest } | null = {
-    path: '/Users/test/Inarticulate III',
-    manifest: manifest(2),
-  }
+  }> = {}
 ) {
-  useProjectStore.setState({
-    currentProject: project,
-    preflightStatus: 'ready',
-  })
   useSessionStore.setState({
     sessionStatus: 'ready',
     audioMode: 'internal',
-    channelPlan: null,
+    channelPlan: {
+      projectChannels: 2,
+      deviceChannels: 2,
+      bridgedChannels: 2,
+      privateBusStart: 2,
+    },
     volume: 80,
     muted: false,
     prevVolume: 0,
@@ -70,7 +46,7 @@ function seedSession(
 
 /**
  * v1.2.2 (#30 feedback): the shared master-volume command entries — the
- * one gate (§7.5 fixed gain / external / not running) behind the slider,
+ * gate for a ready Internal session behind the slider,
  * the speaker button and the ⌘M menu accelerator, and the mute sync the
  * drag goes through. (⌘←/⌘→ briefly nudged volume before v1.2.2 shipped;
  * they switch folder views now — see project-select.)
@@ -78,47 +54,59 @@ function seedSession(
 describe('volume-control (v1.2.2, #30 feedback)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useProjectStore.setState({ currentProject: null })
     useSessionStore.getState().resetSession()
+    useSessionStore.setState({ latestSnapshot: null })
   })
 
   describe('the shared gate', () => {
     it('adjusts for a ready internal 2-channel session', () => {
       seedSession()
-      expect(isFixedGain()).toBe(false)
       expect(volumeAdjustable()).toBe(true)
     })
 
-    it('blocks external mode and idle sessions', () => {
+    it('blocks External without an applied run, None and sessions that are not ready', () => {
       seedSession({ audioMode: 'external' })
+      expect(volumeAdjustable()).toBe(false)
+
+      seedSession({ audioMode: 'none' })
       expect(volumeAdjustable()).toBe(false)
 
       seedSession({ sessionStatus: 'idle' })
       expect(volumeAdjustable()).toBe(false)
     })
+  })
 
-    it('blocks N>2 fixed gain from both the channel plan and the manifest', () => {
-      // §7.5: once running, the backend's channel plan leads…
+  it.each([16, 4])(
+    'adjusts, mutes and restores a 16-channel project bridged to %i outputs',
+    deviceChannels => {
       seedSession({
+        volume: 100,
         channelPlan: {
-          projectChannels: 6,
-          deviceChannels: 16,
-          bridgedChannels: 6,
-          privateBusStart: 10,
+          projectChannels: 16,
+          deviceChannels,
+          bridgedChannels: deviceChannels,
+          privateBusStart: deviceChannels,
         },
       })
-      expect(isFixedGain()).toBe(true)
-      expect(volumeAdjustable()).toBe(false)
-
-      // …before that, the manifest's declared outputChannels decides.
-      seedSession(
-        {},
-        { path: '/Users/test/Multichannel', manifest: manifest(6) }
-      )
-      expect(isFixedGain()).toBe(true)
-      expect(volumeAdjustable()).toBe(false)
-    })
-  })
+      expect(volumeAdjustable()).toBe(true)
+      setMasterVolumeTo(65)
+      toggleMasterMute()
+      expect(useSessionStore.getState()).toMatchObject({
+        volume: 0,
+        muted: true,
+      })
+      toggleMasterMute()
+      expect(useSessionStore.getState()).toMatchObject({
+        volume: 65,
+        muted: false,
+      })
+      expect(vi.mocked(commands.setMasterVolume).mock.calls).toEqual([
+        [65],
+        [0],
+        [65],
+      ])
+    }
+  )
 
   describe('setMasterVolumeTo (the slider path)', () => {
     it('stores the value and forwards it to the synth', () => {
@@ -166,5 +154,116 @@ describe('volume-control (v1.2.2, #30 feedback)', () => {
       expect(useSessionStore.getState().muted).toBe(false)
       expect(commands.setMasterVolume).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('External OSC master volume', () => {
+  let run: SessionSnapshot
+  const send = vi.mocked(commands.setExternalMasterVolume)
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    send.mockReset()
+    useSessionStore.getState().resetSession()
+    const idle = await commands.getSessionState()
+    if (idle.status !== 'ok') throw new Error('Expected fixture snapshot')
+    run = {
+      ...idle.data,
+      runtimeGeneration: '10',
+      status: 'ready',
+      audioMode: 'external',
+      oscTarget: 'localhost:57120',
+      externalVolume: {
+        lastSentPercent: null,
+        restorePercent: null,
+        sendFailed: false,
+      },
+    }
+    useSessionStore.getState().applySnapshot(run)
+    send.mockImplementation(async (generation, percent) => {
+      const snapshot = useSessionStore.getState().latestSnapshot
+      const external = snapshot?.externalVolume
+      if (!snapshot || snapshot.runtimeGeneration !== generation || !external)
+        return { status: 'error', error: 'Stale External volume request' }
+      return {
+        status: 'ok',
+        data: {
+          ...snapshot,
+          externalVolume: {
+            ...external,
+            lastSentPercent: percent,
+            restorePercent: percent > 0 ? percent : external.restorePercent,
+          },
+        },
+      }
+    })
+  })
+
+  afterEach(async () => {
+    await vi.runAllTimersAsync()
+    vi.useRealTimers()
+  })
+
+  it('starts without a send and only restores a previously sent nonzero level', async () => {
+    expect(volumeAdjustable()).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    toggleMasterMute()
+    await vi.runAllTimersAsync()
+    toggleMasterMute()
+    expect(send.mock.calls).toEqual([['10', 0]])
+
+    setMasterVolumeTo(80)
+    await vi.runAllTimersAsync()
+    toggleMasterMute()
+    await vi.runAllTimersAsync()
+    toggleMasterMute()
+    await vi.runAllTimersAsync()
+    expect(send.mock.calls).toEqual([
+      ['10', 0],
+      ['10', 80],
+      ['10', 0],
+      ['10', 80],
+    ])
+    expect(
+      useSessionStore.getState().latestSnapshot?.externalVolume
+    ).toMatchObject({
+      lastSentPercent: 80,
+      restorePercent: 80,
+    })
+  })
+
+  it('coalesces slider moves and lets mute supersede unsent volume', async () => {
+    useSessionStore.setState({ audioMode: 'none' })
+    setMasterVolumeTo(55)
+    setMasterVolumeTo(60)
+    setMasterVolumeTo(65)
+    expect(send.mock.calls).toEqual([['10', 55]])
+    expect(useSessionStore.getState().externalVolumeInput).toBe(65)
+    await vi.advanceTimersByTimeAsync(33)
+    expect(send.mock.calls).toEqual([
+      ['10', 55],
+      ['10', 65],
+    ])
+
+    setMasterVolumeTo(95)
+    toggleMasterMute()
+    await vi.runAllTimersAsync()
+    expect(send.mock.calls).toEqual([
+      ['10', 55],
+      ['10', 65],
+      ['10', 0],
+    ])
+    expect(useSessionStore.getState().externalVolumeInput).toBeNull()
+  })
+
+  it('discards the previous run’s queued input when a new run becomes ready', async () => {
+    setMasterVolumeTo(60)
+    setMasterVolumeTo(100)
+    const next = { ...run, runtimeGeneration: '11' }
+    useSessionStore.getState().applySnapshot(next)
+    await vi.runAllTimersAsync()
+    expect(send.mock.calls).toEqual([['10', 60]])
+    expect(useSessionStore.getState().latestSnapshot).toEqual(next)
+    expect(useSessionStore.getState().externalVolumeInput).toBeNull()
   })
 })

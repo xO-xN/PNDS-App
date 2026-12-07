@@ -1,7 +1,12 @@
+import { isTauri } from '@tauri-apps/api/core'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
-import { hasOpenOverlay } from '@/hooks/use-command-keyboard'
+import { hasOpenOverlay, isEditableTarget } from '@/hooks/use-command-keyboard'
 import { useCreationStore } from '@/store/creation-store'
-import { useKeyboardStore } from '@/store/keyboard-store'
+import {
+  getCommandReleaseRevision,
+  useKeyboardStore,
+} from '@/store/keyboard-store'
 import { useProjectStore } from '@/store/project-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { isSessionBusy, useSessionStore } from '@/store/session-store'
@@ -25,9 +30,52 @@ export function requestPerformanceClose(): void {
   window.dispatchEvent(new Event(CLOSE_RUNNING_PROJECT))
 }
 
-export function onPerformanceCloseRequest(submit: () => void): () => void {
-  window.addEventListener(CLOSE_RUNNING_PROJECT, submit)
-  return () => window.removeEventListener(CLOSE_RUNNING_PROJECT, submit)
+export function onPerformanceCloseRequest({
+  request,
+  isArmed,
+  confirm,
+}: {
+  request: () => void
+  isArmed: () => boolean
+  confirm: () => void
+}): () => void {
+  const close = () => {
+    request()
+    // The native score is a sibling WebView. Return reaches the App only
+    // after the shell takes keyboard focus from it.
+    if (isArmed() && isTauri() && !document.hasFocus()) {
+      void getCurrentWebview()
+        .setFocus()
+        .catch(error =>
+          logger.warn('Failed to focus close confirmation', { error })
+        )
+    }
+  }
+  const enter = (event: KeyboardEvent) => {
+    if (
+      event.key !== 'Enter' ||
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      !isArmed() ||
+      isEditableTarget(event.target) ||
+      hasOpenOverlay()
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) confirm()
+  }
+  window.addEventListener(CLOSE_RUNNING_PROJECT, close)
+  window.addEventListener('keydown', enter, true)
+  return () => {
+    window.removeEventListener(CLOSE_RUNNING_PROJECT, close)
+    window.removeEventListener('keydown', enter, true)
+  }
 }
 
 export function onPerformanceConfirmationCancel(
@@ -130,6 +178,7 @@ export async function selectPerformanceProject(
 ): Promise<void> {
   if (!canSelectPerformanceProject()) return
   const epoch = useCreationStore.getState().epoch
+  const releaseRevision = getCommandReleaseRevision()
   selectionRequests++
   try {
     if (
@@ -137,7 +186,8 @@ export async function selectPerformanceProject(
       useCreationStore.getState().epoch !== epoch
     )
       return
-    useKeyboardStore.getState().setProjectSelectionRevealed(true)
+    if (releaseRevision === getCommandReleaseRevision())
+      useKeyboardStore.getState().setProjectSelectionRevealed(true)
     moveProjectSelection(direction)
   } finally {
     selectionRequests--

@@ -64,13 +64,7 @@ pub(super) fn run_snapshot_tests(
     }
     let manifest = load_manifest_lenient(root)?;
     if !manifest.shared_libraries.is_empty() {
-        let shared = super::super::shared_libraries::SharedLibraryResolver::default().resolve_at(
-            snapshot
-                .shared_root
-                .as_deref()
-                .ok_or("Declared shared libraries are unavailable")?,
-            &manifest.shared_libraries,
-        )?;
+        let shared = snapshot.resolve_shared_libraries(&manifest.shared_libraries)?;
         command.env(
             "PNDS_SHARED_LIBRARIES",
             serde_json::to_string(&shared).map_err(|error| error.to_string())?,

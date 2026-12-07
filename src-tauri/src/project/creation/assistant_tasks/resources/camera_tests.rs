@@ -156,6 +156,7 @@ fn camera_chat_wires_a_real_blank_and_keeps_models_through_bundle_install() {
                 author: "Composer".into(),
                 description: String::new(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

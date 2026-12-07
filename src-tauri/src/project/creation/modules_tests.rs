@@ -347,6 +347,7 @@ fn default_and_added_sources_round_trip_in_a_real_bundle_while_handoff_stays_in_
                 author: "".into(),
                 description: "".into(),
                 locale: "en".into(),
+                audio_mode: None,
                 git_name: None,
                 git_email: None,
             },

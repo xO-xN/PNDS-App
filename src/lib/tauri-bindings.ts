@@ -23,6 +23,9 @@
 
 export { commands, events, type Result } from './bindings'
 export type {
+  MediaIntegrationSubmission,
+  AudioInputDevice,
+  AudioOutputDevice,
   ControllerAddress,
   ControllerMapping,
   ControllerMappingRange,
@@ -34,6 +37,7 @@ export type {
   ProjectTerminalTaskContext,
   TerminalVisibilitySnapshot,
   TerminalQuitRequestedEvent,
+  TerminalQuitOwner,
   TerminalOpenError,
   TerminalSession,
   TerminalState,
@@ -156,6 +160,7 @@ export type {
   AudioMode,
   BuiltinUtility,
   BundleOutputInfo,
+  InstalledBundleIdentity,
   CreationCategory,
   CreationLibrary,
   CreationLibraryAdoption,

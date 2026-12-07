@@ -41,16 +41,18 @@ Preflight and startup check for the exact App resources and fail if they are mis
 
 ## Optional fields
 
-| Field                                                          | Meaning                                                                                            |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `description`                                                  | Project description string.                                                                        |
-| `sharedLibraries`                                              | Exact shared package references.                                                                   |
-| `telematic`                                                    | The project supports cross-internet performance. The App manages the node, hub, token and room.    |
-| `scoreServer.supportsPerformerUrl`                             | The project accepts the full `PNDS_PERFORMER_URL` and uses its origin for resources and Socket.IO. |
-| `scoreServer.needsHttps`                                       | The project uses browser APIs that require a secure context.                                       |
-| `scoreServer.runtimePorts`, `scoreServer.browserParticipation` | Independent listener handoff and browser participation capabilities.                               |
-| `audio.outputChannels`                                         | Number of discrete output signals, an integer from 1 to 64. Defaults to 2.                         |
-| `audio.standaloneTarget`                                       | Target string for debugging the project outside the App.                                           |
+| Field                              | Meaning                                                                                            |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `description`                      | Project description string.                                                                        |
+| `sharedLibraries`                  | Exact shared package references.                                                                   |
+| `telematic`                        | The project supports cross-internet performance. The App manages the node, hub, token and room.    |
+| `scoreServer.supportsPerformerUrl` | The project accepts the full `PNDS_PERFORMER_URL` and uses its origin for resources and Socket.IO. |
+| `scoreServer.needsHttps`           | The project uses browser APIs that require a secure context.                                       |
+
+| `scoreServer.runtimePorts`, `scoreServer.directParticipation`, `scoreServer.clientProjection` | Integer `1` | Managed ports, native Client direct entry and the shared audience view. |
+| `audio.outputChannels` | Number of discrete output signals, an integer from 1 to 64. Defaults to 2. |
+| `audio.inputChannels` | Number of hardware inputs the project can use in Internal mode, an integer from 0 to 2. Defaults to 0. Positive values require support for `internal`. |
+| `audio.standaloneTarget` | Target string for debugging the project outside the App. |
 
 `telematic`, `supportsPerformerUrl` and `needsHttps` take effect only with Boolean `true`. See [runtime environment](./runtime-contract.md#3-environment-variables-the-app-injects) for node settings and [browser participation](./browser-participation.md#full-performer-url-and-trusted-https) for HTTPS entry selection.
 
@@ -60,7 +62,7 @@ Preflight and startup check for the exact App resources and fail if they are mis
 
 When `audio.supportedModes` includes `internal`, `audio.synthdefs` must be a non-empty array of paths. `audio.scsynth.blockSize` and `audio.scsynth.audioBusChannels` must be positive integers.
 
-`audio.scsynth.audioBusChannels` must be at least `2 × audio.outputChannels`. Block size is the scsynth synthesis block size. The runtime sample rate comes from the App's audio settings. See [multichannel audio](./runtime-contract.md#7-internal-multichannel-audio).
+`audio.scsynth.audioBusChannels` must be at least `2 × audio.outputChannels + audio.inputChannels`. Separate input and output devices may require more buses to reach the selected outputs in the aggregate layout. Block size is the scsynth synthesis block size. The runtime sample rate comes from the App's audio settings. See [multichannel audio](./runtime-contract.md#7-internal-multichannel-audio).
 
 ## Audio-mode fields
 
@@ -84,6 +86,6 @@ Preflight checks the entry file, working directory and SynthDef files required b
 
 Bundle checksums, target platform and runtime asset inventory belong to the [.pnds bundle](./pnds-bundle.md).
 
-## Browser participation version 1 (#295)
+## Direct participation capabilities
 
-`scoreServer.browserParticipation` accepts only integer `1`. A project declaring v1 loads pages, resources and connections under a confirmed URL prefix. Omit the field when the project has not adopted this capability. See the [browser participation protocol](./browser-participation.md#browser-participation-protocol-1).
+`scoreServer.directParticipation` and `scoreServer.clientProjection` accept integer `1` and declare [native Client verification](./browser-participation.md#native-client-direct-connection) and a [shared audience view for Host and Client](./browser-participation.md#client-projection), respectively. The old `scoreServer.browserParticipation` field belongs to the retired waiting page and can be omitted for direct connections.

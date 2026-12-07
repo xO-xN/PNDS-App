@@ -2,7 +2,15 @@ import { DesktopBar } from './DesktopBar'
 import { useHostEntryStore } from '@/store/host-entry-store'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@/test/test-utils'
+import {
+  folderTab,
+  openFolderPicker,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@/test/test-utils'
 import { commands } from '@/lib/tauri-bindings'
 import { usePerformanceRoleStore } from '@/store/performance-role-store'
 import { useProjectStore, UTILITIES_FOLDER_ID } from '@/store/project-store'
@@ -46,7 +54,7 @@ afterEach(async () => {
 })
 
 it.each(['static', 'overlay'] as const)(
-  'keeps the %s folder title above and pagination below the scrolling projects',
+  'keeps the %s folder browser above the scrolling projects',
   variant => {
     render(<Sidebar variant={variant} />)
     const scroller = screen.getByTestId('project-list-scroll')
@@ -56,14 +64,12 @@ it.each(['static', 'overlay'] as const)(
     const heading = screen.getByRole('heading', { name: 'Home' })
     expect(scroller).not.toContainElement(browser)
     expect(scroller).not.toContainElement(identity)
-    expect(browser).not.toContainElement(heading)
+    expect(browser).toContainElement(heading)
     expect(browser).toContainElement(folderSwitch)
     expect(heading.closest('.performance-sidebar-folder-header')).not.toBeNull()
     expect(scroller.closest('nav')).toBe(folderSwitch.closest('nav'))
-    expect(heading.compareDocumentPosition(folderSwitch)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    )
-    expect(scroller.compareDocumentPosition(browser)).toBe(
+    expect(folderSwitch).toContainElement(heading)
+    expect(browser.compareDocumentPosition(scroller)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
     expect(heading.compareDocumentPosition(scroller)).toBe(
@@ -83,10 +89,11 @@ it.each(['static', 'overlay'] as const)(
     fireEvent.scroll(scroller)
     expect(screen.getByTestId('sidebar-browser-controls')).toBe(browser)
     expect(heading).toBeVisible()
+    openFolderPicker()
     expect(
       screen.getByRole('tablist', { name: 'Performance folder' })
     ).toBeVisible()
-    expect(screen.getByRole('tab', { name: 'Utilities' })).toBeVisible()
+    expect(folderTab('Utilities')).toBeVisible()
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Utilities' })
@@ -96,14 +103,14 @@ it.each(['static', 'overlay'] as const)(
   }
 )
 
-it('selects real folders and Utilities in place from the bottom pagination', async () => {
+it('selects real folders and Utilities in place from the folder header', async () => {
   const user = userEvent.setup()
   render(<Sidebar variant="overlay" />)
   const browser = screen.getByTestId('sidebar-browser-controls')
-  const folderTab = screen.getByRole('tab', { name: 'Set list' })
+  const setTab = folderTab('Set list')
   const panel = screen.getByRole('tabpanel', { name: 'Home' })
-  expect(folderTab).toHaveAttribute('aria-controls', panel.id)
-  await user.click(folderTab)
+  expect(setTab).toHaveAttribute('aria-controls', panel.id)
+  await user.click(setTab)
   expect(useProjectStore.getState().activeFolderId).toBe('set')
   expect(screen.getByRole('heading', { name: 'Set list' })).toBeVisible()
   expect(screen.getByTestId('project-entry')).toHaveAttribute(
@@ -111,19 +118,19 @@ it('selects real folders and Utilities in place from the bottom pagination', asy
     '/score-0'
   )
 
-  await user.click(screen.getByRole('tab', { name: 'Utilities' }))
+  await user.click(folderTab('Utilities'))
   expect(useProjectStore.getState().activeFolderId).toBe(UTILITIES_FOLDER_ID)
   expect(screen.getByRole('heading', { name: 'Utilities' })).toBeVisible()
-  expect(browser).toContainElement(folderTab)
+  expect(browser).toContainElement(setTab)
   expect(screen.getByRole('tabpanel', { name: 'Utilities' })).toBe(panel)
-  await user.click(folderTab)
+  await user.click(setTab)
   await waitFor(() =>
     expect(useProjectStore.getState().activeFolderId).toBe('set')
   )
   expect(screen.getByTestId('sidebar-browser-controls')).toBe(browser)
   expect(screen.getByRole('heading', { name: 'Set list' })).toBeVisible()
-  expect(screen.getByRole('tab', { name: 'Set list' })).toBe(folderTab)
-  await user.click(screen.getByRole('tab', { name: 'Home' }))
+  expect(folderTab('Set list')).toBe(setTab)
+  await user.click(folderTab('Home'))
   expect(screen.getByRole('heading', { name: 'Home' })).toBeVisible()
   expect(commands.startProject).not.toHaveBeenCalled()
   expect(commands.stopProject).not.toHaveBeenCalled()
@@ -149,7 +156,7 @@ it('names Utilities and suppresses imports while its bundled folder is still loa
   const user = userEvent.setup()
   useProjectStore.setState({ projectFolders: [] })
   render(<Sidebar variant="static" />)
-  await user.click(screen.getByRole('tab', { name: 'Utilities' }))
+  await user.click(folderTab('Utilities'))
   expect(screen.getByRole('heading', { name: 'Utilities' })).toBeVisible()
   expect(screen.getByRole('tabpanel', { name: 'Utilities' })).toBeVisible()
   expect(
@@ -189,11 +196,12 @@ it('keeps the quick invitation minimal and running details in Settings while ret
   useHostEntryStore.setState({
     snapshot: {
       status: 'ready',
-      url: 'http://192.168.8.20:7341/',
+      url: 'http://192.168.8.20:52341/',
+      controlUrl: 'http://192.168.8.20:7341/',
+      generation: '72',
       error: null,
       portChanged: false,
       projectName: 'Running score',
-      browserParticipation: 1,
     },
   })
   render(
@@ -220,7 +228,7 @@ it('keeps the quick invitation minimal and running details in Settings while ret
   await user.click(screen.getByRole('button', { name: 'Local network' }))
   expect(screen.queryByText('Running score')).not.toBeInTheDocument()
   expect(screen.queryByText('Address')).not.toBeInTheDocument()
-  expect(screen.getByText('192.168.8.20:7341')).toBeVisible()
+  expect(screen.getByText('http://192.168.8.20:52341/')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy address' })).toBeEnabled()
   expect(
     screen.queryByText('Connection and port details')
