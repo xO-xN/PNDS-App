@@ -1,0 +1,16 @@
+{
+  "slug": "PNDSBridgeLab",
+  "name": "PNDS Bridge Lab",
+  "version": "2.0.0",
+  "license": "MIT",
+  "author": "PNDS",
+  "brand": "PNDS",
+  "modules": [
+    {
+      "slug": "Bridge4",
+      "name": "Rack Bridge 4×4",
+      "description": "Project-defined local control voltage, gate and trigger bridge",
+      "tags": ["External", "Utility"]
+    }
+  ]
+}

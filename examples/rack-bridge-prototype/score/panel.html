@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>PNDS × Rack</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font:
+        16px/1.5 system-ui,
+        sans-serif;
+      background: #141c1e;
+      color: #e8f1e9;
+    }
+    body {
+      max-width: 48rem;
+      margin: 0 auto;
+      padding: clamp(1rem, 4vw, 3rem);
+    }
+    header,
+    section {
+      border-bottom: 1px solid #405250;
+      padding-block: 1rem;
+    }
+    h1 {
+      font-size: clamp(1.8rem, 5vw, 3rem);
+      margin: 0;
+    }
+    h2 {
+      font-size: 1.15rem;
+    }
+    #online {
+      color: #a6dbb1;
+    }
+    label,
+    button,
+    select {
+      font: inherit;
+    }
+    button,
+    select {
+      border: 1px solid #647c76;
+      background: #273a3b;
+      color: inherit;
+      border-radius: 5px;
+      padding: 0.4em 0.75em;
+    }
+    button {
+      cursor: pointer;
+    }
+    input[type='range'] {
+      width: min(70%, 22rem);
+      accent-color: #a6dbb1;
+    }
+    input[type='number'] {
+      width: 7ch;
+      font: inherit;
+      font-variant-numeric: tabular-nums;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+      margin: 0.65rem 0;
+    }
+    output,
+    dd {
+      font-variant-numeric: tabular-nums;
+    }
+    dl {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+    }
+    dd {
+      margin: 0;
+      color: #bcdfc5;
+    }
+    button[aria-pressed='true'] {
+      background: #315e47;
+    }
+    #error {
+      color: #ffc29e;
+    }
+  </style>
+  <header>
+    <h1>PNDS × Rack</h1>
+    <span id="online" role="status">正在读取工程…</span>
+  </header>
+  <section>
+    <label
+      >接口声明
+      <select id="layout">
+        <option value="base">基础 · 3 进 3 出</option>
+        <option value="expanded">扩展 · 4 进 4 出</option>
+        <option value="revised">改名、重排、移除 Hold</option>
+      </select></label
+    >
+    <div class="row">
+      <span id="returnRate"></span>
+    </div>
+  </section>
+  <section>
+    <h2>送到 Rack</h2>
+    <div class="row">
+      <label for="level" id="levelLabel">Level</label
+      ><input id="level" type="range" min="0" max="10" step="0.01" value="0" />
+      <label
+        >精调
+        <input
+          id="fine"
+          type="number"
+          min="0"
+          max="10"
+          step="0.001"
+          value="0.000"
+        />
+        V</label
+      >
+    </div>
+    <div class="row">
+      <button id="hold" aria-pressed="false" disabled>Gate 关闭</button
+      ><button id="hit">发送 Trigger</button><output id="sent"></output>
+    </div>
+  </section>
+  <section>
+    <h2>从 Rack 返回</h2>
+    <dl id="returns"></dl>
+  </section>
+  <p id="error" role="status"></p>
+  <script type="module">
+    const el = id => document.getElementById(id)
+    let pending = Promise.resolve(),
+      active = 0,
+      completedControls = 0,
+      queuedLevel = null,
+      levelVolts = 0
+    function control(data) {
+      // Only replace consecutive unsent fader edits. Gate, Trigger and mode changes keep their positions.
+      if (data.id === 'level' && queuedLevel) {
+        queuedLevel.value = data.value
+        return
+      }
+      queuedLevel = data.id === 'level' ? data : null
+      active++
+      pending = pending
+        .then(async () => {
+          if (queuedLevel === data) queuedLevel = null
+          const r = await fetch('control', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(data),
+          })
+          if (!r.ok) throw Error('控制发送失败')
+        })
+        .catch(e => (el('error').textContent = e.message))
+        .finally(() => {
+          active--
+          completedControls++
+        })
+    }
+    function showGate(on) {
+      const button = el('hold')
+      const pressed = String(on)
+      if (button.getAttribute('aria-pressed') === pressed) return
+      button.setAttribute('aria-pressed', pressed)
+      // WebKit tracks the hit-tested text node from mouse-down through mouse-up.
+      button.firstChild.data = on ? 'Gate 开启' : 'Gate 关闭'
+    }
+    function setLevel(v) {
+      levelVolts = v
+      el('level').value = v
+      el('fine').value = v.toFixed(3)
+      control({ id: 'level', value: v })
+    }
+    el('level').oninput = () => setLevel(el('level').valueAsNumber)
+    el('fine').onchange = () => {
+      const fine = el('fine')
+      if (Number.isFinite(fine.valueAsNumber) && fine.validity.valid)
+        setLevel(fine.valueAsNumber)
+      else fine.value = levelVolts.toFixed(3)
+    }
+    el('fine').onkeydown = event => {
+      if (event.key === 'Enter') el('fine').blur()
+    }
+    el('hold').onclick = () => {
+      const on = el('hold').getAttribute('aria-pressed') !== 'true'
+      showGate(on)
+      control({ id: 'hold', value: Number(on) })
+    }
+    el('hit').onclick = () => control({ id: 'hit', value: 1 })
+    el('layout').onchange = () => control({ layout: el('layout').value })
+    function showReturns(s) {
+      const list = el('returns')
+      let index = 0
+      for (const port of s.ports) {
+        if (port.dir !== 'in') continue
+        if (index === list.children.length)
+          list.append(
+            document.createElement('dt'),
+            document.createElement('dd')
+          )
+        const term = list.children[index++],
+          reading = list.children[index++]
+        const v = s.inputs[port.id] || 0
+        let text = '—'
+        if (s.online) {
+          if (s.unavailable.includes(port.id)) text = '未分配'
+          else if (port.kind === 'trigger') text = v + ' 次'
+          else if (port.kind === 'gate') text = v ? '开启' : '关闭'
+          else text = v.toFixed(4) + ' V'
+        }
+        if (term.textContent !== port.name) term.textContent = port.name
+        if (reading.textContent !== text) reading.textContent = text
+      }
+      while (list.children.length > index) list.lastElementChild.remove()
+    }
+    async function refresh() {
+      const completedAtStart = completedControls
+      try {
+        const r = await fetch('state', { cache: 'no-store' })
+        if (!r.ok) throw Error()
+        const s = await r.json()
+        el('online').textContent = s.online
+          ? 'Rack 已连接'
+          : '等待 Rack · 打开模块并点「连接 PNDS 工程」'
+        el('returnRate').textContent = Number.isFinite(s.returnHz)
+          ? 'Rack 回包 ' + s.returnHz + ' 帧/秒'
+          : s.online
+            ? '正在测量回包率…'
+            : ''
+        el('error').textContent =
+          s.fault ||
+          (s.unavailable.length
+            ? '旧补丁没有空插孔，以下信号未分配：' + s.unavailable.join(', ')
+            : '')
+        // A read overlapping a write can still contain the previous Gate level.
+        if (!active && completedAtStart === completedControls) {
+          el('layout').value = s.layout
+          levelVolts = s.outputs.level || 0
+          if (document.activeElement !== el('level'))
+            el('level').value = levelVolts
+          if (document.activeElement !== el('fine'))
+            el('fine').value = levelVolts.toFixed(3)
+          showGate(Boolean(s.outputs.hold))
+          el('hold').disabled = false
+        }
+        el('hold').hidden = !s.ports.some(p => p.id === 'hold')
+        el('levelLabel').textContent = s.ports.find(p => p.id === 'level').name
+        el('sent').textContent = '已发送 ' + (s.outputs.hit || 0) + ' 次'
+        showReturns(s)
+      } catch {
+        el('online').textContent = '工程服务已断开'
+      } finally {
+        setTimeout(refresh, 50)
+      }
+    }
+    void refresh()
+  </script>
+</html>

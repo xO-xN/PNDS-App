@@ -1,0 +1,8 @@
+[
+  { "id": "level", "name": "Level", "dir": "out", "kind": "cv" },
+  { "id": "hold", "name": "Hold", "dir": "out", "kind": "gate" },
+  { "id": "hit", "name": "Hit", "dir": "out", "kind": "trigger" },
+  { "id": "meter", "name": "Return", "dir": "in", "kind": "cv" },
+  { "id": "held", "name": "Held", "dir": "in", "kind": "gate" },
+  { "id": "hits", "name": "Hits", "dir": "in", "kind": "trigger" }
+]

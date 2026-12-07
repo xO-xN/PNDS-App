@@ -1,0 +1,9 @@
+{
+  "name": "pnds-rack-bridge-lab",
+  "version": "0.2.2",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "osc-min": "2.1.2"
+  }
+}
