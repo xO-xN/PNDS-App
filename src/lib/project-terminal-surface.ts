@@ -9,6 +9,13 @@ import {
 } from '@/lib/tauri-bindings'
 import { observeTerminalHostVisibility } from '@/lib/project-terminal-visibility'
 import { projectTerminalTheme } from '@/lib/project-terminal-theme'
+import { createProjectTerminalColorResponder } from '@/lib/project-terminal-colors'
+import {
+  createProjectTerminalActivity,
+  type TerminalActivity,
+} from '@/lib/project-terminal-activity'
+import { createProjectTerminalOscReader } from '@/lib/project-terminal-osc'
+import { createProjectTerminalSearch } from '@/lib/project-terminal-search'
 
 export type TerminalSurfaceState =
   | { status: 'running' | 'ending'; sessionId: string }
@@ -27,7 +34,8 @@ export async function createProjectTerminalSurface(
   parent: HTMLElement,
   identity: string,
   themeOverride: ITheme | undefined,
-  onState: (state: TerminalSurfaceState) => void
+  onState: (state: TerminalSurfaceState) => void,
+  onActivity?: (sessionId: string, activity: TerminalActivity) => void
 ) {
   // Canvas measures cells once on open; load the local face before that happens.
   await document.fonts?.load('13px "Fira Code"')
@@ -42,7 +50,7 @@ export async function createProjectTerminalSurface(
     scrollback: 1024 * 1024,
     fontSize: 13,
     fontFamily: '"Fira Code", ui-monospace, Menlo, monospace',
-    cursorBlink: false,
+    cursorBlink: true,
   })
   // Upstream attaches an anonymous beforeinput handler to its host. Retire the
   // whole host on disposal so no listener or contenteditable attribute survives.
@@ -52,9 +60,9 @@ export async function createProjectTerminalSurface(
     position: 'relative',
     width: '100%',
     height: '100%',
+    boxSizing: 'border-box',
+    paddingInline: '12px',
     overflow: 'hidden',
-    background: theme.background,
-    color: theme.foreground,
   })
   parent.append(element)
   const fit = new FitAddon()
@@ -67,14 +75,26 @@ export async function createProjectTerminalSurface(
     whiteSpace: 'pre',
     pointerEvents: 'none',
     overflow: 'hidden',
-    background: theme.background,
-    color: theme.foreground,
     fontFamily: terminal.options.fontFamily,
     fontSize: `${terminal.options.fontSize}px`,
     fontVariantLigatures: 'none',
     textDecoration: 'underline',
     zIndex: '1',
   })
+  const applySurfaceColors = ({ background, foreground }: ITheme) => {
+    for (const target of [element, preedit]) {
+      target.style.background = background ?? ''
+      target.style.color = foreground ?? ''
+    }
+  }
+  applySurfaceColors(theme)
+  const themeObserver = themeOverride
+    ? undefined
+    : new MutationObserver(() => {
+        const palette = projectTerminalTheme()
+        terminal.options.theme = palette
+        applySurfaceColors(palette)
+      })
   const clearPreedit = () => {
     preedit.textContent = ''
     preedit.style.visibility = 'hidden'
@@ -83,12 +103,28 @@ export async function createProjectTerminalSurface(
   let visible = true
   let nativeVisible = false
   let stopNativeVisibility: (() => void) | undefined
+  let search: ReturnType<typeof createProjectTerminalSearch> | undefined
+  const focusEvents = new AbortController()
+  const updateFocus = (event?: Event) => {
+    terminal.setFocused(
+      event?.type !== 'blur' &&
+        visible &&
+        nativeVisible &&
+        !document.hidden &&
+        document.hasFocus() &&
+        document.activeElement === terminal.textarea
+    )
+  }
   const visibility = () => {
-    if (!disposed)
-      terminal.setVisible(visible && nativeVisible && !document.hidden)
+    if (disposed) return
+    const showing = visible && nativeVisible && !document.hidden
+    terminal.setVisible(showing)
+    search?.setVisible(showing)
+    updateFocus()
   }
   let inputBytes = 0
   let input = Promise.resolve()
+  let inputFailed = false
   let sessionId = ''
   const reportError = (error: unknown) => {
     if (!disposed) onState({ status: 'error', sessionId, error: String(error) })
@@ -96,6 +132,15 @@ export async function createProjectTerminalSurface(
   try {
     terminal.loadAddon(fit)
     terminal.open(element)
+    themeObserver?.observe(document.documentElement, {
+      attributeFilter: ['data-color-theme'],
+    })
+    const terminalSearch = createProjectTerminalSearch(
+      terminal,
+      element,
+      themeOverride
+    )
+    search = terminalSearch
     // The invisible input owns native IME/candidate handling. Show only its
     // uncommitted presentation here; the wrapper alone commits text to the PTY.
     element.append(preedit)
@@ -144,8 +189,12 @@ export async function createProjectTerminalSurface(
       throw new ProjectTerminalOpenError(opened.error)
     const session = opened.data
     sessionId = session.id
+    const write = async (bytes: number[]) => {
+      expectOk(await commands.writeProjectTerminal(identity, sessionId, bytes))
+    }
+    const pasteEnd = '\x1b[201~'
     const send = (text: string) => {
-      if (disposed) return
+      if (disposed || inputFailed) return
       const bytes = new TextEncoder().encode(text)
       if (inputBytes + bytes.length > 256 * 1024) {
         reportError('Terminal input queue is full')
@@ -154,15 +203,30 @@ export async function createProjectTerminalSurface(
       inputBytes += bytes.length
       input = input
         .then(async () => {
-          for (let offset = 0; offset < bytes.length; offset += 16384) {
-            if (disposed) return
-            expectOk(
-              await commands.writeProjectTerminal(
-                identity,
-                sessionId,
-                Array.from(bytes.subarray(offset, offset + 16384))
-              )
-            )
+          const bracketedPaste =
+            text.startsWith('\x1b[200~') && text.endsWith(pasteEnd)
+          try {
+            for (let offset = 0; offset < bytes.length; offset += 16384) {
+              if (disposed || inputFailed) return
+              await write(Array.from(bytes.subarray(offset, offset + 16384)))
+            }
+          } catch (error) {
+            if (bracketedPaste && !disposed) {
+              // The native writer can fail after accepting part of a chunk.
+              // Complete the paste frame before any input queued behind it.
+              try {
+                await write(Array.from(new TextEncoder().encode(pasteEnd)))
+              } catch (recoveryError) {
+                inputFailed = true
+                throw new Error(
+                  i18n.t('creation.terminal.pasteRecoveryFailed', {
+                    writeError: String(error),
+                    recoveryError: String(recoveryError),
+                  })
+                )
+              }
+            }
+            throw error
           }
         })
         .catch(reportError)
@@ -171,6 +235,45 @@ export async function createProjectTerminalSurface(
         })
     }
     terminal.onData(send)
+    for (const target of [terminal.textarea, window]) {
+      target?.addEventListener('focus', updateFocus, {
+        signal: focusEvents.signal,
+      })
+      target?.addEventListener('blur', updateFocus, {
+        signal: focusEvents.signal,
+      })
+    }
+    const respondToColors = createProjectTerminalColorResponder(() => {
+      const vt = terminal.wasmTerm
+      if (!vt) return null
+      vt.update()
+      return vt.getColors()
+    }, send)
+    const readOsc = createProjectTerminalOscReader()
+    const programActivity = createProjectTerminalActivity()
+    const writeOutput = (bytes: Uint8Array) => {
+      let written = 0
+      readOsc(bytes, (command, payload, end) => {
+        if (command === 7501 && payload !== '?') {
+          programActivity.report(payload)
+        } else if (command === 'reset' || command === 133) {
+          if (
+            command === 'reset' ||
+            payload === 'A' ||
+            payload.startsWith('A;')
+          )
+            programActivity.reset()
+        } else {
+          // Keep replies ordered with VT replies from the same packet. Claude
+          // Code can finish its capability probe as soon as it receives DA1.
+          terminal.write(bytes.subarray(written, end))
+          written = end
+          if (command === 7501) send('\x1b]7501;?\x1b\\')
+          else respondToColors(command, payload)
+        }
+      })
+      if (written < bytes.length) terminal.write(bytes.subarray(written))
+    }
     let pendingSize: { cols: number; rows: number } | null = null
     let resizing = false
     const resize = async () => {
@@ -198,6 +301,7 @@ export async function createProjectTerminalSurface(
     }
     terminal.onResize(size => {
       if (disposed) return
+      terminalSearch.refresh()
       pendingSize = size
       void resize()
     })
@@ -263,11 +367,12 @@ export async function createProjectTerminalSurface(
       if (text === undefined) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      terminal.paste(text)
+      if (text) terminal.paste(text)
     }
     element.addEventListener('paste', paste, true)
     fit.observeResize()
     let reportedExit = session.state === 'exited'
+    let reportedActivity: TerminalActivity = 'unknown'
     let sequence: number | null = null
     const consume = async () => {
       let batch = 0
@@ -282,8 +387,18 @@ export async function createProjectTerminalSurface(
         )
           throw new Error('Received stale terminal output')
         sequence = packet.sequence
-        if (packet.bytes.length) terminal.write(Uint8Array.from(packet.bytes))
+        if (packet.bytes.length) {
+          const bytes = Uint8Array.from(packet.bytes)
+          terminalSearch.updateFromOutput(() => writeOutput(bytes))
+        }
         if (packet.error) throw new Error(packet.error)
+        if (!reportedExit && packet.exitCode === null && !packet.eof) {
+          const activity = programActivity.current()
+          if (activity !== reportedActivity) {
+            reportedActivity = activity
+            onActivity?.(sessionId, activity)
+          }
+        }
         if (packet.exitCode !== null && !reportedExit) {
           reportedExit = true
           onState({ status: 'exited', sessionId, exitCode: packet.exitCode })
@@ -335,15 +450,19 @@ export async function createProjectTerminalSurface(
     const dispose = () => {
       if (disposed) return
       disposed = true
+      focusEvents.abort()
+      themeObserver?.disconnect()
       stopNativeVisibility?.()
       document.removeEventListener('visibilitychange', visibility)
       element.removeEventListener('paste', paste, true)
+      terminalSearch.dispose()
       terminal.dispose()
       element.remove()
     }
     return {
       terminal,
       sessionId,
+      search: terminalSearch,
       focus() {
         if (!disposed) terminal.focus()
       },
@@ -365,8 +484,11 @@ export async function createProjectTerminalSurface(
     }
   } catch (error) {
     disposed = true
+    focusEvents.abort()
+    themeObserver?.disconnect()
     stopNativeVisibility?.()
     document.removeEventListener('visibilitychange', visibility)
+    search?.dispose()
     terminal.dispose()
     element.remove()
     if (sessionId) {

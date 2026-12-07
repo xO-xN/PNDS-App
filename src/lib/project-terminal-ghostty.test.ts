@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { Ghostty, Terminal, type ITheme } from 'ghostty-web'
+import { Ghostty, Terminal, type ITheme, type ILink } from 'ghostty-web'
+import { createProjectTerminalSearch } from './project-terminal-search'
+import { projectTerminalFileLinks } from './project-terminal-links'
+import { terminalTextRow } from './project-terminal-text'
 import { projectTerminalTheme } from './project-terminal-theme'
 import { waitFor, within } from '@testing-library/react'
 import { listen } from '@tauri-apps/api/event'
@@ -18,11 +21,13 @@ import {
 // lifecycle and input logic below uses the actual pinned release bytes.
 const terminals: Terminal[] = []
 const surfaces: ProjectTerminalSurface[] = []
+const searches: ReturnType<typeof createProjectTerminalSearch>[] = []
 const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>()
 const paints: {
-  kind: 'text' | 'rect'
+  kind: 'text' | 'rect' | 'clip'
   color: string | CanvasGradient | CanvasPattern
   text?: string
+  rect?: [number, number, number, number]
 }[] = []
 let measuredWidth = 8
 const fontLoad = vi.fn()
@@ -58,6 +63,25 @@ const createTerminal = async (
   terminals.push(terminal)
   return terminal
 }
+
+function drawTerminal(terminal: Terminal, force = false) {
+  if (!terminal.renderer || !terminal.wasmTerm)
+    throw new Error('Missing terminal renderer')
+  paints.length = 0
+  terminal.renderer.render(terminal.wasmTerm, force)
+  return [...paints]
+}
+
+function terminalKey(
+  terminal: Terminal,
+  key: KeyboardEventInit,
+  type = 'keydown'
+) {
+  terminal.textarea?.dispatchEvent(
+    new KeyboardEvent(type, { bubbles: true, cancelable: true, ...key })
+  )
+}
+
 beforeEach(() => {
   paints.length = 0
   measuredWidth = 8
@@ -80,8 +104,17 @@ beforeEach(() => {
             fillText(this: CanvasRenderingContext2D, text: string) {
               paints.push({ kind: 'text', color: this.fillStyle, text })
             },
-            fillRect(this: CanvasRenderingContext2D) {
-              paints.push({ kind: 'rect', color: this.fillStyle })
+            fillRect(
+              this: CanvasRenderingContext2D,
+              ...rect: [number, number, number, number]
+            ) {
+              paints.push({ kind: 'rect', color: this.fillStyle, rect })
+            },
+            rect(
+              this: CanvasRenderingContext2D,
+              ...rect: [number, number, number, number]
+            ) {
+              paints.push({ kind: 'clip', color: this.fillStyle, rect })
             },
           },
           {
@@ -101,7 +134,10 @@ beforeEach(() => {
     } as never
   )
 })
-afterEach(() => {
+afterEach(async () => {
+  const searched = searches.length > 0
+  for (const search of searches) search.dispose()
+  searches.length = 0
   for (const surface of surfaces) surface.dispose()
   surfaces.length = 0
   vi.unstubAllGlobals()
@@ -112,23 +148,149 @@ afterEach(() => {
   if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor)
   else Reflect.deleteProperty(document, 'fonts')
   vi.restoreAllMocks()
+  // The pinned scrollbar has a bounded 200ms fade independent of its render loop.
+  // Drain it before the following test observes global animation-frame requests.
+  if (searched) await new Promise(resolve => setTimeout(resolve, 220))
 })
 describe('the pinned terminal surface and native WASM boundary', () => {
-  it('redraws the wide glyph when the block cursor occupies its continuation cell', async () => {
+  it('searches retained output with complete graphemes and literal case-insensitive queries', async () => {
+    const terminal = await createTerminal(80, 4)
+    terminal.write(
+      '中 é 👩🏽‍💻 ERROR [a].*\r\nerror\r\nthird\r\nfourth\r\nfifth\r\n'
+    )
+    const element = terminal.element
+    if (!element) throw new Error('No terminal element')
+    const search = createProjectTerminalSearch(terminal, element, {})
+    searches.push(search)
+    const result = vi.fn()
+    const stop = search.watch('é 👩🏽‍💻', result)
+    expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+    expect(terminal.getViewportY()).toBeGreaterThan(0)
+    expect(terminalTextRow(terminal, 0)?.text).toContain('中 é 👩🏽‍💻 ERROR')
+    const highlight = element.querySelector<HTMLElement>(
+      '[data-terminal-search-match="current"]'
+    )
+    expect(highlight?.style.left).toBe('24px')
+    expect(highlight?.style.width).toBe('32px')
+    stop()
+    expect(element.querySelector('[data-terminal-search-match]')).toBeNull()
+    const newer = search.watch('error', result)
+    expect(result).toHaveBeenLastCalledWith({ current: 2, total: 2 })
+    search.move(1)
+    expect(result).toHaveBeenLastCalledWith({ current: 1, total: 2 })
+    search.move(-1)
+    expect(result).toHaveBeenLastCalledWith({ current: 2, total: 2 })
+    newer()
+    search.watch('[a].*', result)
+    expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+    search.dispose()
+  })
+
+  it('matches across known soft wraps, refreshes on resize and keeps alternate-screen text isolated', async () => {
+    const terminal = await createTerminal(6, 6)
+    terminal.write('abcDEFghi\r\nnext')
+    const element = terminal.element
+    if (!element) throw new Error('No terminal element')
+    const search = createProjectTerminalSearch(terminal, element, {})
+    searches.push(search)
+    const result = vi.fn()
+    search.watch('defg', result)
+    expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+    expect(
+      element.querySelectorAll('[data-terminal-search-match="current"]')
+    ).toHaveLength(2)
+    terminal.resize(20, 6)
+    search.refresh()
+    await waitFor(() =>
+      expect(
+        element.querySelectorAll('[data-terminal-search-match="current"]')
+      ).toHaveLength(1)
+    )
+    search.updateFromOutput(() => terminal.write('\x1b[?1049hnew screen'))
+    expect(element.querySelector('[data-terminal-search-match]')).toBeNull()
+    await waitFor(() =>
+      expect(result).toHaveBeenLastCalledWith({ current: 0, total: 0 })
+    )
+    search.updateFromOutput(() => terminal.write('\x1b[?1049l'))
+    await waitFor(() =>
+      expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+    )
+    search.dispose()
+  })
+
+  it('offers only catalogued paths with exact Unicode cell ranges and positive line/column locations', async () => {
+    const terminal = await createTerminal(120, 6)
+    terminal.write(
+      '中 é 👩🏽‍💻 /工程 with space/源/波 é.js:12:6\r\n./public/score.js:3 README.md a[1].js:9:2\r\n/outside/public/score.js:1 ../public/score.js:2 https://x/public/score.js:2\r\npublic/score.js:0 public/score.js:99999999999999999'
+    )
+    let catalog = {
+      root: '/工程 with space',
+      paths: ['源/波 é.js', 'public/score.js', 'README.md', 'a[1].js'],
+    }
+    const opened = vi.fn()
+    const provider = projectTerminalFileLinks(terminal, () => catalog, opened)
+    const links = (row: number) => {
+      let result: ILink[] = []
+      provider.provideLinks(row, value => {
+        result = value ?? []
+      })
+      return result
+    }
+    const link = links(0)[0]
+    expect(link?.range).toEqual({ start: { x: 8, y: 0 }, end: { x: 39, y: 0 } })
+    link?.activate(new MouseEvent('click'))
+    expect(opened).not.toHaveBeenCalled()
+    link?.activate(new MouseEvent('click', { metaKey: true }))
+    expect(opened).toHaveBeenCalledWith('源/波 é.js', 12, 6)
+    expect(links(1).map(item => item.text)).toEqual([
+      './public/score.js:3',
+      'README.md',
+      'a[1].js:9:2',
+    ])
+    expect(links(2)).toEqual([])
+    expect(links(3)).toEqual([])
+    catalog = { ...catalog, paths: [] }
+    expect(links(0)).toEqual([])
+  })
+
+  it('draws and clips a two-cell block on either half of a wide glyph', async () => {
     const terminal = await createTerminal(40, 12, {
       cursor: '#b5cdbb',
       cursorAccent: '#1c2420',
     })
-    terminal.write('中\x1b[2G')
-    paints.length = 0
-    if (!terminal.renderer || !terminal.wasmTerm)
-      throw new Error('Missing terminal renderer')
-    terminal.renderer.render(terminal.wasmTerm, true)
-    expect(
-      paints
-        .filter(paint => paint.kind === 'text' && paint.text === '中')
-        .at(-1)
-    ).toMatchObject({ color: '#1c2420' })
+    terminal.write('中')
+    for (const column of [1, 2]) {
+      terminal.write(`\x1b[${column}G`)
+      const frame = drawTerminal(terminal, true)
+      const height = terminal.renderer?.getMetrics().height
+      expect(frame).toContainEqual({
+        kind: 'rect',
+        color: '#b5cdbb',
+        rect: [0, 0, 16, height],
+      })
+      expect(frame).toContainEqual({
+        kind: 'clip',
+        color: '#b5cdbb',
+        rect: [0, 0, 16, height],
+      })
+      expect(
+        frame
+          .filter(paint => paint.kind === 'text' && paint.text === '中')
+          .at(-1)
+      ).toMatchObject({ color: '#1c2420' })
+    }
+    terminal.write('\x1b[2J\x1b[H' + 'a'.repeat(39) + '中\x1b[1;40H')
+    const frame = drawTerminal(terminal, true)
+    expect(frame).toContainEqual({
+      kind: 'rect',
+      color: '#b5cdbb',
+      rect: [312, 0, 8, terminal.renderer?.getMetrics().height],
+    })
+    expect(frame).not.toContainEqual({
+      kind: 'text',
+      text: 'a',
+      color: '#1c2420',
+    })
   })
   it.each(['M', '中', 'é', '👩🏽‍💻'])(
     'keeps %s readable under a block cursor using its accent color',
@@ -144,7 +306,9 @@ describe('the pinned terminal surface and native WASM boundary', () => {
       if (!terminal.wasmTerm || !terminal.renderer)
         throw new Error('Missing terminal renderer')
       terminal.renderer.render(terminal.wasmTerm, true)
-      expect(paints).toContainEqual({ kind: 'rect', color: '#b5cdbb' })
+      expect(paints).toContainEqual(
+        expect.objectContaining({ kind: 'rect', color: '#b5cdbb' })
+      )
       expect(
         paints
           .filter(paint => paint.kind === 'text' && paint.text === glyph)
@@ -152,6 +316,182 @@ describe('the pinned terminal surface and native WASM boundary', () => {
       ).toMatchObject({ color: '#1c2420' })
     }
   )
+
+  it('uses the requested cursor shape and only repaints an idle blink at its phase change', async () => {
+    const cursor = '#b5cdbb'
+    const terminal = await createTerminal(40, 12, { cursor })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const rect = (frame: typeof paints) =>
+      frame.find(paint => paint.kind === 'rect' && paint.color === cursor)?.rect
+    const height = terminal.renderer?.getMetrics().height
+    terminal.write('M\r\x1b[6 q')
+    expect(rect(drawTerminal(terminal, true))).toEqual([0, 0, 2, height])
+    terminal.write('\x1b[3 q')
+    expect(rect(drawTerminal(terminal))).toEqual([0, 17, 8, 3])
+    now.mockReturnValue(100)
+    expect(drawTerminal(terminal)).toEqual([])
+    now.mockReturnValue(540)
+    expect(drawTerminal(terminal).some(paint => paint.text === 'M')).toBe(true)
+    expect(drawTerminal(terminal)).toEqual([])
+    now.mockReturnValue(1080)
+    expect(rect(drawTerminal(terminal))).toEqual([0, 17, 8, 3])
+    terminal.write('\x1b[?25l')
+    expect(rect(drawTerminal(terminal))).toBeUndefined()
+  })
+
+  it('holds intermediate Canvas frames until synchronized output is complete', async () => {
+    const terminal = await createTerminal()
+    const emitted: string[] = []
+    terminal.onData(data => emitted.push(data))
+    terminal.write('before')
+    drawTerminal(terminal, true)
+    terminal.write('\x1b[?2026h\rpart\x1b[?2026$p')
+    expect(emitted).toEqual(['\x1b[?2026;1$y'])
+    expect(drawTerminal(terminal, true)).toEqual([])
+    terminal.write('ial\x1b[?2026l\x1b[?2026$p')
+    expect(emitted.at(-1)).toBe('\x1b[?2026;2$y')
+    expect(
+      drawTerminal(terminal)
+        .filter(paint => paint.kind === 'text')
+        .map(paint => paint.text)
+        .join('')
+    ).toContain('partial')
+  })
+
+  it('resumes drawing after a synchronization timeout', async () => {
+    const terminal = await createTerminal()
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+    terminal.write('\x1b[?2026hA')
+    expect(drawTerminal(terminal, true)).toEqual([])
+    now.mockReturnValue(1001)
+    expect(drawTerminal(terminal).some(paint => paint.text === 'A')).toBe(true)
+  })
+
+  it('renders an explicit black background on a light theme', async () => {
+    const terminal = await createTerminal(40, 12, { background: '#fafafa' })
+    terminal.write('\x1b[48;2;0;0;0mA\x1b[0m')
+    expect(drawTerminal(terminal, true)).toContainEqual({
+      kind: 'rect',
+      color: 'rgb(0, 0, 0)',
+      rect: [0, 0, 8, terminal.renderer?.getMetrics().height],
+    })
+  })
+
+  it('recolors default and indexed scrollback on both screens in the same VT', async () => {
+    const terminal = await createTerminal(20, 2, {
+      foreground: '#123456',
+      background: '#fedcba',
+      red: '#cc0000',
+      blue: '#0000cc',
+    })
+    const vt = terminal.wasmTerm
+    if (!vt) throw new Error('Missing VT')
+    const row =
+      'D\x1b[31;44mA\x1b[38;5;196;48;5;201mI\x1b[38;2;1;2;3;48;2;4;5;6mR\x1b[0m'
+    terminal.write(`${row}\r\n${row}\r\n`)
+    terminal.write('\x1b[?1049h\x1b[H' + row)
+    const cellColors = (cells: ReturnType<typeof vt.getLine>) =>
+      cells
+        ?.slice(0, 4)
+        .map(cell => [
+          cell.fg_r,
+          cell.fg_g,
+          cell.fg_b,
+          cell.bg_r,
+          cell.bg_g,
+          cell.bg_b,
+        ])
+    const expected = [
+      [0, 0, 0, 18, 52, 86],
+      [0, 0, 0, 187, 204, 221],
+      [255, 0, 0, 255, 0, 255],
+      [1, 2, 3, 4, 5, 6],
+    ]
+    expect(terminal.buffer.active.type).toBe('alternate')
+    expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
+      'DAIR'
+    )
+    expect(cellColors(vt.getLine(0))?.slice(0, 2)).toEqual([
+      [18, 52, 86, 254, 220, 186],
+      [204, 0, 0, 0, 0, 204],
+    ])
+    terminal.options.theme = {
+      foreground: '#000000',
+      background: '#123456',
+      red: '#000000',
+      blue: '#bbccdd',
+    }
+    expect(terminal.wasmTerm).toBe(vt)
+    expect(cellColors(vt.getLine(0))).toEqual(expected)
+    terminal.write('\x1b[?1049l')
+    expect(terminal.getScrollbackLength()).toBe(1)
+    expect(cellColors(vt.getLine(0))).toEqual(expected)
+    expect(cellColors(vt.getScrollbackLine(0))).toEqual(expected)
+    expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
+      'DAIR'
+    )
+  })
+
+  it('responds with the active keyboard flags and encodes modified keys for that screen', async () => {
+    const terminal = await createTerminal()
+    const emitted: string[] = []
+    terminal.onData(data => emitted.push(data))
+    const enter = { key: 'Enter', code: 'Enter' }
+    const escape = { key: 'Escape', code: 'Escape', shiftKey: true }
+    terminal.write('\x1b[?u')
+    terminalKey(terminal, { ...enter, shiftKey: true })
+    terminal.write('\x1b[>7')
+    terminal.write('u\x1b[?u')
+    terminalKey(terminal, enter)
+    terminalKey(terminal, { ...enter, shiftKey: true })
+    terminalKey(terminal, escape)
+    terminalKey(terminal, { ...escape, repeat: true })
+    terminalKey(terminal, escape, 'keyup')
+    terminalKey(terminal, { key: 'Home', code: 'Home', shiftKey: true })
+    terminalKey(terminal, { key: 'Tab', code: 'Tab', shiftKey: true })
+    terminalKey(terminal, { key: 'H', code: 'KeyH', shiftKey: true })
+    terminalKey(terminal, { key: 'v', code: 'KeyV', ctrlKey: true })
+    terminal.write('\x1b[?1049h\x1b[?u\x1b[>1u\x1b[?u\x1b[?1049l\x1b[?u')
+    terminal.write('\x1b[<u\x1b[?u')
+    terminalKey(terminal, enter)
+    expect(emitted.join('')).toBe(
+      '\x1b[?0u\r\x1b[?7u\r\x1b[13;2u\x1b[27;2u\x1b[27;2:2u\x1b[27;2:3u' +
+        '\x1b[1;2:1H\x1b[9;2uH\x1b[118;5u\x1b[?0u\x1b[?1u\x1b[?7u\x1b[?0u\r'
+    )
+  })
+
+  it('routes Control-V to the CLI and leaves Command-V to the platform paste event', async () => {
+    const terminal = await createTerminal()
+    const emitted: string[] = []
+    terminal.onData(data => emitted.push(data))
+    const key = { key: 'v', code: 'KeyV' }
+    terminalKey(terminal, { ...key, ctrlKey: true })
+    terminalKey(terminal, { ...key, metaKey: true })
+    expect(emitted).toEqual(['\x16'])
+  })
+
+  it('gives mouse reports priority over alternate scrolling and obeys the scrolling mode', async () => {
+    const terminal = await createTerminal()
+    const canvas = terminal.renderer?.getCanvas()
+    if (!canvas) throw new Error('Terminal canvas is missing')
+    const emitted: string[] = []
+    terminal.onData(data => emitted.push(data))
+    const wheel = () =>
+      canvas.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          deltaY: -33,
+        })
+      )
+    terminal.write('\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1006h')
+    wheel()
+    terminal.write('\x1b[?1000l')
+    wheel()
+    terminal.write('\x1b[?1007h\x1b[?1h')
+    wheel()
+    expect(emitted).toEqual(['\x1b[<64;1;1M', '\x1bOA'])
+  })
   it.each([7.8, 8.00006103515625])(
     'keeps the measured %spx glyph advance instead of widening every cell',
     async width => {
@@ -222,7 +562,7 @@ describe('the pinned terminal surface and native WASM boundary', () => {
     terminal.write('\x1b[3;4H')
     terminal.focus()
     expect(input.style.left).toBe('34px')
-    expect(input.style.top).toBe('60px')
+    expect(input.style.top).toBe('70px')
     terminal.write('\x1b[4;5H')
     input.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -232,7 +572,7 @@ describe('the pinned terminal surface and native WASM boundary', () => {
       })
     )
     expect(input.style.left).toBe('42px')
-    expect(input.style.top).toBe('75px')
+    expect(input.style.top).toBe('90px')
   })
   it('commits a composed word once and leaves no editable host text', async () => {
     const terminal = await createTerminal()
@@ -240,6 +580,7 @@ describe('the pinned terminal surface and native WASM boundary', () => {
     if (!input) throw new Error('Terminal input is missing')
     const emitted: string[] = []
     terminal.onData(data => emitted.push(data))
+    terminal.write('\x1b[>7u')
     terminal.focus()
     input.value = 'ni hao'
     input.dispatchEvent(
@@ -468,7 +809,18 @@ describe('the terminal surface native byte boundary', () => {
       ).toBe(true)
       document.documentElement.dataset.colorTheme =
         themeName === 'stage' ? 'pond' : 'stage'
-      expect(terminal.options.theme).toEqual(theme)
+      const updatedTheme = projectTerminalTheme()
+      await waitFor(() => expect(terminal.options.theme).toEqual(updatedTheme))
+      const frame = drawTerminal(terminal, true)
+      expect(frame).toContainEqual(
+        expect.objectContaining({
+          kind: 'rect',
+          color: updatedTheme.selectionBackground,
+        })
+      )
+      expect(
+        frame.find(paint => paint.kind === 'text' && paint.text === 'A')?.color
+      ).toBe(updatedTheme.selectionForeground)
       expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
         'A'.repeat(16)
       )
@@ -559,6 +911,160 @@ describe('the terminal surface native byte boundary', () => {
     surfaces.push(surface)
     return { parent, surface, onState }
   }
+  const nativeVisibility = () => {
+    const callback = vi
+      .mocked(listen)
+      .mock.calls.filter(
+        ([name]) => name === 'project-terminal-visibility-event'
+      )
+      .at(-1)?.[1]
+    if (!callback) throw new Error('Native visibility is not observed')
+    return (revision: number, visible: boolean) =>
+      (
+        callback as (event: {
+          payload: { snapshot: { revision: number; visible: boolean } }
+        }) => void
+      )({ payload: { snapshot: { revision, visible } } })
+  }
+  const terminalOutput = () => {
+    type Packet = Awaited<ReturnType<typeof commands.readProjectTerminal>>
+    let deliver: ((packet: Packet) => void) | undefined
+    vi.mocked(commands.readProjectTerminal).mockImplementation(
+      () => new Promise(resolve => (deliver = resolve))
+    )
+    let sequence = 0
+    return async (text: string) => {
+      const send = deliver
+      deliver = undefined
+      if (!send) throw new Error('The PTY was not waiting for output')
+      send({
+        status: 'ok',
+        data: {
+          sessionId: 'terminal-1',
+          sequence: ++sequence,
+          bytes: Array.from(new TextEncoder().encode(text)),
+          eof: false,
+          exitCode: null,
+          error: null,
+        },
+      })
+    }
+  }
+  it('uses 17px rows at 13px while keeping a fractional glyph advance and centered baseline', async () => {
+    measuredWidth = 7.25
+    const { surface } = await open()
+    expect(surface.terminal.renderer?.getMetrics()).toEqual({
+      width: 7.25,
+      height: 17,
+      baseline: 12,
+    })
+  })
+
+  it('restores the blinking default and routes both Return keys through the native queue', async () => {
+    vi.mocked(commands.writeProjectTerminal).mockReset().mockResolvedValue({
+      status: 'ok',
+      data: null,
+    })
+    const deliver = terminalOutput()
+    const { surface } = await open()
+    const terminal = surface.terminal
+    expect(terminal.wasmTerm?.getCursor().blinking).toBe(true)
+    await deliver('\x1b[2 q\x1b[>7u')
+    expect(terminal.wasmTerm?.getCursor().blinking).toBe(false)
+    const enter = { key: 'Enter', code: 'Enter' }
+    terminalKey(terminal, { ...enter, shiftKey: true })
+    terminalKey(terminal, enter)
+    await waitFor(() =>
+      expect(
+        vi.mocked(commands.writeProjectTerminal).mock.calls.map(call => call[2])
+      ).toEqual([[27, 91, 49, 51, 59, 50, 117], [13]])
+    )
+    await deliver('\x1b[0 q\x1b[<u')
+    expect(terminal.wasmTerm?.getCursor().blinking).toBe(true)
+    terminalKey(terminal, enter)
+    await waitFor(() =>
+      expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(3)
+    )
+    expect(commands.writeProjectTerminal).toHaveBeenLastCalledWith(
+      'project-1',
+      'terminal-1',
+      [13]
+    )
+  })
+
+  it('reports focus only for the visible terminal when the CLI requests it', async () => {
+    vi.mocked(commands.writeProjectTerminal).mockReset().mockResolvedValue({
+      status: 'ok',
+      data: null,
+    })
+    const documentFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const deliver = terminalOutput()
+    const { surface } = await open()
+    nativeVisibility()(1, true)
+    surface.focus()
+    await deliver('\x1b[?1004h')
+    await waitFor(() =>
+      expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(1)
+    )
+    documentFocus.mockReturnValue(false)
+    window.dispatchEvent(new Event('blur'))
+    documentFocus.mockReturnValue(true)
+    window.dispatchEvent(new Event('focus'))
+    nativeVisibility()(2, false)
+    await waitFor(() =>
+      expect(
+        vi.mocked(commands.writeProjectTerminal).mock.calls.map(call => call[2])
+      ).toEqual([
+        [27, 91, 73],
+        [27, 91, 79],
+        [27, 91, 73],
+        [27, 91, 79],
+      ])
+    )
+  })
+  it('answers fragmented native foreground/background queries with the active terminal colors', async () => {
+    vi.mocked(commands.writeProjectTerminal).mockReset().mockResolvedValue({
+      status: 'ok',
+      data: null,
+    })
+    for (const [sequence, fragment] of [
+      '\x1b]10;',
+      '?\x07\x1b]',
+      '11;?\x1b',
+      '\\',
+    ].entries()) {
+      vi.mocked(commands.readProjectTerminal).mockResolvedValueOnce({
+        status: 'ok',
+        data: {
+          sessionId: 'terminal-1',
+          sequence,
+          bytes: Array.from(new TextEncoder().encode(fragment)),
+          eof: false,
+          exitCode: null,
+          error: null,
+        },
+      })
+    }
+    const { surface } = await open()
+    const colors = surface.terminal.wasmTerm?.getColors()
+    if (!colors) throw new Error('No active terminal colors')
+    const encoded = (color: { r: number; g: number; b: number }) =>
+      [color.r, color.g, color.b]
+        .map(value => value.toString(16).padStart(2, '0').repeat(2))
+        .join('/')
+    await waitFor(() =>
+      expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(2)
+    )
+    const responses = vi
+      .mocked(commands.writeProjectTerminal)
+      .mock.calls.map(([, , bytes]) =>
+        new TextDecoder().decode(new Uint8Array(bytes))
+      )
+    expect(responses).toEqual([
+      `\x1b]10;rgb:${encoded(colors.foreground)}\x1b\\`,
+      `\x1b]11;rgb:${encoded(colors.background)}\x1b\\`,
+    ])
+  })
   it('shows uncommitted IME preedit at the cursor without sending it to the PTY', async () => {
     vi.mocked(commands.writeProjectTerminal).mockClear()
     const { surface, parent } = await open()
@@ -667,7 +1173,7 @@ describe('the terminal surface native byte boundary', () => {
     surface.terminal.write('\x1b[3;24H')
     update()
     expect(preview.style.left).toBe('90px')
-    expect(preview.style.top).toBe('60px')
+    expect(preview.style.top).toBe('64px')
     expect(preview.style.maxWidth).toBe('200px')
   })
   it('loads the bundled font before measuring cells or opening the native PTY', async () => {
@@ -701,7 +1207,7 @@ describe('the terminal surface native byte boundary', () => {
     expect(commands.openProjectTerminal).not.toHaveBeenCalled()
     expect(document.querySelector('[data-project-terminal]')).toBeNull()
   })
-  it('does not send the rest of a paste after a native input chunk fails', async () => {
+  it('closes a partially written bracketed paste without sending its remaining data', async () => {
     vi.mocked(commands.writeProjectTerminal)
       .mockReset()
       .mockResolvedValue({ status: 'ok', data: null })
@@ -721,28 +1227,49 @@ describe('the terminal surface native byte boundary', () => {
         error: 'Error: native input unavailable',
       })
     )
-    expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(2)
-    const sent = vi
-      .mocked(commands.writeProjectTerminal)
-      .mock.calls.flatMap(call => call[2])
-    expect(sent).toHaveLength(32768)
-    expect(sent.at(-1)).toBe(120)
+    expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(3)
+    expect(commands.writeProjectTerminal).toHaveBeenLastCalledWith(
+      'project-1',
+      'terminal-1',
+      [27, 91, 50, 48, 49, 126]
+    )
+    surface.terminal.input('q', true)
+    await waitFor(() =>
+      expect(commands.writeProjectTerminal).toHaveBeenCalledTimes(4)
+    )
+    expect(commands.writeProjectTerminal).toHaveBeenLastCalledWith(
+      'project-1',
+      'terminal-1',
+      [113]
+    )
+  })
+
+  it('blocks queued input when a failed paste cannot be closed', async () => {
+    vi.mocked(commands.writeProjectTerminal).mockReset().mockResolvedValue({
+      status: 'error',
+      error: 'native input unavailable',
+    })
+    const { surface, onState } = await open()
+    surface.terminal.write('\x1b[?2004h')
+    surface.paste('text')
+    surface.terminal.input('q', true)
+    await waitFor(() =>
+      expect(onState).toHaveBeenLastCalledWith({
+        status: 'error',
+        sessionId: 'terminal-1',
+        error: expect.stringContaining('Could not end the interrupted paste'),
+      })
+    )
+    expect(
+      vi.mocked(commands.writeProjectTerminal).mock.calls.map(call => call[2])
+    ).toEqual([
+      [27, 91, 50, 48, 48, 126, 116, 101, 120, 116, 27, 91, 50, 48, 49, 126],
+      [27, 91, 50, 48, 49, 126],
+    ])
   })
   it('pauses native-hidden drawing while consuming bytes and respects the pane gate on restore', async () => {
     const { surface } = await open()
-    const callback = vi
-      .mocked(listen)
-      .mock.calls.filter(
-        ([name]) => name === 'project-terminal-visibility-event'
-      )
-      .at(-1)?.[1]
-    if (!callback) throw new Error('Native visibility is not observed')
-    const publish = (revision: number, visible: boolean) =>
-      (
-        callback as (event: {
-          payload: { snapshot: { revision: number; visible: boolean } }
-        }) => void
-      )({ payload: { snapshot: { revision, visible } } })
+    const publish = nativeVisibility()
     publish(2, false)
     const frames = vi.spyOn(globalThis, 'requestAnimationFrame')
     surface.terminal.write(
@@ -768,6 +1295,118 @@ describe('the terminal surface native byte boundary', () => {
     publish(6, true)
     expect(frames).not.toHaveBeenCalled()
   })
+  it('coalesces a burst of output into one search highlight update at the retained viewport', async () => {
+    const output = terminalOutput()
+    const { surface, parent } = await open()
+    const { terminal, search } = surface
+    await output(`needle one\r\n${'plain\r\n'.repeat(55)}`)
+    const result = vi.fn()
+    search.watch('needle', result)
+    expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+    const viewport = terminal.getViewportY()
+    expect(viewport).toBeGreaterThan(0)
+    const overlay = parent.querySelector('[data-terminal-search-highlights]')
+    if (!overlay) throw new Error('No search highlight layer')
+    const currentMark = () =>
+      overlay.querySelector('[data-terminal-search-match="current"]')
+    const firstMark = currentMark()
+    expect(firstMark).not.toBeNull()
+    const rebuild = vi.spyOn(overlay, 'replaceChildren')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let packet = 0; packet < 20; packet++) {
+        await output(packet === 19 ? 'needle two\r\n' : 'continued output\r\n')
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      expect(terminal.getViewportY()).toBe(viewport + 20)
+      expect(rebuild).not.toHaveBeenCalled()
+      expect(currentMark()).toBe(firstMark)
+      expect(result).toHaveBeenCalledOnce()
+
+      await vi.advanceTimersByTimeAsync(120)
+      expect(rebuild).toHaveBeenCalledOnce()
+      expect(terminal.getViewportY()).toBe(viewport + 20)
+      expect(currentMark()).not.toBeNull()
+      expect(result).toHaveBeenLastCalledWith({ current: 1, total: 2 })
+
+      terminal.scrollLines(terminal.getViewportY())
+      expect(currentMark()).toBeNull()
+      expect(
+        overlay.querySelector('[data-terminal-search-match="other"]')
+      ).not.toBeNull()
+      expect(rebuild).toHaveBeenCalledTimes(2)
+
+      search.move(1)
+      expect(currentMark()).not.toBeNull()
+      expect(result).toHaveBeenLastCalledWith({ current: 2, total: 2 })
+      expect(rebuild).toHaveBeenCalledTimes(3)
+
+      search.move(-1)
+      expect(currentMark()).not.toBeNull()
+      expect(terminal.getViewportY()).toBe(viewport + 20)
+      expect(result).toHaveBeenLastCalledWith({ current: 1, total: 2 })
+      expect(rebuild).toHaveBeenCalledTimes(4)
+
+      await output('\x1b[3J')
+      expect(terminal.getViewportY()).toBe(0)
+      expect(currentMark()).toBeNull()
+      await vi.advanceTimersByTimeAsync(120)
+      expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+      expect(currentMark()).not.toBeNull()
+    } finally {
+      surface.dispose()
+      vi.useRealTimers()
+    }
+  })
+  it.each(['native window', 'webview document'])(
+    'pauses an active search while the %s is hidden and catches up on restore',
+    async gate => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      const output = terminalOutput()
+      const { surface, parent } = await open()
+      const publish = nativeVisibility()
+      let revision = 1
+      const setVisible = (visible: boolean) => {
+        if (gate === 'native window') publish(++revision, visible)
+        else {
+          hidden.mockReturnValue(!visible)
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      }
+      const result = vi.fn()
+      const marks = () =>
+        parent.querySelectorAll('[data-terminal-search-match]')
+      await output(`match one\r\n${'plain\r\n'.repeat(40)}`)
+      surface.search.watch('match', result)
+      expect(result).toHaveBeenLastCalledWith({ current: 1, total: 1 })
+      expect(marks()).toHaveLength(1)
+      const viewport = surface.terminal.getViewportY()
+      expect(viewport).toBeGreaterThan(0)
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await output('match two\r\n')
+        setVisible(false)
+        expect(marks()).toHaveLength(0)
+        await output('match three\r\n')
+        await vi.advanceTimersByTimeAsync(150)
+        expect(result).toHaveBeenCalledTimes(1)
+        expect(marks()).toHaveLength(0)
+        expect(
+          surface.terminal.buffer.active.getLine(42)?.translateToString(true)
+        ).toBe('match three')
+        expect(surface.terminal.getViewportY()).toBe(viewport + 2)
+
+        setVisible(true)
+        expect(result).toHaveBeenLastCalledWith({ current: 1, total: 3 })
+        expect(marks()).toHaveLength(1)
+      } finally {
+        surface.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
   it.each([false, true])(
     'measures parsed output without accepting echo when document hidden=%s',
     async hidden => {

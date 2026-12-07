@@ -3110,6 +3110,7 @@
   "creation.terminal.eof": "Output ended; shell exit not confirmed",
   "creation.terminal.exited": "Shell exited ({{code}}); end terminal to release managed jobs",
   "creation.terminal.error": "Terminal error",
+  "creation.terminal.pasteRecoveryFailed": "Could not end the interrupted paste. End the terminal session to resume input. {{writeError}}. {{recoveryError}}",
   "creation.terminal.closing": "Ending terminal…",
   "creation.terminal.ended": "Terminal ended",
   "creation.terminal.end": "End terminal",

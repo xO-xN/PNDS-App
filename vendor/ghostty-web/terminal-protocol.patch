@@ -1,0 +1,251 @@
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -24,6 +24,7 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include "key/encoder.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -122,6 +123,7 @@
+ int ghostty_render_state_get_cursor_x(GhosttyTerminal term);
+ int ghostty_render_state_get_cursor_y(GhosttyTerminal term);
+ bool ghostty_render_state_get_cursor_visible(GhosttyTerminal term);
++uint8_t ghostty_render_state_get_cursor_presentation(GhosttyTerminal term);
+ 
+ /** Get default colors as 0xRRGGBB */
+ uint32_t ghostty_render_state_get_bg_color(GhosttyTerminal term);
+@@ -179,6 +181,9 @@
+  * @return true if mode is enabled
+  */
+ bool ghostty_terminal_get_mode(GhosttyTerminal term, int mode, bool is_ansi);
++uint8_t ghostty_terminal_configure_key_encoder(GhosttyTerminal term, GhosttyKeyEncoder encoder);
++void ghostty_terminal_set_cursor_defaults(GhosttyTerminal term, uint8_t presentation);
++void ghostty_terminal_set_focused(GhosttyTerminal term, bool focused);
+ 
+ /* ============================================================================
+  * Scrollback API
+--- a/src/lib_vt.zig
++++ b/src/lib_vt.zig
+@@ -165,6 +165,10 @@
+         @export(&c.terminal_is_alternate_screen, .{ .name = "ghostty_terminal_is_alternate_screen" });
+         @export(&c.terminal_has_mouse_tracking, .{ .name = "ghostty_terminal_has_mouse_tracking" });
+         @export(&c.terminal_get_mode, .{ .name = "ghostty_terminal_get_mode" });
++        @export(&c.render_state_get_cursor_presentation, .{ .name = "ghostty_render_state_get_cursor_presentation" });
++        @export(&c.terminal_configure_key_encoder, .{ .name = "ghostty_terminal_configure_key_encoder" });
++        @export(&c.terminal_set_cursor_defaults, .{ .name = "ghostty_terminal_set_cursor_defaults" });
++        @export(&c.terminal_set_focused, .{ .name = "ghostty_terminal_set_focused" });
+ 
+         // Scrollback API
+         @export(&c.terminal_get_scrollback_length, .{ .name = "ghostty_terminal_get_scrollback_length" });
+--- a/src/terminal/c/key_encode.zig
++++ b/src/terminal/c/key_encode.zig
+@@ -19,6 +19,12 @@
+ 
+ /// C: GhosttyKeyEncoder
+ pub const Encoder = ?*KeyEncoderWrapper;
++
++pub fn configureFromTerminal(encoder: Encoder, terminal: *const @import("../Terminal.zig")) key_encode.Options {
++    const options = key_encode.Options.fromTerminal(terminal);
++    if (encoder) |wrapper| wrapper.opts = options;
++    return options;
++}
+ 
+ pub fn new(
+     alloc_: ?*const CAllocator,
+--- a/src/terminal/c/main.zig
++++ b/src/terminal/c/main.zig
+@@ -78,6 +78,10 @@
+ pub const terminal_is_alternate_screen = terminal.isAlternateScreen;
+ pub const terminal_has_mouse_tracking = terminal.hasMouseTracking;
+ pub const terminal_get_mode = terminal.getMode;
++pub const render_state_get_cursor_presentation = terminal.renderStateGetCursorPresentation;
++pub const terminal_configure_key_encoder = terminal.configureKeyEncoder;
++pub const terminal_set_cursor_defaults = terminal.setCursorDefaults;
++pub const terminal_set_focused = terminal.setFocused;
+ 
+ // Scrollback API
+ pub const terminal_get_scrollback_length = terminal.getScrollbackLength;
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -28,6 +28,8 @@
+ const point = @import("../point.zig");
+ const Style = @import("../style.zig").Style;
+ const device_status = @import("../device_status.zig");
++const CursorStyle = @import("../cursor.zig").Style;
++const key_encode = @import("key_encode.zig");
+ 
+ const log = std.log.scoped(.terminal_c);
+ 
+@@ -37,6 +39,9 @@
+     alloc: Allocator,
+     terminal: *Terminal,
+     response_buffer: *std.ArrayList(u8),
++    focused: bool = false,
++    default_cursor_style: CursorStyle = .block,
++    default_cursor_blinking: bool = false,
+ 
+     pub fn init(alloc: Allocator, terminal: *Terminal, response_buffer: *std.ArrayList(u8)) ResponseHandler {
+         return .{
+@@ -59,6 +64,11 @@
+             // Device status reports - these need responses
+             .device_status => try self.handleDeviceStatus(value.request),
+             .device_attributes => try self.handleDeviceAttributes(value),
++            .request_mode => {
++                const tag: modespkg.ModeTag = @bitCast(@intFromEnum(value.mode));
++                try self.reportMode(tag.value, tag.ansi, if (self.terminal.modes.get(value.mode)) 1 else 2);
++            },
++            .request_mode_unknown => try self.reportMode(value.mode, value.ansi, 0),
+ 
+             // All the terminal state modifications (same as stream_readonly.zig)
+             .print => try self.terminal.print(value.cp),
+@@ -87,18 +97,14 @@
+                 self.terminal.screens.active.cursor.y + 1 +| value.value,
+                 self.terminal.screens.active.cursor.x + 1,
+             ),
+-            .cursor_style => {
+-                const blink = switch (value) {
+-                    .default, .steady_block, .steady_bar, .steady_underline => false,
+-                    .blinking_block, .blinking_bar, .blinking_underline => true,
+-                };
+-                const style: @import("../Screen.zig").CursorStyle = switch (value) {
+-                    .default, .blinking_block, .steady_block => .block,
+-                    .blinking_bar, .steady_bar => .bar,
+-                    .blinking_underline, .steady_underline => .underline,
+-                };
+-                self.terminal.modes.set(.cursor_blinking, blink);
+-                self.terminal.screens.active.cursor.cursor_style = style;
++            .cursor_style => switch (value) {
++                .default => self.applyCursor(self.default_cursor_style, self.default_cursor_blinking),
++                .blinking_block => self.applyCursor(.block, true),
++                .steady_block => self.applyCursor(.block, false),
++                .blinking_bar => self.applyCursor(.bar, true),
++                .steady_bar => self.applyCursor(.bar, false),
++                .blinking_underline => self.applyCursor(.underline, true),
++                .steady_underline => self.applyCursor(.underline, false),
+             },
+             .erase_display_below => self.terminal.eraseDisplay(.below, value),
+             .erase_display_above => self.terminal.eraseDisplay(.above, value),
+@@ -150,6 +156,12 @@
+             .protected_mode_iso => self.terminal.setProtectedMode(.iso),
+             .protected_mode_dec => self.terminal.setProtectedMode(.dec),
+             .mouse_shift_capture => self.terminal.flags.mouse_shift_capture = if (value) .true else .false,
++            .kitty_keyboard_query => {
++                var buf: [16]u8 = undefined;
++                const flags = self.terminal.screens.active.kitty_keyboard.current().int();
++                const response = try std.fmt.bufPrint(&buf, "\x1B[?{}u", .{flags});
++                try self.response_buffer.appendSlice(self.alloc, response);
++            },
+             .kitty_keyboard_push => self.terminal.screens.active.kitty_keyboard.push(value.flags),
+             .kitty_keyboard_pop => self.terminal.screens.active.kitty_keyboard.pop(@intCast(value)),
+             .kitty_keyboard_set => self.terminal.screens.active.kitty_keyboard.set(.set, value.flags),
+@@ -164,7 +176,10 @@
+             },
+             .active_status_display => self.terminal.status_display = value,
+             .decaln => try self.terminal.decaln(),
+-            .full_reset => self.terminal.fullReset(),
++            .full_reset => {
++                self.terminal.fullReset();
++                self.applyCursor(self.default_cursor_style, self.default_cursor_blinking);
++            },
+             .start_hyperlink => try self.terminal.screens.active.startHyperlink(value.uri, value.id),
+             .end_hyperlink => self.terminal.screens.active.endHyperlink(),
+             .prompt_start => {
+@@ -188,11 +203,8 @@
+             .apc_put,
+             .bell,
+             .enquiry,
+-            .request_mode,
+-            .request_mode_unknown,
+             .size_report,
+             .xtversion,
+-            .kitty_keyboard_query,
+             .window_title,
+             .report_pwd,
+             .show_desktop_notification,
+@@ -270,10 +282,28 @@
+         }
+     }
+ 
++    fn reportMode(self: *ResponseHandler, mode: u16, is_ansi: bool, status: u8) !void {
++        var buf: [24]u8 = undefined;
++        const response = try std.fmt.bufPrint(&buf, "\x1B[{s}{};{}$y", .{
++            if (is_ansi) "" else "?", mode, status,
++        });
++        try self.response_buffer.appendSlice(self.alloc, response);
++    }
++
++    fn reportFocus(self: *ResponseHandler) !void {
++        try self.response_buffer.appendSlice(self.alloc, if (self.focused) "\x1B[I" else "\x1B[O");
++    }
++
++    fn applyCursor(self: *ResponseHandler, style: CursorStyle, blinking: bool) void {
++        self.terminal.screens.active.cursor.cursor_style = style;
++        self.terminal.modes.set(.cursor_blinking, blinking);
++    }
++
+     fn setMode(self: *ResponseHandler, mode: modespkg.Mode, enabled: bool) !void {
+         self.terminal.modes.set(mode, enabled);
+         switch (mode) {
+             .autorepeat, .reverse_colors => {},
++            .focus_event => if (enabled) try self.reportFocus(),
+             .origin => self.terminal.setCursorPos(1, 1),
+             .enable_left_and_right_margin => if (!enabled) {
+                 self.terminal.scrolling_region.left = 0;
+@@ -546,6 +576,18 @@
+ pub fn renderStateGetCursorVisible(ptr: ?*anyopaque) callconv(.c) bool {
+     const wrapper: *const TerminalWrapper = @ptrCast(@alignCast(ptr orelse return false));
+     return wrapper.render_state.cursor.visible;
++}
++
++/// Return the cursor presentation as a DECSCUSR value (1 through 6).
++pub fn renderStateGetCursorPresentation(ptr: ?*anyopaque) callconv(.c) u8 {
++    const wrapper: *const TerminalWrapper = @ptrCast(@alignCast(ptr orelse return 2));
++    const cursor = wrapper.render_state.cursor;
++    const blinking_style: u8 = switch (cursor.visual_style) {
++        .block, .block_hollow => 1,
++        .underline => 3,
++        .bar => 5,
++    };
++    return blinking_style + @intFromBool(!cursor.blinking);
+ }
+ 
+ /// Get default background color as 0xRRGGBB
+@@ -766,6 +808,36 @@
+     return wrapper.terminal.modes.get(.mouse_event_normal) or
+            wrapper.terminal.modes.get(.mouse_event_button) or
+            wrapper.terminal.modes.get(.mouse_event_any);
++}
++
++/// Apply the active screen's keyboard modes to its encoder. Return the
++/// Kitty bits in 0..4 and xterm modifyOtherKeys mode 2 in bit 5.
++pub fn configureKeyEncoder(ptr: ?*anyopaque, encoder: key_encode.Encoder) callconv(.c) u8 {
++    const wrapper: *const TerminalWrapper = @ptrCast(@alignCast(ptr orelse return 0));
++    const options = key_encode.configureFromTerminal(encoder, &wrapper.terminal);
++    return @as(u8, options.kitty_flags.int()) | (@as(u8, @intFromBool(options.modify_other_keys_state_2)) << 5);
++}
++
++pub fn setCursorDefaults(ptr: ?*anyopaque, presentation: u8) callconv(.c) void {
++    const wrapper: *TerminalWrapper = @ptrCast(@alignCast(ptr orelse return));
++    const handler = &wrapper.stream.handler;
++    handler.default_cursor_style = switch (presentation) {
++        3, 4 => .underline,
++        5, 6 => .bar,
++        else => .block,
++    };
++    handler.default_cursor_blinking = presentation % 2 == 1;
++    handler.applyCursor(handler.default_cursor_style, handler.default_cursor_blinking);
++}
++
++pub fn setFocused(ptr: ?*anyopaque, focused: bool) callconv(.c) void {
++    const wrapper: *TerminalWrapper = @ptrCast(@alignCast(ptr orelse return));
++    const handler = &wrapper.stream.handler;
++    if (handler.focused == focused) return;
++    handler.focused = focused;
++    if (wrapper.terminal.modes.get(.focus_event)) {
++        handler.reportFocus() catch |err| log.warn("could not queue focus report: {}", .{err});
++    }
+ }
+ 
+ /// Query arbitrary terminal mode by number

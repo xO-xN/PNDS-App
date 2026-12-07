@@ -1,0 +1,118 @@
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -99,6 +99,11 @@
+     const GhosttyTerminalConfig* config
+ );
+ 
++/** Update default colors and the 16 ANSI colors in an existing terminal.
++ * The scrollback limit is ignored. NULL restores the default colors.
++ */
++void ghostty_terminal_set_theme(GhosttyTerminal term, const GhosttyTerminalConfig* config);
++
+ /** Free a terminal */
+ void ghostty_terminal_free(GhosttyTerminal term);
+ 
+--- a/src/lib_vt.zig
++++ b/src/lib_vt.zig
+@@ -143,6 +143,7 @@
+         // Terminal lifecycle
+         @export(&c.terminal_new, .{ .name = "ghostty_terminal_new" });
+         @export(&c.terminal_new_with_config, .{ .name = "ghostty_terminal_new_with_config" });
++        @export(&c.terminal_set_theme, .{ .name = "ghostty_terminal_set_theme" });
+         @export(&c.terminal_free, .{ .name = "ghostty_terminal_free" });
+         @export(&c.terminal_resize, .{ .name = "ghostty_terminal_resize" });
+         @export(&c.terminal_write, .{ .name = "ghostty_terminal_write" });
+--- a/src/terminal/c/main.zig
++++ b/src/terminal/c/main.zig
+@@ -56,6 +56,7 @@
+ // Terminal lifecycle
+ pub const terminal_new = terminal.new;
+ pub const terminal_new_with_config = terminal.newWithConfig;
++pub const terminal_set_theme = terminal.setTheme;
+ pub const terminal_free = terminal.free;
+ pub const terminal_resize = terminal.resize;
+ pub const terminal_write = terminal.write;
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -414,45 +414,8 @@
+     else
+         10_000;
+ 
+-    // Setup terminal colors
+     var colors = Terminal.Colors.default;
+-    if (config_) |cfg| {
+-        if (cfg.fg_color != 0) {
+-            const rgb = color.RGB{
+-                .r = @truncate((cfg.fg_color >> 16) & 0xFF),
+-                .g = @truncate((cfg.fg_color >> 8) & 0xFF),
+-                .b = @truncate(cfg.fg_color & 0xFF),
+-            };
+-            colors.foreground = color.DynamicRGB.init(rgb);
+-        }
+-        if (cfg.bg_color != 0) {
+-            const rgb = color.RGB{
+-                .r = @truncate((cfg.bg_color >> 16) & 0xFF),
+-                .g = @truncate((cfg.bg_color >> 8) & 0xFF),
+-                .b = @truncate(cfg.bg_color & 0xFF),
+-            };
+-            colors.background = color.DynamicRGB.init(rgb);
+-        }
+-        if (cfg.cursor_color != 0) {
+-            const rgb = color.RGB{
+-                .r = @truncate((cfg.cursor_color >> 16) & 0xFF),
+-                .g = @truncate((cfg.cursor_color >> 8) & 0xFF),
+-                .b = @truncate(cfg.cursor_color & 0xFF),
+-            };
+-            colors.cursor = color.DynamicRGB.init(rgb);
+-        }
+-        // Apply palette colors (0 = use default)
+-        for (cfg.palette, 0..) |palette_color, i| {
+-            if (palette_color != 0) {
+-                const rgb = color.RGB{
+-                    .r = @truncate((palette_color >> 16) & 0xFF),
+-                    .g = @truncate((palette_color >> 8) & 0xFF),
+-                    .b = @truncate(palette_color & 0xFF),
+-                };
+-                colors.palette.set(@intCast(i), rgb);
+-            }
+-        }
+-    }
++    applyTheme(&colors, config_);
+ 
+     wrapper.terminal = Terminal.init(alloc, .{
+         .cols = @intCast(cols),
+@@ -492,6 +455,34 @@
+     wrapper.terminal.modes.set(.grapheme_cluster, true);
+ 
+     return @ptrCast(wrapper);
++}
++
++fn unpackThemeColor(value: u32) ?color.RGB {
++    if (value == 0) return null;
++    return .{
++        .r = @truncate(value >> 16),
++        .g = @truncate(value >> 8),
++        .b = @truncate(value),
++    };
++}
++
++fn applyTheme(colors: *Terminal.Colors, config: ?*const GhosttyTerminalConfig) void {
++    colors.foreground.default = if (config) |cfg| unpackThemeColor(cfg.fg_color) else null;
++    colors.background.default = if (config) |cfg| unpackThemeColor(cfg.bg_color) else null;
++    colors.cursor.default = if (config) |cfg| unpackThemeColor(cfg.cursor_color) else null;
++
++    var palette = colors.palette.original;
++    for (palette[0..16], 0..) |*slot, i| {
++        const rgb = if (config) |cfg| unpackThemeColor(cfg.palette[i]) else null;
++        slot.* = rgb orelse color.default[i];
++    }
++    colors.palette.changeDefault(palette);
++}
++
++pub fn setTheme(ptr: ?*anyopaque, config: ?*const GhosttyTerminalConfig) callconv(.c) void {
++    const wrapper: *TerminalWrapper = @ptrCast(@alignCast(ptr orelse return));
++    applyTheme(&wrapper.terminal.colors, config);
++    wrapper.terminal.flags.dirty.palette = true;
+ }
+ 
+ pub fn free(ptr: ?*anyopaque) callconv(.c) void {

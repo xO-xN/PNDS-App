@@ -16,7 +16,9 @@
     "node": ">=24 <25"
   },
   "scripts": {
+    "predev": "node scripts/patch-ghostty-web.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/patch-ghostty-web.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

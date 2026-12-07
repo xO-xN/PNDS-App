@@ -6,13 +6,14 @@
     "npmIntegrity": "sha512-YxJYIo+Frc+HsJOeyyZVBMSke3TsiQ9yyl+Cu8sI7oEBINYUxP6Z9AxBehst20AZOP255z6S7rpORu0JJzHtEw==",
     "originalEsmSha256": "457cb34280030cac3eb177707ccf838dc74577ba02d106f957f656df33ae8547",
     "publishedWasmSha256": "794191ccd9f469ed0d49ebcb3e6b326d64279b91752b71ad80a3d89ff1f26416",
-    "patchedEsmSha256": "5da1e667dae56dd5a3800352348d3e326ea8c9205b90bc1fa7d3b3f1380dea94",
-    "compatibilityPatchVersion": 4
+    "patchedEsmSha256": "9223f07c4f715355e973ec14b629f7acb120796942aa28bfb4da1ceccb668c87",
+    "compatibilityPatchVersion": 7
   },
   "ghostty": {
     "commit": "5714ed07a1012573261b7b7e3ed2add9c1504496",
     "sourceArchiveUrl": "https://codeload.github.com/ghostty-org/ghostty/tar.gz/5714ed07a1012573261b7b7e3ed2add9c1504496",
-    "sourceArchiveSha256": "fabdc07412f5fb39835c875c1d07b5d41b724d84364bd5aff70e5fceda5c5f95"
+    "sourceArchiveSha256": "55cee28558945de6e984bc183cd51f28eefdbf805544da2e70d4635476178790",
+    "previousSourceArchiveSha256": "fabdc07412f5fb39835c875c1d07b5d41b724d84364bd5aff70e5fceda5c5f95"
   },
   "build": {
     "zig": "0.15.2",
@@ -20,6 +21,7 @@
     "optimize": "ReleaseSmall",
     "command": "zig build lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall",
     "unmodifiedControlMatchesPublished": true,
+    "preProtocolControlSha256": "9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543",
     "officialSdkSha256": {
       "aarch64-macos": "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b",
       "x86_64-macos": "375b6909fc1495d16fc2c7db9538f707456bfc3373b14ee83fdd3e22b3d43f7f"
@@ -38,15 +40,19 @@
   },
   "patches": {
     "ghostty-wasm-api.patch": "f8906fd78ae763074c8fd000e7114c6bca74572cf848a134a90cee43c32df216",
-    "PageList-capacity-zero.patch": "bbfff2380543234b64954901c9b573156a5184b57409a4bb7cc15b84858e1505"
+    "PageList-capacity-zero.patch": "bbfff2380543234b64954901c9b573156a5184b57409a4bb7cc15b84858e1505",
+    "terminal-protocol.patch": "7b038d0c983a621f8613b77764e8226164d6bf4591797eda9b5a40c3c4bd2735",
+    "terminal-theme.patch": "0c4276e875c29f33a2a1ebe1db1c90e245ecc8356394fd613b5330a3011e1f43"
   },
   "artifact": {
     "path": "src/assets/project-terminal/ghostty-vt.wasm",
-    "bytes": 424058,
-    "sha256": "9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543",
+    "bytes": 427688,
+    "sha256": "569ce7c956d63ad072e5b3b42215da38680e09b8b80536ff068c5d5aac4413e9",
     "changes": [
       "Retain actual page capacity during pruned-page reuse",
-      "Zero reused WASM page storage in release modes at both initialization paths"
+      "Zero reused WASM page storage in release modes at both initialization paths",
+      "Expose active VT state to the keyboard encoder and Canvas cursor, and answer keyboard, focus and mode queries",
+      "Update default and ANSI colors in place while preserving screen buffers and scrollback"
     ]
   },
   "qualification": {

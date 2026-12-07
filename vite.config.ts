@@ -24,6 +24,8 @@ export default defineConfig(async () => ({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  // The PNDS patch changes this ESM without changing its npm version.
+  optimizeDeps: { exclude: ['ghostty-web'] },
   build: {
     chunkSizeWarningLimit: 600, // Prevent warnings for template's bundled components
     rolldownOptions: {

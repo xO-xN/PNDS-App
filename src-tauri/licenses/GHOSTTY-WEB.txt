@@ -5,15 +5,21 @@ npm gitHead: 640db4617c69a73ccebce437cebc598c7f73cdb7
 Ghostty git submodule: 5714ed07a1012573261b7b7e3ed2add9c1504496
 npm integrity: sha512-YxJYIo+Frc+HsJOeyyZVBMSke3TsiQ9yyl+Cu8sI7oEBINYUxP6Z9AxBehst20AZOP255z6S7rpORu0JJzHtEw==
 Published npm WASM SHA-256: 794191ccd9f469ed0d49ebcb3e6b326d64279b91752b71ad80a3d89ff1f26416
-Modified PNDS WASM SHA-256: 9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543
+Modified PNDS WASM SHA-256: 569ce7c956d63ad072e5b3b42215da38680e09b8b80536ff068c5d5aac4413e9
 Modified WASM asset: src/assets/project-terminal/ghostty-vt.wasm
 Source patches and rebuild provenance: vendor/ghostty-web/
 PNDS modifications: retain actual pruned-page capacity and zero reused WASM page
-storage in both release initialization paths. Original npm WASM is not overwritten.
+storage in both release initialization paths. Connect VT keyboard modes, cursor
+presentation and focus to the web wrapper, answer terminal mode queries, and
+allow default colors to change in the current terminal.
 Local compatibility edits: scripts/patch-ghostty-web.mjs
 Wrapper patch v3 preserves measured fractional glyph advances and fixes Canvas
 device-pixel sizing/transform ownership; it does not add ligature shaping.
 Wrapper patch v4 preserves a wide glyph under a block cursor continuation cell.
+Wrapper patch v5 centers full-font metrics in 17px rows at a 13px font size.
+Wrapper patch v6 uses negotiated keyboard modes, corrects cursor and background
+painting, and honors mouse reporting and synchronized output.
+Wrapper patch v7 applies theme updates to the active VT and Canvas.
 
 https://github.com/coder/ghostty-web/blob/640db4617c69a73ccebce437cebc598c7f73cdb7/LICENSE
 

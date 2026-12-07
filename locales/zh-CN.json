@@ -3106,6 +3106,7 @@
   "creation.terminal.eof": "输出已结束，尚未确认 shell 退出",
   "creation.terminal.exited": "Shell 已退出（{{code}}）；请结束终端以清理受管作业",
   "creation.terminal.error": "终端错误",
+  "creation.terminal.pasteRecoveryFailed": "无法结束中断的粘贴。结束终端会话后可重新输入。{{writeError}}。{{recoveryError}}",
   "creation.terminal.closing": "正在结束终端…",
   "creation.terminal.ended": "终端已结束",
   "creation.terminal.end": "结束终端",

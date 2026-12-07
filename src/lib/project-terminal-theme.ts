@@ -1,8 +1,9 @@
 import type { ITheme } from 'ghostty-web'
 
-/** Read the Host palette; each surface snapshots after font/WASM loading. */
-export function projectTerminalTheme(): Required<ITheme> {
-  const style = getComputedStyle(document.documentElement)
+/** Read the current Host palette from the root theme tokens. */
+export function projectTerminalTheme(
+  style = getComputedStyle(document.documentElement)
+): Required<ITheme> {
   const slots = [
     'foreground',
     'background',

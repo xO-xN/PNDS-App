@@ -83,6 +83,8 @@ if (!process.argv.includes('--worker')) {
     'd6f0326f1874ad2ce9f289e3a4a0c5f3507d4cb38d8747e4b287def470a0c60a',
     '794191ccd9f469ed0d49ebcb3e6b326d64279b91752b71ad80a3d89ff1f26416',
     '9658ac9534e8cf702c72bcbb371de3f36d50f060695216f4fc1f5b4c4823b543',
+    'd341246ffa787c356007f39fecc23a5244cd266955348d407f7dbf87006df8ef',
+    '569ce7c956d63ad072e5b3b42215da38680e09b8b80536ff068c5d5aac4413e9',
   ]
   if (
     metadata.name !== 'ghostty-web' ||
