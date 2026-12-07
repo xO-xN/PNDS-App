@@ -1,0 +1,1582 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Nameless Nightmare · Monitor 原型</title>
+    <!--
+      Standalone PNDS Monitor study. Tinted acrylic norns shield case and a 128 × 64 OLED.
+      Score layout and geometry follow xO-xN's Nameless Nightmare v1.0.1 (b0b599a).
+      PCB layout: norns shield revision 211028
+      https://jp.mercari.com/shops/product/kzjf7fCCsLiTtCEtviKe5c
+      https://www.cctv.fm/product-page/norns-shield-pcb
+      Case references:
+      https://www.etsy.com/listing/1775301606/complete-monome-norns-shield-classic
+      https://store.synthrotek.com/Norns-Shield-Slanted-Case_p_1154.html
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+        background: #151614;
+        color: #e7e5df;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        min-block-size: 100svh;
+        margin: 0;
+        padding: clamp(1rem, 3.7vmin, 2rem);
+        background: radial-gradient(ellipse at 50% 42%, #2b2c27, #151614 76%);
+      }
+
+      main {
+        display: grid;
+        inline-size: min(
+          100%,
+          42rem,
+          max(19rem, calc((100svh - 12rem) * 16 / 15))
+        );
+        gap: clamp(0.9rem, 2vw, 1.3rem);
+      }
+
+      header,
+      .zoom-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.65rem;
+      }
+
+      .heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.25rem 0.8rem;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(1rem, 2.45vw, 1.15rem);
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      .preview-label,
+      footer {
+        color: #aaadaa;
+        font-size: 0.75rem;
+      }
+
+      button {
+        font: inherit;
+      }
+
+      .text-button {
+        padding: 0.45rem 0.75rem;
+        border: 1px solid #484b49;
+        border-radius: 0.4rem;
+        background: transparent;
+        color: #dedfd9;
+        cursor: pointer;
+        font-size: 0.75rem;
+      }
+
+      .text-button:hover {
+        background: #282b29;
+      }
+
+      :focus-visible {
+        outline: 2px solid #e1e3df;
+        outline-offset: 3px;
+      }
+
+      .device {
+        position: relative;
+        isolation: isolate;
+        container-type: inline-size;
+        -webkit-user-select: none;
+        user-select: none;
+        aspect-ratio: 16 / 15;
+        border: 1px solid #d5d0c29e;
+        border-radius: 3% / 3.2%;
+        background: #76756951;
+        box-shadow: 0 1px 0 #1b211b;
+      }
+
+      .device::before,
+      .device::after {
+        position: absolute;
+        border-radius: inherit;
+        pointer-events: none;
+        content: '';
+      }
+
+      .device::before {
+        z-index: -2;
+        inset: 1.2% 0.4% -1.9%;
+        background: linear-gradient(#afaa98, #c5bdab 95%, #868173);
+        box-shadow:
+          0 0.8cqw 1cqw #10120fa8,
+          0 2.5cqw 5cqw #070907a8;
+      }
+
+      .device::after {
+        z-index: -1;
+        inset: 0;
+        background: linear-gradient(
+          149deg,
+          #fff2dd2b,
+          #eed9bd12 23%,
+          transparent 52%,
+          #d8ffe906
+        );
+        box-shadow:
+          inset 0 1px 0 #fff9e7ad,
+          inset 1px 0 0 #ffefdb54,
+          inset -1px -1px 0 #fff2d239;
+      }
+
+      .pcb {
+        position: absolute;
+        z-index: -1;
+        inset: 2.75%;
+        border: 1px solid #121412;
+        border-radius: 1.2cqw;
+        background: linear-gradient(148deg, #252725, #1c1e1d 52%, #171b19);
+        box-shadow: 0 0.25cqw 0.34cqw #141710a1;
+        pointer-events: none;
+      }
+
+      .pcb::before {
+        position: absolute;
+        inset-inline-start: 28.6%;
+        inset-block-start: 3.4%;
+        inline-size: 2.15cqw;
+        aspect-ratio: 1;
+        border: 1px solid #817f73;
+        border-radius: 50%;
+        background: #141512;
+        content: '';
+      }
+
+      .pcb-silkscreen {
+        position: absolute;
+        inset-inline-start: 4.8%;
+        inset-block-start: 4.2%;
+        color: #dfded2;
+        font:
+          600 clamp(0.48rem, 2cqw, 0.86rem) / 1.1 ui-monospace,
+          monospace;
+      }
+
+      .pcb-silkscreen::before {
+        display: block;
+        inline-size: 12.4cqw;
+        block-size: 1.5cqw;
+        margin-block-end: 0.6cqw;
+        transform: skewX(-28deg);
+        background: repeating-linear-gradient(
+          90deg,
+          #e0e3d7 0 0.25cqw,
+          transparent 0.25cqw 1.55cqw
+        );
+        content: '';
+      }
+
+      .pcb-silkscreen small {
+        display: block;
+        font-size: 0.92em;
+      }
+
+      .audio-pads {
+        position: absolute;
+        inset-block-start: 0;
+        inset-inline-start: 32%;
+        display: flex;
+        gap: 1.4cqw;
+        opacity: 0.66;
+      }
+
+      .audio-pads span {
+        inline-size: 11.5cqw;
+        block-size: 12cqw;
+        background:
+          radial-gradient(
+            ellipse at 24% 23%,
+            #e8e9e0 4%,
+            #737971 6% 9%,
+            transparent 10%
+          ),
+          radial-gradient(
+            ellipse at 72% 21%,
+            #eaebe1 4%,
+            #777c73 6% 8%,
+            transparent 10%
+          ),
+          radial-gradient(circle at 46% 36%, #252a28 6%, transparent 7%),
+          radial-gradient(
+            ellipse at 54% 60%,
+            #dadcd4 4%,
+            #60675e 7% 9%,
+            transparent 10%
+          ),
+          linear-gradient(155deg, #c3c6bd, #8f958e 76%);
+        clip-path: polygon(2% 3%, 98% 3%, 51% 97%);
+      }
+
+      .audio-pads span:last-child {
+        transform: rotate(180deg);
+      }
+
+      .screws {
+        position: absolute;
+        inset: 4.3% 4.2%;
+        display: grid;
+        grid-template-columns: auto auto;
+        align-content: space-between;
+        justify-content: space-between;
+        pointer-events: none;
+      }
+
+      .screws span {
+        display: grid;
+        inline-size: 2.55cqw;
+        aspect-ratio: 1;
+        place-items: center;
+        border: 1px solid #beb5a2;
+        border-radius: 50%;
+        background: linear-gradient(145deg, #ded8c8, #a8a092 55%, #6a6559);
+        box-shadow: 0 0.16cqw 0.22cqw #141710af;
+      }
+
+      .screws span::before {
+        inline-size: 60%;
+        block-size: 1px;
+        transform: rotate(-32deg);
+        background: #4e4a42;
+        content: '';
+      }
+
+      .display-board {
+        position: absolute;
+        inset-inline: 3.15%;
+        inset-block-start: 24.5%;
+        padding: 0.9cqw 2cqw 2.8cqw;
+        border: 1px solid #507460;
+        border-radius: 0.48cqw;
+        background: linear-gradient(148deg, #35664e, #275640 56%, #234d3c);
+        box-shadow:
+          0 0.32cqw 0 #17281f,
+          0 0.75cqw 1.25cqw #131813af;
+      }
+
+      .display-board .screws {
+        inset: 0.5cqw 0.46cqw 0.55cqw;
+      }
+
+      .display-board .screws span {
+        inline-size: 1.8cqw;
+        border-color: #d6bc81;
+        background: #19251e;
+        box-shadow: none;
+      }
+
+      .display-board .screws span::before {
+        content: none;
+      }
+
+      .contacts {
+        position: absolute;
+        inset-inline: 20%;
+        inset-block-end: 0.65cqw;
+        block-size: 1.45cqw;
+        background: radial-gradient(
+            circle at 46% 40%,
+            #c2c7b8 7%,
+            #8e9c8d 22%,
+            #15291f 35%,
+            #a99a67 43%,
+            transparent 50%
+          )
+          0 50% / 4.9% 100% space no-repeat;
+      }
+
+      .bezel {
+        padding: 1.04cqw 3.55cqw;
+        border: 1px solid #1c231d;
+        border-radius: 0.64cqw;
+        background: #000;
+        box-shadow: 0 0 0 1px #a6ac8954;
+      }
+
+      canvas {
+        display: block;
+        inline-size: 100%;
+        block-size: auto;
+        background: #000;
+        image-rendering: pixelated;
+      }
+
+      .control {
+        --label-offset: 7.65cqw;
+        position: absolute;
+        inset-inline-start: var(--axis-x);
+        inset-block-start: 11.75%;
+        display: grid;
+        inline-size: max(44px, var(--diameter));
+        aspect-ratio: 1;
+        place-items: center;
+        transform: translate(-50%, -50%);
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: inherit;
+        touch-action: none;
+      }
+
+      .lower {
+        inset-block-start: 88.75%;
+      }
+
+      .control > span {
+        pointer-events: none;
+      }
+
+      .control::before {
+        position: absolute;
+        z-index: -1;
+        inset-block-start: 50%;
+        inset-inline-start: 50%;
+        inline-size: calc(var(--diameter) * 0.99);
+        aspect-ratio: 1;
+        transform: translate(-50%, -50%);
+        border: 1px solid #b4b6aa;
+        border-radius: 0.65cqw;
+        background: linear-gradient(143deg, #c4c7bc, #8f948b 54%, #575e57);
+        box-shadow: 0 0.22cqw 0.28cqw #141810a3;
+        pointer-events: none;
+        content: '';
+      }
+
+      .cap {
+        position: relative;
+        inline-size: var(--diameter);
+        aspect-ratio: 1;
+        border: 1px solid #eee9db;
+        border-radius: 50%;
+        background: linear-gradient(148deg, #eee9dc, #c2beaf 77%, #b0ad9e);
+        box-shadow:
+          0 0.32cqw 0 #777567,
+          0 0.58cqw 0.7cqw #171a13bb;
+      }
+
+      .encoder {
+        --diameter: 14cqw;
+        cursor: grab;
+      }
+
+      .encoder[aria-disabled='true'] {
+        cursor: default;
+      }
+
+      .encoder[data-dragging] {
+        cursor: grabbing;
+      }
+
+      .encoder .cap,
+      .dial-scale {
+        grid-area: 1 / 1;
+      }
+
+      .dial-scale {
+        position: relative;
+        inline-size: var(--diameter);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background: #202521;
+        box-shadow: inset 0 0 0 1px #c7bfab5c;
+      }
+
+      .dial-mark {
+        position: absolute;
+        inset: 0;
+        transform: rotate(var(--mark-angle, 0deg));
+      }
+
+      .dial-mark::before {
+        position: absolute;
+        inset-block-start: 7%;
+        inset-inline-start: 50%;
+        inline-size: max(1px, 0.25cqw);
+        block-size: 10%;
+        transform: translateX(-50%);
+        border-radius: 1px;
+        background: #afb2a3;
+        content: '';
+      }
+
+      .dial-mark[data-current]::before {
+        inline-size: max(2px, 0.47cqw);
+        background: #f2d79c;
+      }
+
+      .dial-range::before {
+        position: absolute;
+        inset: 6%;
+        border-radius: 50%;
+        background: conic-gradient(
+          from -135deg,
+          #777d72 0deg var(--fill-start, 0deg),
+          #f2d79c var(--fill-start, 0deg) var(--fill-end, 0deg),
+          #777d72 var(--fill-end, 0deg) 270deg,
+          transparent 270deg
+        );
+        -webkit-mask: radial-gradient(
+          farthest-side,
+          transparent 89%,
+          #000 91% 100%
+        );
+        mask: radial-gradient(farthest-side, transparent 89%, #000 91% 100%);
+        content: '';
+      }
+
+      .dial-zero::before {
+        inset-block-start: 4%;
+        block-size: 15%;
+        background: #d9dfd3;
+      }
+
+      .encoder .cap {
+        inline-size: 10.1cqw;
+      }
+
+      .encoder .cap::after {
+        position: absolute;
+        inset: 0;
+        transform: rotate(var(--angle, 0deg));
+        background: linear-gradient(#625f53, #625f53) center 14% /
+          max(1px, 0.29cqw) 22% no-repeat;
+        content: '';
+      }
+
+      .encoder:not([aria-disabled='true']):hover .cap,
+      .encoder[data-dragging] .cap {
+        border-color: #faf4df;
+        background: linear-gradient(148deg, #f8f1df, #d1cbbc 83%);
+      }
+
+      .encoder[aria-disabled='true'] .cap {
+        border-color: #b5b5a7;
+        background: linear-gradient(148deg, #bfbeaf, #a09f90 83%);
+      }
+
+      .encoder[aria-disabled='true'] .dial-mark[data-current]::before {
+        background: #a8ad9f;
+      }
+
+      .key {
+        --diameter: 9.3cqw;
+        cursor: pointer;
+      }
+
+      .key .cap {
+        box-shadow:
+          0 0.24cqw 0 #777567,
+          0 0.44cqw 0.5cqw #171a13b0;
+      }
+
+      .key:not([aria-disabled='true']):hover .cap {
+        border-color: #fff7dd;
+      }
+
+      .key[aria-pressed='true'] .cap,
+      .key:not([aria-disabled='true']):active .cap,
+      .key[data-holding] .cap {
+        border-color: #fff0be;
+        background: linear-gradient(149deg, #f6eccd, #d8ca9d 88%);
+      }
+
+      .key[aria-disabled='true'] {
+        cursor: default;
+      }
+
+      .key[aria-disabled='true'] .cap {
+        border-color: #a29c8c;
+        background: #999687;
+      }
+
+      .control-label {
+        position: absolute;
+        inset-block-start: calc(50% + var(--label-offset));
+        inset-inline-start: 50%;
+        display: flex;
+        align-items: baseline;
+        gap: 0.38em;
+        transform: translateX(-50%);
+        color: #d4d9cd;
+        font:
+          500 clamp(0.56rem, 1.8cqw, 0.76rem) / 1.1 ui-monospace,
+          monospace;
+        white-space: nowrap;
+        letter-spacing: 0.035em;
+      }
+
+      .control-label > span {
+        color: #b4bdb0;
+      }
+
+      .lower .control-label {
+        inset-block: auto calc(50% + var(--label-offset));
+      }
+
+      footer {
+        line-height: 1.7;
+        text-align: center;
+      }
+
+      footer p {
+        margin: 0;
+      }
+
+      dialog {
+        inline-size: min(90vw, 52rem);
+        padding: clamp(0.7rem, 2vw, 1.25rem);
+        border: 1px solid #474c48;
+        border-radius: 0.6rem;
+        background: #191b1a;
+        color: inherit;
+      }
+
+      dialog::backdrop {
+        background: #080908cf;
+      }
+
+      .zoom-heading {
+        margin-block-end: 0.65rem;
+        color: #c0c5be;
+        font-size: 0.75rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="heading">
+          <h1>Nameless Nightmare</h1>
+          <span class="preview-label">Monitor 原型</span>
+        </div>
+        <button class="text-button" id="zoom" type="button">放大 OLED</button>
+      </header>
+
+      <section class="device" aria-label="Norns Shield 面板">
+        <div class="pcb" aria-hidden="true">
+          <div class="pcb-silkscreen">
+            norns/shield
+            <small>211028</small>
+          </div>
+          <div class="audio-pads"><span></span><span></span></div>
+        </div>
+        <div class="screws" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div class="display-board">
+          <div class="screws" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="contacts" aria-hidden="true"></div>
+          <div class="bezel">
+            <canvas
+              id="oled"
+              width="128"
+              height="64"
+              role="img"
+              aria-label="Nameless Nightmare OLED"
+            ></canvas>
+          </div>
+        </div>
+        <button
+          id="k1"
+          class="control key"
+          style="--axis-x: 66%"
+          type="button"
+          aria-label="K1 切换载样与录音模式"
+        >
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >K1 <span>模式</span></span
+          >
+        </button>
+        <div
+          class="control encoder"
+          style="--axis-x: 83.75%"
+          role="slider"
+          tabindex="0"
+          aria-label="E1 选择行星"
+          aria-describedby="control-guide"
+        >
+          <span class="dial-scale" aria-hidden="true"></span>
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >E1 <span>行星</span></span
+          >
+        </div>
+        <button
+          id="k2"
+          class="control key lower"
+          style="--axis-x: 14.75%"
+          type="button"
+          aria-label="K2 载入示例样本"
+        >
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >K2 <span>采样</span></span
+          >
+        </button>
+        <button
+          id="k3"
+          class="control key lower"
+          style="--axis-x: 31.75%"
+          type="button"
+          aria-label="K3 开关发声层"
+        >
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >K3 <span>发声层</span></span
+          >
+        </button>
+        <div
+          class="control encoder lower"
+          style="--axis-x: 60.25%"
+          role="slider"
+          tabindex="0"
+          aria-label="E2 选择参数"
+          aria-describedby="control-guide"
+        >
+          <span class="dial-scale" aria-hidden="true"></span>
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >E2 <span>参数</span></span
+          >
+        </div>
+        <div
+          class="control encoder lower"
+          style="--axis-x: 83.75%"
+          role="slider"
+          tabindex="0"
+          aria-label="E3 调整数值"
+          aria-describedby="control-guide"
+        >
+          <span class="dial-scale dial-range" aria-hidden="true">
+            <span class="dial-mark dial-zero" hidden></span>
+          </span>
+          <span class="cap"></span>
+          <span class="control-label" aria-hidden="true"
+            >E3 <span id="energy-range">0…100</span></span
+          >
+        </div>
+      </section>
+
+      <footer>
+        <p>
+          <span id="control-guide"
+            >可拖动旋钮、点按刻度，或用滚轮和方向键。</span
+          >
+          录音模式下按住 K2。
+        </p>
+      </footer>
+    </main>
+
+    <dialog id="zoom-dialog" aria-label="放大的 Norns OLED">
+      <div class="zoom-heading">
+        <span>OLED · 128 × 64</span>
+        <form method="dialog">
+          <button class="text-button">关闭</button>
+        </form>
+      </div>
+      <canvas
+        id="zoomed-oled"
+        width="128"
+        height="64"
+        role="img"
+        aria-label="Nameless Nightmare OLED"
+      ></canvas>
+    </dialog>
+
+    <script>
+      // Geometry from the PNDS port of the original drawPlanets.lua.
+      const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
+      const figures = {
+        sun(screen, self) {
+          screen.level(14 - Math.floor(self / 20))
+          screen.circle(64, 32, 20 + Math.floor(self / 5.5))
+          screen.fill()
+        },
+        mercury(screen, self, vulcan) {
+          screen.level(Math.floor(((self / 100) * vulcan) / 14))
+          screen.circle(
+            64 - Math.floor(vulcan / 12.5),
+            32 + Math.floor(vulcan / 33),
+            7 + Math.floor(vulcan / 33)
+          )
+          screen.fill()
+
+          screen.level(Math.floor(self / 6.8))
+          screen.circle(
+            64 + Math.floor(vulcan / 12.5),
+            32 - Math.floor(vulcan / 33),
+            7 + Math.floor(self / 33)
+          )
+          screen.fill()
+        },
+        venus(screen, self, zoozve) {
+          screen.level(Math.floor(((self / 100) * zoozve) / 12.5))
+          screen.circle(
+            64,
+            22 - Math.floor(zoozve / 33),
+            6 + Math.floor(zoozve / 33)
+          )
+          screen.fill()
+
+          screen.level(Math.floor(self / 6.8))
+          screen.circle(
+            64,
+            32 + Math.floor(zoozve / 40),
+            12 + Math.floor(self / 25)
+          )
+          screen.fill()
+        },
+        earth(screen, self, moon, satellites) {
+          screen.level(Math.floor(satellites / 6.8))
+          screen.move(72, 39)
+          screen.text_center('. ..')
+          screen.move(75, 26)
+          screen.text_center('. .')
+          screen.move(81, 30)
+          screen.text_center('.. .')
+          screen.move(42, 28)
+          screen.text_center(' . .')
+          screen.move(46, 31)
+          screen.text_center('.  .')
+          screen.move(39, 34)
+          screen.text_center('. . .')
+
+          screen.level(Math.floor(self / 6.8))
+          screen.circle(
+            64 + clamp(moon - 50, 0, 50) / 10,
+            32,
+            15 - Math.floor(moon / 50.1) * 5
+          )
+          screen.fill()
+
+          screen.level(Math.floor(moon / 8))
+          screen.circle(
+            89 - Math.floor(moon / 2),
+            32,
+            4 + Math.floor(moon / 50.1) * 4
+          )
+          screen.fill()
+        },
+        mars(screen, self, phobos, deimos) {
+          screen.level(12 * Math.floor(phobos / 52))
+          screen.move(
+            68 +
+              (phobos / 44) * Math.floor((phobos - 58) / 5) +
+              5 * (1 - phobos / 52),
+            24
+          )
+          screen.text_center('. ..')
+          screen.move(
+            69 +
+              (phobos / 46) * Math.floor((phobos - 56) / 5) +
+              5 * (1 - phobos / 52),
+            27
+          )
+          screen.text_center('. .')
+          screen.move(
+            74 +
+              (phobos / 48) * Math.floor((phobos - 54) / 5) +
+              5 * (1 - phobos / 52),
+            28
+          )
+          screen.text_center('..  .')
+          screen.move(
+            77 +
+              (phobos / 50) * Math.floor((phobos - 52) / 5) +
+              5 * (1 - phobos / 52),
+            34
+          )
+          screen.text_center('. .')
+          screen.move(
+            70 +
+              (phobos / 52) * Math.floor((phobos - 50) / 5) +
+              5 * (1 - phobos / 52),
+            39
+          )
+          screen.text_center('. ..')
+
+          screen.level(
+            Math.floor((phobos / 10) * (1 - Math.floor(phobos / 52)))
+          )
+          screen.circle(85 - Math.floor(phobos / 5), 32, 5)
+          screen.fill()
+
+          screen.level(Math.floor(self / 6.8))
+          screen.circle(64, 32, 13)
+          screen.fill()
+
+          screen.level(Math.floor(self / 6.8) - Math.floor(deimos / 6.8))
+          screen.circle(
+            58 - Math.floor(deimos / 50.1) * Math.floor((deimos - 50) / 5),
+            36,
+            3
+          )
+          screen.fill()
+          screen.level(Math.floor(self / 6.8) + Math.floor(deimos / 6.8))
+          screen.circle(
+            58 - Math.floor(deimos / 50.1) * Math.floor((deimos - 50) / 5),
+            36,
+            3
+          )
+          screen.stroke()
+        },
+        jupiter(screen, self, moons, ring) {
+          screen.move(46 - ring / 3, 33)
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 33))
+          screen.curve(
+            46 - ring / 3,
+            33,
+            64,
+            26 - Math.floor(ring / 40),
+            82 + ring / 3,
+            33
+          )
+          screen.stroke()
+
+          screen.level(Math.floor(self / 10))
+          screen.circle(64, 32, 21)
+          screen.fill()
+
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 20))
+          screen.curve(
+            46 - ring / 3,
+            33,
+            64,
+            39 + Math.floor(ring / 25),
+            82 + ring / 3,
+            33
+          )
+          screen.stroke()
+
+          screen.level(Math.floor(moons / 6.8))
+          screen.circle(36, 24, 2)
+          screen.fill()
+          screen.circle(28, 40, 4)
+          screen.fill()
+          screen.circle(75, 38, 3)
+          screen.fill()
+          screen.circle(98, 40, 1)
+          screen.fill()
+        },
+        saturn(screen, self, mimas, rhea, titan, ring) {
+          screen.move(40 - ring / 50, 33)
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 20))
+          screen.curve(
+            40 - ring / 50,
+            33,
+            64,
+            24 - Math.floor(ring / 25),
+            88 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.level(
+            Math.floor(self / 10) +
+              Math.floor(ring / 33) -
+              Math.floor(mimas / 10)
+          )
+          screen.move(25 - ring / 50, 33)
+          screen.curve(
+            25 - ring / 50,
+            33,
+            64,
+            24 - Math.floor(ring / 25),
+            103 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 33))
+          screen.move(10 - ring / 50, 33)
+          screen.curve(
+            10 - ring / 50,
+            33,
+            64,
+            22 - Math.floor(ring / 25),
+            118 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.move(87 + ring / 53, 36)
+          screen.text_center('. .   .')
+          screen.move(26 - ring / 75, 29)
+          screen.text_center('. ..')
+          screen.move(78 + ring / 65, 32)
+          screen.text_center('.   .')
+          screen.move(32 - ring / 45, 31)
+          screen.text_center('. .')
+
+          screen.level(Math.floor(self / 10))
+          screen.circle(64, 32, 17)
+          screen.fill()
+
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 33) + 2)
+          screen.curve(
+            40 - ring / 50,
+            33,
+            64,
+            39 + Math.floor(ring / 15),
+            88 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.level(
+            Math.floor(self / 10) +
+              Math.floor(ring / 33) +
+              2 -
+              Math.floor(mimas / 10)
+          )
+          screen.curve(
+            25 - ring / 50,
+            33,
+            64,
+            45 + Math.floor(ring / 15),
+            103 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.level(Math.floor(mimas / 10))
+          screen.circle(25, 33, 3)
+          screen.fill()
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 33) + 2)
+          screen.curve(
+            10 - ring / 50,
+            33,
+            64,
+            52 + Math.floor(ring / 15),
+            118 + ring / 50,
+            33
+          )
+          screen.stroke()
+          screen.move(50 - ring / 33, 33)
+          screen.text_center('. .   .')
+          screen.move(53 - ring / 81, 38)
+          screen.text_center('. ..')
+          screen.move(69 + ring / 68, 36)
+          screen.text_center('.   .')
+          screen.move(75 + ring / 43, 35)
+          screen.text_center('. .')
+
+          screen.level(Math.floor(titan / 10))
+          screen.circle(82, 18, 2)
+          screen.fill()
+
+          screen.level(Math.floor(rhea / 12.5))
+          screen.circle(84, 50, 4)
+          screen.fill()
+          screen.level(Math.floor(rhea / 10))
+          screen.curve(78, 47, 83, 51, 90, 53)
+          screen.stroke()
+        },
+        uranus(screen, self, titania, oberon, ring) {
+          screen.move(64, 5)
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 50))
+          screen.curve(64, 5, 64 - Math.floor(ring / 5), 32, 64, 59)
+          screen.stroke()
+
+          screen.level(Math.floor(self / 10))
+          screen.circle(64, 32, 13)
+          screen.fill()
+
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 33) + 2)
+          screen.curve(64, 5, 64 + Math.floor(ring / 5), 32, 64, 59)
+          screen.stroke()
+
+          screen.level(Math.floor(titania / 10))
+          screen.circle(38, 47 + titania / 42, 5)
+          screen.fill()
+
+          screen.level(Math.floor(oberon / 10))
+          screen.circle(86, 25 - oberon / 33, 3)
+          screen.fill()
+        },
+        neptune(screen, self, triton, nereid, pluto, orcus, ring) {
+          screen.move(20, 33)
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 20))
+          screen.curve(20, 33, 64, 25, 108, 32)
+          screen.stroke()
+
+          screen.move(64, 32)
+          screen.level(Math.floor(triton / 10))
+          screen.circle(64, 32, 15)
+          screen.level(Math.floor(self / 10))
+          screen.circle(64, 32, 13)
+          screen.fill()
+
+          screen.level(Math.floor(triton / 10))
+          screen.circle(88, 38 - triton / 25, 5)
+          screen.fill()
+
+          screen.level(Math.floor(nereid / 10))
+          screen.circle(35 - nereid / 10, 28, 2)
+          screen.fill()
+
+          screen.level(Math.floor(self / 10) + Math.floor(ring / 20))
+          screen.curve(20, 33, 64, 40, 108, 32)
+          screen.stroke()
+
+          screen.level(Math.floor(pluto / 10))
+          screen.circle(12, 32, 3)
+          screen.fill()
+
+          screen.level(Math.floor(orcus / 10))
+          screen.circle(116, 32, 3)
+          screen.fill()
+        },
+        planetx(screen, self) {
+          screen.level(10 + Math.floor(self / 20))
+          screen.circle(74, 41, 1)
+          screen.fill()
+
+          screen.level(8 + Math.floor(self / 20))
+          screen.circle(64, 32, 15)
+          screen.stroke()
+          screen.level(3 + Math.floor(self / 20))
+          screen.circle(64, 32, 14)
+          screen.stroke()
+          screen.level(Math.floor(self / 20))
+          screen.circle(64, 32, 13)
+          screen.stroke()
+        },
+      }
+
+      // 8 px masks from norns/resources/norns.ttf, rasterized with Cairo.
+      // Each entry holds the advance, left bearing, width, and pixel rows.
+      const oledGlyphs = {
+        ' ': [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        A: [5, 0, 4, 0, 0, 0, 6, 9, 9, 15, 9, 0, 0],
+        B: [5, 0, 4, 0, 0, 0, 7, 9, 7, 9, 7, 0, 0],
+        C: [4, 0, 3, 0, 0, 0, 6, 1, 1, 1, 6, 0, 0],
+        D: [5, 0, 4, 0, 0, 0, 7, 9, 9, 9, 7, 0, 0],
+        E: [4, 0, 3, 0, 0, 0, 7, 1, 7, 1, 7, 0, 0],
+        F: [4, 0, 3, 0, 0, 0, 7, 1, 7, 1, 1, 0, 0],
+        G: [5, 0, 4, 0, 0, 0, 14, 1, 13, 9, 14, 0, 0],
+        H: [5, 0, 4, 0, 0, 0, 9, 9, 15, 9, 9, 0, 0],
+        I: [4, 0, 3, 0, 0, 0, 7, 2, 2, 2, 7, 0, 0],
+        J: [5, 0, 4, 0, 0, 0, 12, 8, 8, 9, 6, 0, 0],
+        K: [5, 0, 4, 0, 0, 0, 9, 5, 3, 5, 9, 0, 0],
+        L: [4, 0, 3, 0, 0, 0, 1, 1, 1, 1, 7, 0, 0],
+        M: [6, 0, 5, 0, 0, 0, 17, 27, 21, 17, 17, 0, 0],
+        N: [5, 0, 4, 0, 0, 0, 9, 11, 13, 9, 9, 0, 0],
+        O: [5, 0, 4, 0, 0, 0, 6, 9, 9, 9, 6, 0, 0],
+        P: [5, 0, 4, 0, 0, 0, 7, 9, 9, 7, 1, 0, 0],
+        Q: [5, 0, 4, 0, 0, 0, 6, 9, 9, 9, 6, 8, 0],
+        R: [5, 0, 4, 0, 0, 0, 7, 9, 9, 7, 9, 0, 0],
+        S: [5, 0, 4, 0, 0, 0, 14, 1, 6, 8, 7, 0, 0],
+        T: [4, 0, 3, 0, 0, 0, 7, 2, 2, 2, 2, 0, 0],
+        U: [5, 0, 4, 0, 0, 0, 9, 9, 9, 9, 6, 0, 0],
+        V: [5, 0, 4, 0, 0, 0, 9, 9, 5, 5, 2, 0, 0],
+        W: [6, 0, 5, 0, 0, 0, 17, 21, 21, 21, 10, 0, 0],
+        X: [5, 0, 4, 0, 0, 0, 9, 9, 6, 9, 9, 0, 0],
+        Y: [5, 0, 4, 0, 0, 0, 9, 9, 14, 8, 6, 0, 0],
+        Z: [4, 0, 3, 0, 0, 0, 7, 4, 2, 1, 7, 0, 0],
+        a: [5, 0, 4, 0, 0, 0, 0, 14, 9, 9, 14, 0, 0],
+        b: [5, 0, 4, 0, 0, 0, 1, 7, 9, 9, 7, 0, 0],
+        c: [4, 0, 3, 0, 0, 0, 0, 6, 1, 1, 6, 0, 0],
+        d: [5, 0, 4, 0, 0, 0, 8, 14, 9, 9, 14, 0, 0],
+        e: [5, 0, 4, 0, 0, 0, 0, 6, 13, 3, 6, 0, 0],
+        f: [4, 0, 3, 0, 0, 0, 4, 2, 7, 2, 2, 0, 0],
+        g: [5, 0, 4, 0, 0, 0, 0, 14, 9, 9, 14, 8, 6],
+        h: [5, 0, 4, 0, 0, 0, 1, 7, 9, 9, 9, 0, 0],
+        i: [2, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0],
+        j: [3, 0, 2, 0, 0, 0, 2, 0, 2, 2, 2, 2, 1],
+        k: [5, 0, 4, 0, 0, 0, 1, 9, 5, 7, 9, 0, 0],
+        l: [2, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0],
+        m: [6, 0, 5, 0, 0, 0, 0, 15, 21, 21, 21, 0, 0],
+        n: [5, 0, 4, 0, 0, 0, 0, 7, 9, 9, 9, 0, 0],
+        o: [5, 0, 4, 0, 0, 0, 0, 6, 9, 9, 6, 0, 0],
+        p: [5, 0, 4, 0, 0, 0, 0, 7, 9, 9, 7, 1, 1],
+        q: [5, 0, 4, 0, 0, 0, 0, 14, 9, 9, 14, 8, 8],
+        r: [4, 0, 3, 0, 0, 0, 0, 5, 3, 1, 1, 0, 0],
+        s: [5, 0, 4, 0, 0, 0, 0, 14, 3, 12, 7, 0, 0],
+        t: [4, 0, 3, 0, 0, 0, 2, 7, 2, 2, 4, 0, 0],
+        u: [5, 0, 4, 0, 0, 0, 0, 9, 9, 9, 14, 0, 0],
+        v: [5, 0, 4, 0, 0, 0, 0, 9, 9, 5, 2, 0, 0],
+        w: [6, 0, 5, 0, 0, 0, 0, 21, 21, 10, 10, 0, 0],
+        x: [4, 0, 3, 0, 0, 0, 0, 5, 2, 2, 5, 0, 0],
+        y: [5, 0, 4, 0, 0, 0, 0, 9, 9, 9, 14, 8, 6],
+        z: [5, 0, 4, 0, 0, 0, 0, 15, 4, 2, 15, 0, 0],
+        0: [5, 0, 4, 0, 0, 0, 6, 9, 9, 9, 6, 0, 0],
+        1: [3, 0, 2, 0, 0, 0, 3, 2, 2, 2, 2, 0, 0],
+        2: [5, 0, 4, 0, 0, 0, 7, 8, 6, 1, 15, 0, 0],
+        3: [5, 0, 4, 0, 0, 0, 7, 8, 6, 8, 7, 0, 0],
+        4: [5, 0, 4, 0, 0, 0, 4, 6, 5, 15, 4, 0, 0],
+        5: [5, 0, 4, 0, 0, 0, 15, 1, 7, 8, 7, 0, 0],
+        6: [5, 0, 4, 0, 0, 0, 6, 1, 7, 9, 6, 0, 0],
+        7: [5, 0, 4, 0, 0, 0, 15, 8, 4, 2, 2, 0, 0],
+        8: [5, 0, 4, 0, 0, 0, 6, 9, 6, 9, 6, 0, 0],
+        9: [5, 0, 4, 0, 0, 0, 6, 9, 14, 8, 6, 0, 0],
+        '-': [4, 0, 3, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0],
+        '<': [4, 0, 3, 0, 0, 0, 4, 2, 1, 2, 4, 0, 0],
+        '>': [4, 0, 3, 0, 0, 0, 1, 2, 4, 2, 1, 0, 0],
+        ':': [2, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0],
+        '.': [2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+      }
+
+      const engines = [
+        ['sun', 'Sun', ['TimeFlow']],
+        ['mercury', 'Mercury', ['Primary', 'Vulcan']],
+        ['venus', 'Venus', ['Primary', 'Zoozve']],
+        ['earth', 'Earth', ['Primary', 'Moon', 'Satellites']],
+        ['mars', 'Mars', ['Primary', 'Phobos', 'Deimos']],
+        ['jupiter', 'Jupiter', ['Primary', 'Moons', 'Ring']],
+        ['saturn', 'Saturn', ['Primary', 'Mimas', 'Rhea', 'Titan', 'Ring']],
+        ['uranus', 'Uranus', ['Primary', 'Titania', 'Oberon', 'Ring']],
+        [
+          'neptune',
+          'Neptune',
+          ['Primary', 'Triton', 'Nereid', 'Pluto', 'Orcus', 'Ring'],
+        ],
+        ['planetx', 'PlanetX', ['X']],
+      ]
+      const bank = engines.map(([, , parameters]) =>
+        parameters.map(name => (name === 'Primary' ? 80 : 0))
+      )
+      // A staged Saturn view makes the ring and the indicators easy to review on open.
+      bank[6] = [80, 42, 60, 73, 80]
+      const active = new Set(['saturn'])
+      let engine = 6
+      let parameter = 4
+      let mode = 'load'
+      let recording = false
+
+      const byId = id => document.getElementById(id)
+      const oled = byId('oled')
+      const context = oled.getContext('2d', {
+        alpha: false,
+        willReadFrequently: true,
+      })
+      const zoomed = byId('zoomed-oled')
+      const zoomContext = zoomed.getContext('2d', { alpha: false })
+      const encoders = [...document.querySelectorAll('.encoder')]
+      const dialScales = encoders.map(encoder =>
+        encoder.querySelector('.dial-scale')
+      )
+      const dialSweep = 270
+      const dialStart = -dialSweep / 2
+      const energyRange = byId('energy-range')
+      const k1 = byId('k1')
+      const k2 = byId('k2')
+      const k3 = byId('k3')
+
+      function setLevel(level) {
+        const brightness = clamp(Math.trunc(level), 0, 15) * 17
+        const gray = `rgb(${brightness}, ${brightness}, ${brightness})`
+        context.fillStyle = gray
+        context.strokeStyle = gray
+      }
+
+      // Cairo's center and right alignment use the width of the ink.
+      function drawText(text, x, baseline, align = 'center') {
+        const glyphs = [...String(text)].map(letter => oledGlyphs[letter])
+        let advance = 0
+        let left = Infinity
+        let right = -Infinity
+        for (const [step, bearing, width] of glyphs) {
+          if (width) {
+            left = Math.min(left, advance + bearing)
+            right = Math.max(right, advance + bearing + width)
+          }
+          advance += step
+        }
+        const width = Number.isFinite(left) ? right - left : 0
+        let origin = Math.round(x - width / (align === 'right' ? 1 : 2))
+        for (const [step, bearing, columns, ...rows] of glyphs) {
+          for (const [row, bits] of rows.entries()) {
+            for (let column = 0; column < columns; column++) {
+              if (bits & (1 << column)) {
+                context.fillRect(
+                  origin + bearing + column,
+                  Math.round(baseline) - 8 + row,
+                  1,
+                  1
+                )
+              }
+            }
+          }
+          origin += step
+        }
+        return origin
+      }
+
+      function drawPlanet(id) {
+        let x
+        let y
+        context.beginPath()
+        figures[id](
+          {
+            level: setLevel,
+            move(nextX, nextY) {
+              x = nextX
+              y = nextY
+              context.moveTo(x, y)
+            },
+            circle(cx, cy, radius) {
+              context.arc(cx, cy, radius, 0, 2 * Math.PI)
+            },
+            curve(firstX, firstY, secondX, secondY, endX, endY) {
+              context.bezierCurveTo(
+                firstX,
+                firstY,
+                secondX,
+                secondY,
+                endX,
+                endY
+              )
+            },
+            fill() {
+              context.fill()
+              context.beginPath()
+            },
+            stroke() {
+              context.stroke()
+              context.beginPath()
+            },
+            text_center(text) {
+              context.moveTo(drawText(text, x, y), y)
+            },
+          },
+          ...bank[engine]
+        )
+      }
+
+      function selectablePowerDot(index, count) {
+        // The original counts back from the right, with up to three dots per row.
+        return index < 3 ? Math.min(count, 3) - index : count - (index - 3)
+      }
+
+      function paintScreen() {
+        const [id, name, parameters] = engines[engine]
+        const power = bank[engine][parameter]
+        const isLayer = engine > 0 && engine < engines.length - 1
+        const isPlaying = active.has(id)
+
+        context.fillStyle = '#000'
+        context.fillRect(0, 0, 128, 64)
+        context.lineWidth = 1
+        setLevel(2)
+        drawText('Nameless', 22, 10)
+        drawText('Nightmare', 22, 18)
+        drawText('< Engine >', 104, 10)
+        context.fillRect(108, 23, 11, 1)
+
+        setLevel(12)
+        drawText(name, 104, 18)
+        context.fillRect(108 + engine, 23, 2, 1)
+
+        const litDot = selectablePowerDot(parameter, parameters.length)
+        for (let dot = 1; dot <= parameters.length; dot++) {
+          setLevel(dot === litDot ? 12 : 2)
+          const upper = dot > 3
+          context.fillRect(
+            121 - (upper ? dot - 3 : dot) * 4,
+            upper ? 47 : 51,
+            2,
+            2
+          )
+        }
+        for (let dot = 1; dot <= 3; dot++) {
+          setLevel(dot <= active.size ? 12 : 2)
+          context.fillRect(20 + dot * 4, 51, 2, 2)
+        }
+
+        setLevel(12)
+        drawText('File', 8, 54)
+        setLevel(mode === 'load' || recording ? 12 : 4)
+        drawText(mode, 8, 62)
+        if (isLayer) {
+          setLevel(isPlaying ? 12 : 4)
+          drawText('Sense', 34, 62)
+        }
+        setLevel(12)
+        drawText(power, 118, 62)
+        drawText(parameters[parameter] + ' :', 109, 62, 'right')
+        drawPlanet(id)
+
+        // Snap the anti-aliased edges of the Lua shapes to the panel's gray steps.
+        const image = context.getImageData(0, 0, 128, 64)
+        for (let pixel = 0; pixel < image.data.length; pixel += 4) {
+          const gray = Math.round(image.data[pixel] / 17) * 17
+          image.data[pixel] = gray
+          image.data[pixel + 1] = gray
+          image.data[pixel + 2] = gray
+        }
+        context.putImageData(image, 0, 0)
+        zoomContext.drawImage(oled, 0, 0)
+
+        const summary = `Nameless Nightmare，${name}，${parameters[parameter]} ${power}，${recording ? '录音中' : mode === 'rec' ? '录音待机' : '载样模式'}`
+        oled.setAttribute('aria-label', summary)
+        zoomed.setAttribute('aria-label', summary)
+        k1.setAttribute('aria-pressed', String(mode === 'rec'))
+        k2.setAttribute(
+          'aria-label',
+          mode === 'rec' ? 'K2 按住录音' : 'K2 载入示例样本'
+        )
+        k2.toggleAttribute('data-holding', recording)
+        k3.setAttribute('aria-pressed', String(isPlaying))
+        k3.setAttribute('aria-disabled', String(!isLayer || recording))
+
+        const controls = [
+          [0, engines.length - 1, engine, name],
+          [0, parameters.length - 1, parameter, parameters[parameter]],
+          [isLayer ? 0 : -100, 100, power, String(power)],
+        ]
+        for (const [index, [min, max, value, label]] of controls.entries()) {
+          paintEncoder(index, min, max, value, label)
+        }
+      }
+
+      function paintEncoder(index, min, max, value, label) {
+        const encoder = encoders[index]
+        const scale = dialScales[index]
+        const span = max - min
+        const position =
+          span === 0 ? dialSweep / 2 : ((value - min) / span) * dialSweep
+        encoder.setAttribute('aria-valuemin', min)
+        encoder.setAttribute('aria-valuemax', max)
+        encoder.setAttribute('aria-valuenow', value)
+        encoder.setAttribute('aria-valuetext', label)
+        encoder.setAttribute('aria-disabled', String(span === 0))
+        encoder.style.setProperty('--angle', `${dialStart + position}deg`)
+
+        if (index < 2) {
+          if (scale.childElementCount !== span + 1) {
+            const marks = Array.from({ length: span + 1 }, (_, step) => {
+              const mark = document.createElement('span')
+              const angle =
+                span === 0 ? 0 : dialStart + (step / span) * dialSweep
+              mark.className = 'dial-mark'
+              mark.style.setProperty('--mark-angle', `${angle}deg`)
+              return mark
+            })
+            scale.replaceChildren(...marks)
+          }
+          for (const [step, mark] of [...scale.children].entries()) {
+            mark.toggleAttribute('data-current', min + step === value)
+          }
+          return
+        }
+
+        const signed = min < 0
+        const origin = signed ? (-min / span) * dialSweep : 0
+        scale.firstElementChild.hidden = !signed
+        scale.firstElementChild.style.setProperty(
+          '--mark-angle',
+          `${dialStart + origin}deg`
+        )
+        scale.style.setProperty(
+          '--fill-start',
+          `${Math.min(origin, position)}deg`
+        )
+        scale.style.setProperty(
+          '--fill-end',
+          `${Math.max(origin, position)}deg`
+        )
+        const rangeText = signed ? `−${-min}…+${max}` : `${min}…${max}`
+        if (energyRange.textContent !== rangeText)
+          energyRange.textContent = rangeText
+      }
+
+      function changeEncoder(index, getNext) {
+        const encoder = encoders[index]
+        const now = Number(encoder.getAttribute('aria-valuenow'))
+        const min = Number(encoder.getAttribute('aria-valuemin'))
+        const max = Number(encoder.getAttribute('aria-valuemax'))
+        const next = clamp(getNext(now, min, max), min, max)
+        if (now === next) return
+        if (index === 0) {
+          engine = next
+          parameter = 0
+        } else if (index === 1) {
+          parameter = next
+        } else {
+          bank[engine][parameter] = next
+        }
+        paintScreen()
+      }
+
+      for (const [index, encoder] of encoders.entries()) {
+        const scale = dialScales[index]
+        const isFixed = () => encoder.getAttribute('aria-disabled') === 'true'
+        let drag
+        let lastWheel = -Infinity
+        encoder.addEventListener('pointerdown', event => {
+          if (event.button !== 0 || drag) return
+          // WebKit can start selecting the page even while the encoder captures the pointer.
+          event.preventDefault()
+          encoder.focus({ preventScroll: true })
+          if (isFixed()) return
+          const width = scale.getBoundingClientRect().width
+          const span =
+            Number(encoder.getAttribute('aria-valuemax')) -
+            Number(encoder.getAttribute('aria-valuemin'))
+          const spacing =
+            index === 2
+              ? clamp(width * 3, 180, 270) / span
+              : clamp(width * 0.24, 12, 22)
+          encoder.setPointerCapture(event.pointerId)
+          drag = {
+            pointer: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            position: event.clientX - event.clientY,
+            spacing,
+            turned: false,
+          }
+        })
+        encoder.addEventListener('pointermove', event => {
+          if (drag?.pointer !== event.pointerId) return
+          if (
+            !drag.turned &&
+            Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4
+          )
+            return
+          drag.turned = true
+          encoder.setAttribute('data-dragging', '')
+          const position = event.clientX - event.clientY
+          const steps = Math.trunc((position - drag.position) / drag.spacing)
+          if (!steps) return
+          drag.position += steps * drag.spacing
+          changeEncoder(index, value => value + steps)
+        })
+        encoder.addEventListener('pointerup', event => {
+          if (drag?.pointer !== event.pointerId || drag.turned) return
+          if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 4)
+            return
+          const { x, y, width, height } = scale.getBoundingClientRect()
+          const radius = width / 2
+          const dx = event.clientX - (x + radius)
+          const dy = event.clientY - (y + height / 2)
+          const distance = Math.hypot(dx, dy)
+          if (distance < radius * 0.7 || distance > radius) return
+          const angle = (Math.atan2(dx, -dy) * 180) / Math.PI
+          if (angle < dialStart || angle > dialStart + dialSweep) return
+          changeEncoder(
+            index,
+            (_, min, max) =>
+              min + Math.round(((angle - dialStart) / dialSweep) * (max - min))
+          )
+        })
+        encoder.addEventListener('lostpointercapture', () => {
+          drag = undefined
+          encoder.removeAttribute('data-dragging')
+        })
+        encoder.addEventListener(
+          'wheel',
+          event => {
+            if (event.ctrlKey || !event.deltaY || isFixed()) return
+            event.preventDefault()
+            if (event.timeStamp - lastWheel < (index === 2 ? 24 : 90)) return
+            lastWheel = event.timeStamp
+            changeEncoder(index, (value, min, max) => {
+              const step =
+                index === 2 ? Math.max(1, Math.round((max - min) / 100)) : 1
+              return value - Math.sign(event.deltaY) * step
+            })
+          },
+          { passive: false }
+        )
+        encoder.addEventListener('keydown', event => {
+          const actions = {
+            ArrowUp: value => value + 1,
+            ArrowRight: value => value + 1,
+            ArrowDown: value => value - 1,
+            ArrowLeft: value => value - 1,
+            Home: (_, min) => min,
+            End: (_, _min, max) => max,
+          }
+          if (isFixed() || !Object.hasOwn(actions, event.key)) return
+          event.preventDefault()
+          changeEncoder(index, actions[event.key])
+        })
+      }
+
+      function startRecording() {
+        if (mode !== 'rec' || recording) return
+        active.clear()
+        recording = true
+        paintScreen()
+      }
+
+      function finishRecording() {
+        if (!recording) return
+        recording = false
+        paintScreen()
+      }
+
+      k1.addEventListener('click', () => {
+        recording = false
+        mode = mode === 'load' ? 'rec' : 'load'
+        paintScreen()
+      })
+      k2.addEventListener('click', () => {
+        if (mode !== 'load') return
+        active.clear()
+        paintScreen()
+      })
+      k2.addEventListener('pointerdown', event => {
+        if (mode !== 'rec' || event.button !== 0 || recording) return
+        k2.setPointerCapture(event.pointerId)
+        startRecording()
+      })
+      for (const event of [
+        'pointerup',
+        'pointercancel',
+        'lostpointercapture',
+        'blur',
+      ]) {
+        k2.addEventListener(event, finishRecording)
+      }
+      k2.addEventListener('keydown', event => {
+        if (mode !== 'rec' || ![' ', 'Enter'].includes(event.key)) return
+        event.preventDefault()
+        startRecording()
+      })
+      k2.addEventListener('keyup', event => {
+        if (mode !== 'rec' || ![' ', 'Enter'].includes(event.key)) return
+        event.preventDefault()
+        finishRecording()
+      })
+      window.addEventListener('blur', finishRecording)
+
+      k3.addEventListener('click', () => {
+        if (k3.getAttribute('aria-disabled') === 'true') return
+        const [id] = engines[engine]
+        if (!active.delete(id)) active.add(id)
+        paintScreen()
+      })
+      byId('zoom').addEventListener('click', () =>
+        byId('zoom-dialog').showModal()
+      )
+
+      paintScreen()
+    </script>
+  </body>
+</html>
