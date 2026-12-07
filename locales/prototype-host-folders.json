@@ -1,0 +1,25 @@
+{
+  "title": "PNDS · Zen 侧栏原型",
+  "host": "池主",
+  "node": "演出 Mac",
+  "pinned": "固定工程",
+  "library": "工程文件夹",
+  "folders": ["上半场", "下半场", "返场备选", "主页", "实用工具"],
+  "projects": [
+    ["Orbital Fugue", "Runes"],
+    ["Splash Ink", "Inarticulate IV"],
+    [],
+    ["Co here-Co hear", "Inarticulate III"],
+    ["Sensor Meter", "Telematic Diagnostics"]
+  ],
+  "empty": "暂无工程",
+  "running": "演奏中",
+  "ready": "待加载",
+  "load": "模拟加载",
+  "add": "新建文件夹",
+  "name": "文件夹名称",
+  "create": "创建",
+  "cancel": "取消",
+  "review": "侧栏交互原型",
+  "reset": "复位"
+}

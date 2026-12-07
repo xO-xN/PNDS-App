@@ -1,0 +1,1639 @@
+<!doctype html>
+<!-- Brutal 配色核对原型。原版保留评审色值，A 读取 App 的主题变量。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Brutal 配色核对 · PNDS</title>
+    <link rel="stylesheet" href="../../src/theme-variables.css" />
+    <style>
+      @font-face {
+        font-family: Archivo;
+        src: url('../../public/fonts/archivo-latin.woff2') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-padding-block-end: 86px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        --review-ink: #201e1c;
+        --review-muted: #625e59;
+        --review-rule: #c6c1b9;
+        margin: 0;
+        color: var(--review-ink);
+        background: #f1f0ec;
+        font: 14px/1.5 var(--pnds-font-ui);
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 3px;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure {
+        margin: 0;
+      }
+      ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .review {
+        max-inline-size: 1512px;
+        margin-inline: auto;
+        padding: clamp(22px, 3.4vw, 48px) clamp(16px, 3.2vw, 48px) 118px;
+      }
+      .review-head {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        gap: 18px 32px;
+        flex-wrap: wrap;
+        padding-block-end: 22px;
+        border-block-end: 1px solid var(--review-rule);
+      }
+      h1 {
+        font:
+          790 clamp(36px, 5vw, 65px)/0.99 Archivo,
+          var(--pnds-font-ui);
+        letter-spacing: -0.05em;
+      }
+      h1 span {
+        display: inline-block;
+        margin-inline-start: 0.22em;
+        font: 670 0.61em/1.1 var(--pnds-font-ui);
+        letter-spacing: -0.06em;
+      }
+      .review-head p {
+        max-inline-size: 55ch;
+        margin-block-start: 13px;
+        color: var(--review-muted);
+      }
+      .review-controls,
+      .segment {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .segment {
+        gap: 0;
+        border: 1px solid var(--review-rule);
+        background: #faf9f6;
+      }
+      .review-controls button {
+        min-block-size: 37px;
+        padding-inline: 12px;
+        border: 0;
+        background: transparent;
+        font-weight: 620;
+      }
+      .review-controls button + button {
+        border-inline-start: 1px solid var(--review-rule);
+      }
+      .review-controls button[aria-pressed='true'] {
+        color: #fffdf7;
+        background: var(--review-ink);
+      }
+      .review-controls button:hover:not([aria-pressed='true']):not(:disabled) {
+        background: #e8e5df;
+      }
+      .review-controls button:focus-visible,
+      .picker button:focus-visible {
+        outline-color: #57452c;
+        outline-offset: 2px;
+        z-index: 1;
+      }
+      #compare {
+        border: 1px solid var(--review-rule);
+        min-block-size: 39px;
+      }
+      #compare:disabled {
+        opacity: 0.5;
+      }
+      .specimens {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 25px;
+        margin-block: 20px 25px;
+      }
+      @media (min-width: 1000px) {
+        .specimens[data-compare] {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      .specimen {
+        min-inline-size: 0;
+      }
+      .specimen figcaption {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+        margin-block-end: 9px;
+      }
+      figcaption strong {
+        font-size: 15px;
+      }
+      figcaption span {
+        color: var(--review-muted);
+        font-size: 12px;
+      }
+      .window {
+        container-type: inline-size;
+        color: var(--pnds-text);
+        background: var(--pnds-performance-workspace);
+        border: 1px solid var(--pnds-border);
+        box-shadow: 4px 4px 0 var(--pnds-border);
+        font: 12px/1.4 var(--pnds-font-ui);
+      }
+      .window,
+      .choice {
+        --nav: var(--pnds-performance-nav);
+        --bar: var(--pnds-desktop-bar);
+        --top: var(--pnds-creation-shell);
+        --tools: var(--pnds-creation-toolbar);
+        --paper: var(--pnds-performance-workspace);
+        --aux: var(--pnds-creation-aux);
+        --gutter: var(--pnds-creation-inset);
+        --folder: var(--pnds-performance-inset);
+        --card: var(--pnds-performance-raised);
+        --selection: var(--pnds-selection);
+        --accent: var(--pnds-accent);
+        --accent-ink: var(--pnds-accent-text);
+        --action-ink: var(--pnds-desktop-glass-ink);
+        --neutral: var(--pnds-desktop-glass-neutral);
+        --load: var(--pnds-desktop-glass-action);
+        --start: var(--pnds-desktop-glass-action);
+        --start-hover: var(--pnds-desktop-glass-action-hover);
+        --chrome-ink: var(--pnds-text);
+        --chrome-muted: var(--pnds-text-secondary);
+        --nav-issue: var(--pnds-danger);
+        --light-focus: var(--accent-ink);
+        --chrome-focus: var(--pnds-desktop-control-line);
+        --nav-system: var(--pnds-file-system);
+        --nav-pages: var(--pnds-file-pages);
+        --nav-audio: var(--pnds-file-audio);
+        --nav-modules: var(--pnds-file-modules);
+        --line: var(--pnds-performance-line);
+        --nav-control-line: var(--line);
+        --hair: var(--pnds-creation-hair);
+      }
+      [data-variant='current'] {
+        --nav: #f3d77a;
+        --bar: #f2d787;
+        --top: #e8c95f;
+        --tools: #f8ebbb;
+        --aux: #ebe6d6;
+        --gutter: #f4edd7;
+        --folder: #f4edd7;
+        --selection: #ffedb3;
+        --neutral: #fff3c9;
+        --load: var(--neutral);
+        --start: #edc158;
+        --start-hover: #e6b33f;
+        --hair: #d7cda9;
+      }
+      [data-variant='B'] {
+        --nav: #28261f;
+        --bar: #1c1b17;
+        --top: #1c1b17;
+        --tools: #eae6d7;
+        --aux: #e3dfd1;
+        --gutter: #f0eee1;
+        --folder: #3a382b;
+        --selection: #f8e935;
+        --accent: #f8e935;
+        --accent-ink: #534800;
+        --neutral: #fffdf6;
+        --load: #f8e935;
+        --start: #f8e935;
+        --start-hover: #fff265;
+        --chrome-ink: #fffdf6;
+        --chrome-muted: #d6d0be;
+        --nav-issue: #ff9a9e;
+        --chrome-focus: #f8e935;
+        --nav-system: #bcd59a;
+        --nav-pages: #a9c8ff;
+        --nav-audio: #f6d58b;
+        --nav-modules: #e6b3ef;
+        --nav-control-line: #8b8470;
+        --hair: #bab5a3;
+      }
+      [data-variant='C'] {
+        --nav: #ff814f;
+        --bar: #f66834;
+        --top: #f66834;
+        --tools: #ffc4a0;
+        --aux: #f5ddd0;
+        --gutter: #fbe7d7;
+        --folder: #ffe6cf;
+        --selection: #ffdf72;
+        --accent: #ff6b31;
+        --accent-ink: #86290d;
+        --neutral: #fff0da;
+        --load: #ffdd70;
+        --start: #ffdd70;
+        --start-hover: #ffd04e;
+        --chrome-muted: #2d2117;
+        --nav-issue: #6d1427;
+        --nav-system: #153526;
+        --nav-pages: #1b285c;
+        --nav-audio: #422704;
+        --nav-modules: #48244f;
+        --hair: #cb9c84;
+      }
+      .window[data-scene='creation'] {
+        --reading-paper: var(--pnds-creation-workspace);
+      }
+      .window:not([data-scene='creation']) {
+        --reading-paper: var(--paper);
+      }
+      .window[data-variant='A'][data-scene='creation'] {
+        --nav: var(--pnds-creation-nav);
+        --line: var(--pnds-creation-line);
+      }
+      .sample {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        block-size: clamp(354px, 37vw, 506px);
+        background: var(--reading-paper);
+        overflow: hidden;
+      }
+      .specimens[data-compare] .sample {
+        block-size: 414px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-inline-size: 0;
+      }
+      .clip {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-inline-size: 0;
+      }
+      .spacer {
+        flex: 1;
+      }
+      .muted {
+        color: var(--pnds-text-secondary);
+      }
+      .chrome {
+        color: var(--chrome-ink);
+      }
+      .chrome .muted {
+        color: var(--chrome-muted);
+      }
+      .traffic {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        block-size: 30px;
+      }
+      .traffic i {
+        inline-size: 11px;
+        block-size: 11px;
+        border: 1px solid rgb(0 0 0 / 16%);
+        border-radius: 50% !important;
+      }
+      .traffic i:nth-child(1) {
+        background: #ff5f57;
+      }
+      .traffic i:nth-child(2) {
+        background: #febc2e;
+      }
+      .traffic i:nth-child(3) {
+        background: #28c840;
+      }
+      .folder-icon {
+        position: relative;
+        flex: 0 0 13px;
+        block-size: 9px;
+        border: 1px solid currentColor;
+      }
+      .folder-icon::before {
+        position: absolute;
+        inset: -3px auto auto -1px;
+        inline-size: 6px;
+        block-size: 3px;
+        border: 1px solid currentColor;
+        border-block-end: 0;
+        content: '';
+      }
+      .file-icon {
+        flex: 0 0 10px;
+        block-size: 12px;
+        border: 1px solid currentColor;
+        background: linear-gradient(currentColor, currentColor) center / 4px 1px
+          no-repeat;
+      }
+      .performance {
+        flex: 1;
+        min-block-size: 0;
+        display: grid;
+        grid-template-columns: minmax(127px, min(31%, 344px)) minmax(0, 1fr);
+      }
+      .performance-nav {
+        display: flex;
+        flex-direction: column;
+        margin: 12px;
+        padding: 5px 10px 10px;
+        min-inline-size: 0;
+        background: var(--nav);
+        border: 1px solid var(--line);
+      }
+      .performance-nav .traffic {
+        margin-inline-start: 3px;
+      }
+      .host {
+        gap: 5px;
+        margin: 8px 3px 14px;
+        font-size: clamp(11px, 2.15cqw, 17px);
+      }
+      .folder-field,
+      .file-search {
+        gap: 7px;
+        padding: 6px 8px;
+        min-block-size: 28px;
+        background: var(--folder);
+        border: 1px solid var(--nav-control-line);
+      }
+      .projects {
+        margin-block: 12px;
+      }
+      .project {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-block-size: 39px;
+        padding: 5px 7px;
+        border: 1px solid transparent;
+      }
+      .project small {
+        min-inline-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .project.selected {
+        color: var(--pnds-project-selection-foreground);
+        background: var(--card);
+        border-color: var(--line);
+        box-shadow: 3px 3px 0 var(--pnds-text);
+        transform: translateY(-2px);
+        font-weight: 650;
+      }
+      .project.selected .muted {
+        color: var(--pnds-text-secondary);
+      }
+      .issue {
+        flex: none;
+        display: grid;
+        place-items: center;
+        inline-size: 13px;
+        block-size: 13px;
+        border: 1px solid currentColor;
+        color: var(--nav-issue);
+        font: 700 10px/1 var(--pnds-font-ui);
+      }
+      .nav-footer {
+        justify-content: space-between;
+        margin-block-start: auto;
+        padding-block-start: 9px;
+        border-block-start: 1px solid
+          color-mix(in srgb, currentColor 52%, transparent);
+        font-size: 11px;
+      }
+      .reading {
+        align-self: center;
+        padding: 22px clamp(16px, 4cqw, 60px);
+      }
+      .cover-meta {
+        display: flex;
+        align-items: center;
+        gap: clamp(10px, 3.2cqw, 36px);
+        margin-block-end: clamp(17px, 4cqw, 34px);
+      }
+      .cover-meta img {
+        display: block;
+        flex: none;
+        inline-size: clamp(69px, 15.3cqw, 190px);
+        block-size: auto;
+        aspect-ratio: 1;
+        object-fit: cover;
+        background: #000;
+      }
+      .reading h2 {
+        font:
+          760 clamp(22px, 4.35cqw, 51px)/1.02 Archivo,
+          var(--pnds-font-ui);
+        letter-spacing: -0.045em;
+        overflow-wrap: anywhere;
+      }
+      .composer {
+        margin-block-start: 7px;
+        font-size: 11px;
+      }
+      .reading h3 {
+        margin-block-end: 6px;
+        font-size: 14px;
+      }
+      .reading p {
+        max-inline-size: 43ch;
+        line-height: 1.65;
+      }
+      .reading-rule {
+        margin-block-end: 10px;
+        border-block-start: 1px solid var(--hair);
+      }
+      .readme-link {
+        display: inline-block;
+        margin-block-start: 15px;
+        color: var(--accent-ink);
+        font-weight: 660;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .transport {
+        flex: none;
+        block-size: 50px;
+        padding-inline: 10px;
+        background: var(--bar);
+        border-block-start: 1px solid var(--line);
+        gap: clamp(6px, 1.5cqw, 16px);
+      }
+      .app-button,
+      .settings-button {
+        min-block-size: 28px;
+        border: 1px solid var(--pnds-border);
+        padding: 5px 8px;
+        background: var(--neutral);
+        color: var(--action-ink);
+        font-size: 11px;
+        font-weight: 650;
+      }
+      .transport .app-button {
+        display: grid;
+        place-items: center;
+        inline-size: min(144px, 25%);
+        min-block-size: 30px;
+        white-space: nowrap;
+      }
+      .app-button.load {
+        background: var(--load);
+      }
+      .app-button.start {
+        background: var(--start);
+      }
+      .app-button.start:hover {
+        background: var(--start-hover);
+      }
+      .bar-meta {
+        font-size: 11px;
+      }
+      .settings-button {
+        display: grid;
+        place-items: center;
+        inline-size: 28px;
+        padding: 0;
+        border-color: transparent;
+        color: var(--chrome-ink);
+        background: transparent;
+        font-size: 17px;
+      }
+      .settings-button:hover,
+      .settings-button[aria-pressed='true'] {
+        background: color-mix(in srgb, currentColor 12%, transparent);
+      }
+      .transport :focus-visible {
+        outline-color: var(--chrome-focus);
+      }
+      .creator-top {
+        flex: none;
+        min-block-size: 32px;
+        padding-inline: 12px;
+        background: var(--top);
+        border-block-end: 1px solid var(--line);
+      }
+      .creator-top .traffic {
+        margin-inline-end: 8px;
+      }
+      .creator {
+        flex: 1;
+        display: grid;
+        min-block-size: 0;
+        grid-template-columns: minmax(110px, min(23%, 226px)) minmax(0, 1fr) 27%;
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .creator-nav {
+        display: flex;
+        flex-direction: column;
+        min-inline-size: 0;
+        background: var(--nav);
+        border-inline-end: 1px solid var(--line);
+        overflow: hidden;
+      }
+      .creator-nav h3 {
+        padding: 9px;
+        font-size: 12px;
+      }
+      .file-search {
+        background: var(--gutter);
+        margin-inline: 6px;
+        font-size: 11px;
+      }
+      .files {
+        margin-block-start: 8px;
+      }
+      .files li {
+        min-block-size: 25px;
+        padding-inline: 9px;
+      }
+      .files .nested {
+        padding-inline-start: 19px;
+      }
+      .files .chosen {
+        color: var(--pnds-text);
+        background: var(--selection);
+        border-block: 1px solid var(--line);
+        font-weight: 650;
+      }
+      .files .chosen .file-icon {
+        color: var(--pnds-file-pages);
+      }
+      .system {
+        color: var(--nav-system);
+      }
+      .pages {
+        color: var(--nav-pages);
+      }
+      .audio {
+        color: var(--nav-audio);
+      }
+      .modules {
+        color: var(--nav-modules);
+      }
+      .resources {
+        margin-block-start: auto;
+        padding: 8px 9px 12px;
+        border-block-start: 1px solid
+          color-mix(in srgb, currentColor 52%, transparent);
+        font-size: 11px;
+      }
+      .resources p {
+        margin-block-start: 6px;
+      }
+      .editor {
+        display: flex;
+        flex-direction: column;
+        min-inline-size: 0;
+        min-block-size: 0;
+      }
+      .editor-tabs,
+      .editor-meta,
+      .test-title {
+        background: var(--tools);
+        border-block-end: 1px solid var(--line);
+      }
+      .editor-tabs {
+        display: flex;
+        align-items: stretch;
+        min-block-size: 35px;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .editor-tabs span {
+        display: grid;
+        align-items: center;
+        padding-inline: 9px;
+      }
+      .editor-tabs .current-tab {
+        border-inline: 1px solid var(--line);
+        background: var(--reading-paper);
+        font-weight: 650;
+      }
+      .path {
+        padding: 7px 9px;
+        border-block-end: 1px solid var(--hair);
+      }
+      .code {
+        flex: 1;
+        position: relative;
+        min-block-size: 0;
+        margin: 0;
+        padding: 8px 0;
+        overflow: auto;
+        scrollbar-width: thin;
+        font-size: clamp(10px, 1.49cqw, 13px);
+        line-height: 1.75;
+        counter-reset: line-number;
+        background: linear-gradient(
+          to right,
+          var(--gutter) 27px,
+          var(--hair) 27px 28px,
+          transparent 28px
+        );
+        list-style: none;
+      }
+      .code li {
+        display: flex;
+        min-inline-size: max-content;
+        white-space: pre;
+        counter-increment: line-number;
+      }
+      .code li::before {
+        content: counter(line-number);
+        inline-size: 28px;
+        flex: none;
+        padding-inline-end: 7px;
+        text-align: end;
+        color: var(--pnds-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+      .code code {
+        padding-inline: 7px 12px;
+      }
+      .code .current-line {
+        background: color-mix(in srgb, var(--selection) 35%, transparent);
+      }
+      .code .selection {
+        background: var(--selection);
+      }
+      .keyword {
+        color: var(--pnds-syntax-keyword);
+      }
+      .string {
+        color: var(--pnds-syntax-string);
+      }
+      .number {
+        color: var(--pnds-syntax-number);
+      }
+      .call {
+        color: var(--pnds-syntax-function);
+      }
+      .comment {
+        color: var(--pnds-syntax-comment);
+        font-style: italic;
+      }
+      .editor-meta {
+        flex: none;
+        justify-content: space-between;
+        padding: 5px 8px;
+        border-block-start: 1px solid var(--line);
+        font-size: 11px;
+      }
+      .success {
+        color: var(--pnds-success);
+      }
+      .test-pane {
+        display: flex;
+        flex-direction: column;
+        min-inline-size: 0;
+        border-inline-start: 1px solid var(--line);
+        background: var(--aux);
+      }
+      .test-title {
+        padding: 8px;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+      .test-idle {
+        display: grid;
+        place-items: center;
+        flex: 1;
+        padding: 8px;
+        text-align: center;
+        font-size: 11px;
+      }
+      .performers {
+        min-block-size: 64px;
+        padding: 9px;
+        border-block-start: 1px solid var(--line);
+        background: var(--tools);
+      }
+      .performers p {
+        margin-block-start: 7px;
+        font-size: 11px;
+      }
+      .settings-sample {
+        position: absolute;
+        inset: 15px max(12px, 6%) 62px;
+        display: flex;
+        flex-direction: column;
+        max-inline-size: 866px;
+        margin-inline: auto;
+        border: 2px solid var(--pnds-border);
+        background: var(--pnds-card);
+        box-shadow: 5px 5px 0 var(--pnds-border);
+      }
+      .settings-title {
+        flex: none;
+        min-block-size: 36px;
+        padding-inline: 11px 5px;
+        border-block-end: 1px solid var(--pnds-border);
+        justify-content: space-between;
+        font-size: 13px;
+      }
+      .settings-title .settings-button {
+        color: var(--pnds-text);
+      }
+      .settings-body {
+        flex: 1;
+        display: grid;
+        min-block-size: 0;
+        grid-template-columns: minmax(63px, min(26%, 176px)) minmax(0, 1fr);
+      }
+      .settings-nav {
+        padding: 8px 6px;
+        border-inline-end: 1px solid var(--pnds-border);
+        background: color-mix(in srgb, var(--pnds-pill) 48%, var(--pnds-card));
+      }
+      .settings-nav li {
+        padding: 6px;
+      }
+      .settings-nav li[aria-current='page'] {
+        color: var(--accent-ink);
+        background: var(--selection);
+        font-weight: 650;
+      }
+      .settings-content {
+        padding: 12px;
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .settings-content h3 {
+        font-size: 14px;
+      }
+      .settings-group {
+        margin-block: 8px;
+        border: 1px solid var(--pnds-border);
+        background: color-mix(in srgb, var(--pnds-pill) 45%, var(--pnds-card));
+        padding: 9px;
+      }
+      .field {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 4px 8px;
+        padding: 6px 0;
+      }
+      .field :is(select, input) {
+        min-inline-size: 0;
+        max-inline-size: 100%;
+        min-block-size: 25px;
+        padding-inline: 5px;
+        border: 1px solid var(--pnds-input);
+        background: var(--pnds-card);
+        font-size: 11px;
+      }
+      .field input {
+        inline-size: 136px;
+      }
+      .field select {
+        appearance: none;
+        padding-inline-end: 20px;
+        background:
+          linear-gradient(45deg, transparent 50%, currentColor 50%) right 8px
+            center / 4px 4px no-repeat,
+          linear-gradient(135deg, currentColor 50%, transparent 50%) right 4px
+            center / 4px 4px no-repeat,
+          var(--pnds-card);
+      }
+      .field input[aria-invalid='true'] {
+        border-color: var(--pnds-danger);
+      }
+      .field :is(select, input):focus {
+        outline: 2px solid var(--light-focus);
+        outline-offset: 2px;
+      }
+      .state-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px 11px;
+      }
+      .warning {
+        color: var(--pnds-warning-text);
+      }
+      .danger {
+        color: var(--pnds-danger);
+      }
+      .settings-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-block-start: 9px;
+      }
+      .settings-actions .app-button[disabled] {
+        opacity: 0.42;
+      }
+      .app-button.primary {
+        background: var(--accent);
+        color: var(--pnds-accent-foreground);
+      }
+      .app-button.destructive {
+        background: var(--pnds-danger);
+        color: var(--pnds-danger-foreground);
+      }
+
+      .swatches {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 4px;
+        margin-block-start: 13px;
+      }
+      .swatch {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 3px 7px;
+        font-size: 11px;
+      }
+      .swatch i {
+        inline-size: 13px;
+        block-size: 13px;
+        flex: none;
+        border: 1px solid #201e1c42;
+      }
+      .swatch code {
+        font-size: 10px;
+        color: var(--review-muted);
+      }
+      .audit {
+        border-block: 1px solid var(--review-rule);
+      }
+      .audit summary {
+        width: fit-content;
+        padding: 10px 4px;
+        cursor: pointer;
+        font-weight: 650;
+      }
+      .audit table {
+        border-collapse: collapse;
+        width: 100%;
+        max-width: 760px;
+        font-size: 12px;
+      }
+      .audit :is(th, td) {
+        border-block-end: 1px solid var(--review-rule);
+        padding: 6px 5px;
+        text-align: start;
+      }
+      .audit tbody th {
+        font-weight: 500;
+      }
+      .audit td {
+        font-variant-numeric: tabular-nums;
+      }
+      .audit p {
+        margin-block: 9px;
+        color: var(--review-muted);
+        font-size: 12px;
+      }
+      .picker {
+        position: fixed;
+        z-index: 5;
+        inset-block-end: max(12px, env(safe-area-inset-bottom));
+        inset-inline-start: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: stretch;
+        gap: 4px;
+        max-inline-size: calc(100% - 24px);
+        padding: 4px;
+        background: #faf9f6;
+        border: 1px solid var(--review-ink);
+        box-shadow: 4px 4px 0 #201e1c33;
+      }
+      .picker button {
+        position: relative;
+        border: 1px solid transparent;
+        background: transparent;
+      }
+      .picker .step {
+        inline-size: 30px;
+        padding: 0;
+        color: var(--review-ink);
+        font-size: 21px;
+      }
+      .picker .choice {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 5px;
+        min-inline-size: 74px;
+        padding: 5px 8px;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 640;
+      }
+      .picker button:hover {
+        background: #eeeae1;
+      }
+      .picker .choice[aria-pressed='true'] {
+        border-color: var(--review-ink);
+        background: #e8e3da;
+      }
+      .mini-palette {
+        display: grid;
+        grid-template-columns: 2fr 1.4fr 1fr;
+        block-size: 6px;
+        inline-size: 100%;
+      }
+      .mini-palette i:nth-child(1) {
+        background: var(--nav);
+      }
+      .mini-palette i:nth-child(2) {
+        background: var(--bar);
+      }
+      .mini-palette i:nth-child(3) {
+        background: var(--load);
+      }
+      @container (max-width: 650px) {
+        .performance-nav {
+          margin: 8px;
+          padding-inline: 7px;
+        }
+        .creator {
+          grid-template-columns: minmax(104px, 24%) minmax(0, 1fr) 24%;
+        }
+        .editor-tabs span {
+          padding-inline: 6px;
+        }
+      }
+      @container (max-width: 450px) {
+        .sample,
+        .specimens[data-compare] .sample {
+          block-size: 375px;
+        }
+        .window[data-scene='settings'] .sample {
+          block-size: 448px;
+        }
+        .performance-nav {
+          margin: 6px;
+          padding-inline: 6px;
+        }
+        .project {
+          padding-inline: 4px;
+          gap: 4px;
+        }
+        .cover-meta {
+          align-items: start;
+          flex-direction: column;
+        }
+        .reading {
+          padding-inline: 12px;
+        }
+        .transport {
+          padding-inline: 6px;
+        }
+        .transport .bar-extra,
+        .creator-top .branch {
+          display: none;
+        }
+        .creator {
+          grid-template-columns: minmax(100px, 28%) minmax(0, 1fr);
+        }
+        .test-pane {
+          display: none;
+        }
+      }
+      @media (max-width: 560px) {
+        .swatch {
+          flex-direction: column;
+          align-items: start;
+        }
+        .picker {
+          gap: 2px;
+        }
+        .picker .step {
+          inline-size: 22px;
+        }
+        .picker .choice {
+          min-inline-size: 57px;
+          padding-inline: 5px;
+          font-size: 11px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="review">
+      <header class="review-head">
+        <div>
+          <h1>Brutal <span>配色核对</span></h1>
+          <p>A 的侧栏和底栏共用金黄。可在同一套界面里回看原版与其他方案。</p>
+        </div>
+        <div class="review-controls">
+          <div class="segment" role="group" aria-label="预览界面">
+            <button type="button" data-scene-choice="performance">演出</button>
+            <button type="button" data-scene-choice="creation">创作</button>
+            <button type="button" data-scene-choice="settings">设置</button>
+          </div>
+          <button type="button" id="compare">对照原版</button>
+        </div>
+      </header>
+
+      <section class="specimens" aria-label="App 界面配色对照" id="specimens">
+        <figure class="specimen" id="baseline">
+          <figcaption>
+            <strong>原版</strong><span>浅金侧栏 · 米黄底栏</span>
+          </figcaption>
+          <div
+            class="window"
+            data-color-theme="brutal"
+            data-variant="current"
+          ></div>
+          <ul class="swatches" aria-label="原版色值"></ul>
+        </figure>
+        <figure class="specimen" id="candidate">
+          <figcaption aria-live="polite">
+            <strong></strong><span></span>
+          </figcaption>
+          <div class="window" data-color-theme="brutal"></div>
+          <ul class="swatches" aria-label="所选方案色值"></ul>
+        </figure>
+      </section>
+
+      <details class="audit">
+        <summary>色值与对比度</summary>
+        <table aria-label="主要颜色组合的对比度">
+          <thead>
+            <tr>
+              <th scope="col">颜色组合</th>
+              <th scope="col">原版</th>
+              <th id="audit-candidate" scope="col"></th>
+            </tr>
+          </thead>
+          <tbody id="ratios"></tbody>
+        </table>
+        <p>前几行比较大色块的亮度。小字按 4.5:1 核对，焦点环按 3:1 核对。</p>
+      </details>
+
+      <nav class="picker" aria-label="配色方案">
+        <button
+          class="step"
+          type="button"
+          data-step="-1"
+          aria-label="前一种配色"
+        >
+          ‹
+        </button>
+        <button
+          class="choice"
+          type="button"
+          data-color-theme="brutal"
+          data-variant="current"
+        >
+          <span>原版</span
+          ><span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button
+          class="choice"
+          type="button"
+          data-color-theme="brutal"
+          data-variant="A"
+        >
+          <span>A 加浓金黄</span
+          ><span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button
+          class="choice"
+          type="button"
+          data-color-theme="brutal"
+          data-variant="B"
+        >
+          <span>B 黑栏亮黄</span
+          ><span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button
+          class="choice"
+          type="button"
+          data-color-theme="brutal"
+          data-variant="C"
+        >
+          <span>C 橘红</span
+          ><span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button
+          class="step"
+          type="button"
+          data-step="1"
+          aria-label="后一种配色"
+        >
+          ›
+        </button>
+      </nav>
+    </main>
+
+    <template id="performance">
+      <div class="performance">
+        <aside class="performance-nav chrome" aria-label="工程列表">
+          <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="host row">
+            <b>池主</b><span aria-hidden="true">⌄</span
+            ><span class="muted clip">PNDS</span>
+          </div>
+          <div class="folder-field row">
+            <i class="folder-icon" aria-hidden="true"></i> 主页
+            <span class="spacer"></span><span aria-hidden="true">⌄</span>
+          </div>
+          <ul class="projects">
+            <li class="project selected" aria-current="true">
+              <small class="muted">1</small
+              ><span class="clip">PNDS Template</span>
+            </li>
+            <li class="project">
+              <small class="muted">2</small><span class="clip">潮汐回路</span>
+            </li>
+            <li class="project">
+              <small class="muted">3</small><span class="clip">回声练习</span
+              ><span class="spacer"></span
+              ><span class="issue" role="img" aria-label="工程有错">!</span>
+            </li>
+          </ul>
+          <div class="nav-footer row">
+            <span>打开工程</span><span class="muted">工具</span>
+          </div>
+        </aside>
+        <section class="reading" aria-label="作品简介">
+          <div class="cover-meta">
+            <img
+              src="../../src-tauri/resources/classic-project/source/cover.png"
+              width="180"
+              height="180"
+              alt=""
+            />
+            <div>
+              <h2>PNDS Template</h2>
+              <p class="composer muted">PNDS</p>
+            </div>
+          </div>
+          <div class="reading-rule"></div>
+          <h3>关于作品</h3>
+          <p class="muted">
+            可运行的数字乐谱模板。演奏者在触屏上控制音量与音高，池主从 Monitor
+            查看实时状态。
+          </p>
+          <span class="readme-link">使用模板 ↗</span>
+        </section>
+      </div>
+    </template>
+
+    <template id="creation">
+      <div class="creator-top chrome row">
+        <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        <b class="clip">PNDS Template</b><span class="branch muted">main</span>
+        <span class="spacer"></span><span class="muted">Monitor</span>
+      </div>
+      <div class="creator">
+        <aside class="creator-nav chrome" aria-label="工程文件">
+          <h3>工程文件</h3>
+          <div class="file-search">搜索文件</div>
+          <ul class="files">
+            <li class="row">
+              <i class="file-icon system" aria-hidden="true"></i
+              ><span class="clip">工程设置</span>
+            </li>
+            <li class="row">
+              <i class="file-icon system" aria-hidden="true"></i
+              ><span class="clip">README.md</span>
+            </li>
+            <li class="row">
+              <i class="folder-icon audio" aria-hidden="true"></i
+              ><span class="clip">audio</span>
+            </li>
+            <li class="row">
+              <i class="folder-icon modules" aria-hidden="true"></i
+              ><span class="clip">modules</span>
+            </li>
+            <li class="row">
+              <i class="folder-icon pages" aria-hidden="true"></i
+              ><span class="clip">public</span>
+            </li>
+            <li class="row nested chosen" aria-current="true">
+              <i class="file-icon" aria-hidden="true"></i
+              ><span class="clip">monitor.js</span>
+            </li>
+            <li class="row nested">
+              <i class="file-icon pages" aria-hidden="true"></i
+              ><span class="clip">performer.js</span>
+            </li>
+            <li class="row">
+              <i class="file-icon system" aria-hidden="true"></i
+              ><span class="clip">server.js</span>
+            </li>
+          </ul>
+          <div class="resources">
+            <b>创作资源</b>
+            <p class="muted">拖入文件</p>
+          </div>
+        </aside>
+        <section class="editor" aria-label="代码编辑器">
+          <div class="editor-tabs">
+            <span>助手</span><span>版本</span><span>终端</span
+            ><span class="current-tab">monitor.js</span>
+          </div>
+          <div class="path muted clip">public/monitor.js</div>
+          <!-- prettier-ignore -->
+          <ol class="code" aria-label="JavaScript 示例" tabindex="0">
+            <li><code><span class="comment">// PNDS Monitor</span></code></li>
+            <li><code><span class="keyword">const</span> socket = <span class="call">io</span>()</code></li>
+            <li><code><span class="keyword">const</span> players = <span class="keyword">new</span> <span class="call">Map</span>()</code></li>
+            <li><code> </code></li>
+            <li class="current-line"><code>socket.<span class="call">on</span>(<span class="selection string">'monitor:state'</span>, data =&gt; {</code></li>
+            <li><code>  players.<span class="call">clear</span>()</code></li>
+            <li><code>  <span class="keyword">for</span> (<span class="keyword">const</span> p <span class="keyword">of</span> data.players) {</code></li>
+            <li><code>    players.<span class="call">set</span>(p.id, p)</code></li>
+            <li><code>  }</code></li>
+            <li><code>})</code></li>
+            <li><code> </code></li>
+            <li><code><span class="keyword">function</span> <span class="call">setup</span>() {</code></li>
+            <li><code>  <span class="call">createCanvas</span>(<span class="number">800</span>, <span class="number">450</span>)</code></li>
+            <li><code>  <span class="call">frameRate</span>(<span class="number">30</span>)</code></li>
+            <li><code>}</code></li>
+          </ol>
+          <div class="editor-meta row">
+            <span class="success">✓ 已保存</span
+            ><span class="muted">JavaScript</span>
+          </div>
+        </section>
+        <aside class="test-pane" aria-label="实时测试">
+          <div class="test-title row">
+            实时测试<span class="spacer"></span
+            ><small class="muted">Internal</small>
+          </div>
+          <div class="test-idle muted">等待启动测试</div>
+          <div class="performers">
+            <b>演奏者</b>
+            <p class="muted">暂无连接</p>
+          </div>
+        </aside>
+      </div>
+    </template>
+
+    <template id="settings">
+      <section class="settings-sample" aria-label="设置样本">
+        <div class="settings-title row">
+          <b>设置</b
+          ><button
+            type="button"
+            class="settings-button"
+            data-open-scene="performance"
+            aria-label="关闭设置"
+          >
+            ×
+          </button>
+        </div>
+        <div class="settings-body">
+          <ul class="settings-nav muted">
+            <li>通用</li>
+            <li aria-current="page">音频</li>
+            <li>创作助手</li>
+            <li>网络连接</li>
+            <li>演奏者接入</li>
+          </ul>
+          <div class="settings-content">
+            <h3>音频</h3>
+            <div class="settings-group">
+              <b>音频设备</b>
+              <label class="field"
+                >输出设备<select>
+                  <option>MacBook Pro 扬声器</option>
+                  <option>系统默认</option>
+                </select></label
+              >
+              <label class="field"
+                >采样率<select>
+                  <option>48,000 Hz</option>
+                  <option>44,100 Hz</option>
+                </select></label
+              >
+              <p class="warning">下次启动生效</p>
+            </div>
+            <div class="settings-group">
+              <b>External OSC</b>
+              <label class="field"
+                >目标地址<input
+                  type="text"
+                  value="127.0.0.1:"
+                  aria-invalid="true"
+              /></label>
+              <p class="danger">请输入端口</p>
+            </div>
+            <div class="state-row">
+              <span class="success">✓ 音频就绪</span>
+              <span class="app-button primary">应用</span>
+              <span class="app-button destructive">移除</span>
+              <button class="app-button" type="button" disabled>重试</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </template>
+
+    <template id="transport">
+      <footer class="transport chrome row" aria-label="App 底栏">
+        <span class="app-button" data-session-action></span>
+        <span class="bar-meta muted bar-extra">48 kHz</span>
+        <span class="spacer"></span>
+        <span class="bar-meta muted">127.0.0.1</span>
+        <button
+          type="button"
+          class="settings-button"
+          data-open-scene="settings"
+          aria-label="设置"
+          title="设置"
+        >
+          ⚙
+        </button>
+        <button type="button" class="app-button" data-mode-button></button>
+      </footer>
+    </template>
+
+    <script>
+      const variants = {
+        current: ['原版', '浅金侧栏 · 米黄底栏'],
+        A: ['A 加浓金黄', '金黄侧栏与底栏 · 橘红动作'],
+        B: ['B 黑栏亮黄', '深墨色外框 · 亮黄色动作'],
+        C: ['C 橘红', '橘红侧栏 · 金黄色动作'],
+      }
+      const keys = Object.keys(variants)
+      const scenes = ['performance', 'creation', 'settings']
+      const params = new URLSearchParams(location.search)
+      for (const [key, value] of new URLSearchParams(location.hash.slice(1))) {
+        params.set(key, value)
+      }
+
+      let variant = keys.includes(params.get('variant'))
+        ? params.get('variant')
+        : 'A'
+      let scene = scenes.includes(params.get('scene'))
+        ? params.get('scene')
+        : 'performance'
+      let compare = params.has('compare')
+        ? params.get('compare') === '1'
+        : matchMedia('(min-width: 1000px)').matches
+      const specimens = document.querySelector('#specimens')
+      const baseline = document.querySelector('#baseline')
+      const candidate = document.querySelector('#candidate')
+      const compareButton = document.querySelector('#compare')
+      const paletteButtons = [...document.querySelectorAll('.choice')]
+      const sceneButtons = [...document.querySelectorAll('[data-scene-choice]')]
+
+      function clone(id) {
+        return document.getElementById(id).content.cloneNode(true)
+      }
+
+      function paintSample(frame) {
+        if (frame.dataset.scene === scene) return
+        frame.dataset.scene = scene
+        const creation = scene === 'creation'
+        const sample = document.createElement('div')
+        sample.className = 'sample'
+        sample.append(clone(creation ? 'creation' : 'performance'))
+        if (scene === 'settings') sample.append(clone('settings'))
+        const transport = clone('transport')
+        const sessionAction = transport.querySelector('[data-session-action]')
+        sessionAction.classList.add(creation ? 'start' : 'load')
+        sessionAction.textContent = creation ? '启动测试' : '加载工程'
+        const settings = transport.querySelector('[data-open-scene="settings"]')
+        settings.setAttribute('aria-pressed', String(scene === 'settings'))
+        settings.dataset.openScene =
+          scene === 'settings' ? 'performance' : 'settings'
+        const mode = transport.querySelector('[data-mode-button]')
+        mode.textContent = creation ? '创作模式' : '演出模式'
+        mode.title = creation ? '查看演出界面' : '查看创作界面'
+        mode.dataset.openScene = creation ? 'performance' : 'creation'
+        sample.append(transport)
+        frame.replaceChildren(sample)
+      }
+
+      function readColor(style, token) {
+        return style.getPropertyValue(token).trim().toUpperCase()
+      }
+
+      function populateSwatches(figure, style) {
+        const roles = [
+          ['侧栏', '--nav'],
+          ['底栏', '--bar'],
+          [scene === 'creation' ? '编辑器' : '阅读区', '--reading-paper'],
+          ['主动作', scene === 'creation' ? '--start' : '--load'],
+        ]
+        const swatches = roles.map(([label, token]) => {
+          const color = readColor(style, token)
+          const swatch = document.createElement('li')
+          swatch.className = 'swatch'
+          const chip = document.createElement('i')
+          chip.style.backgroundColor = color
+          chip.setAttribute('aria-hidden', 'true')
+          const name = document.createElement('span')
+          name.textContent = label
+          const value = document.createElement('code')
+          value.textContent = color
+          swatch.append(chip, name, value)
+          return swatch
+        })
+        figure.querySelector('.swatches').replaceChildren(...swatches)
+      }
+
+      function luminance(hex) {
+        const [r, g, b] = [1, 3, 5].map(index => {
+          const channel = parseInt(hex.slice(index, index + 2), 16) / 255
+          return channel <= 0.04045
+            ? channel / 12.92
+            : ((channel + 0.055) / 1.055) ** 2.4
+        })
+        return r * 0.2126 + g * 0.7152 + b * 0.0722
+      }
+
+      function contrast(style, foregrounds, background) {
+        const back = luminance(readColor(style, background))
+        const ratios = [foregrounds].flat().map(token => {
+          const front = luminance(readColor(style, token))
+          return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05)
+        })
+        return Math.min(...ratios).toFixed(2) + ':1'
+      }
+
+      function showRatios(currentStyle, candidateStyle) {
+        const distinct = variant !== 'current'
+        const heading = document.querySelector('#audit-candidate')
+        heading.hidden = !distinct
+        heading.textContent = variants[variant][0]
+        const action = scene === 'creation' ? '--start' : '--load'
+        const roles = [
+          ['侧栏 / 底栏', '--nav', '--bar'],
+          ['主动作色块 / 底栏', action, '--bar'],
+          ['侧栏小字 / 侧栏', '--chrome-muted', '--nav'],
+          ['底栏小字 / 底栏', '--chrome-muted', '--bar'],
+          ['主动作文字 / 主动作', '--action-ink', action],
+          ['焦点环 / 白底', '--light-focus', '--pnds-card'],
+          ['正文小字 / 阅读区', '--pnds-text-secondary', '--reading-paper'],
+        ]
+        if (scene === 'creation') {
+          roles.splice(1, 0, ['工具栏 / 编辑器', '--tools', '--reading-paper'])
+          const syntax = [
+            'keyword',
+            'string',
+            'number',
+            'type',
+            'function',
+            'property',
+            'comment',
+          ]
+          roles.push([
+            '语法色 / 选区（最低）',
+            syntax.map(role => '--pnds-syntax-' + role),
+            '--selection',
+          ])
+        }
+        const rows = roles.map(([label, foregrounds, background]) => {
+          const row = document.createElement('tr')
+          const name = document.createElement('th')
+          name.scope = 'row'
+          name.textContent = label
+          row.append(name)
+          for (const style of distinct
+            ? [currentStyle, candidateStyle]
+            : [currentStyle]) {
+            row.insertCell().textContent = contrast(
+              style,
+              foregrounds,
+              background
+            )
+          }
+          return row
+        })
+        document.querySelector('#ratios').replaceChildren(...rows)
+      }
+
+      function render() {
+        const showCompare = compare && variant !== 'current'
+        for (const button of paletteButtons)
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.variant === variant)
+          )
+        for (const button of sceneButtons)
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.sceneChoice === scene)
+          )
+        compareButton.disabled = variant === 'current'
+        compareButton.setAttribute('aria-pressed', String(showCompare))
+        specimens.toggleAttribute('data-compare', showCompare)
+
+        // Keep the baseline measurable when its figure is hidden.
+        baseline.hidden = false
+        const currentFrame = baseline.querySelector('.window')
+        const candidateFrame = candidate.querySelector('.window')
+        candidateFrame.dataset.variant = variant
+        paintSample(currentFrame)
+        paintSample(candidateFrame)
+        const [title, note] = variants[variant]
+        candidate.querySelector('figcaption strong').textContent = title
+        candidate.querySelector('figcaption span').textContent = note
+        const currentStyle = getComputedStyle(currentFrame)
+        const candidateStyle = getComputedStyle(candidateFrame)
+        populateSwatches(baseline, currentStyle)
+        populateSwatches(candidate, candidateStyle)
+        showRatios(currentStyle, candidateStyle)
+        baseline.hidden = !showCompare
+      }
+
+      function update() {
+        render()
+        const selection = new URLSearchParams({
+          variant,
+          scene,
+          compare: compare ? '1' : '0',
+        })
+        // A fragment update also works when opened directly as a local file.
+        const fragment = '#' + selection
+        if (location.hash !== fragment) location.replace(fragment)
+      }
+
+      function cycle(step) {
+        const index = (keys.indexOf(variant) + step + keys.length) % keys.length
+        variant = keys[index]
+        update()
+        return paletteButtons[index]
+      }
+
+      for (const button of paletteButtons) {
+        button.addEventListener('click', () => {
+          variant = button.dataset.variant
+          update()
+        })
+      }
+      for (const button of sceneButtons) {
+        button.addEventListener('click', () => {
+          scene = button.dataset.sceneChoice
+          update()
+        })
+      }
+      for (const button of document.querySelectorAll('[data-step]')) {
+        button.addEventListener('click', () =>
+          cycle(Number(button.dataset.step))
+        )
+      }
+      specimens.addEventListener('click', event => {
+        const button = event.target.closest('[data-open-scene]')
+        if (!button) return
+        scene = button.dataset.openScene
+        update()
+        sceneButtons[scenes.indexOf(scene)].focus({ preventScroll: true })
+      })
+      compareButton.addEventListener('click', () => {
+        compare = !compare
+        update()
+      })
+      document.addEventListener('keydown', event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+          return
+        const focused = document.activeElement
+        if (focused !== document.body && !focused.closest('.picker')) return
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        event.preventDefault()
+        const button = cycle(event.key === 'ArrowLeft' ? -1 : 1)
+        if (paletteButtons.includes(focused))
+          button.focus({ preventScroll: true })
+      })
+      render()
+    </script>
+  </body>
+</html>

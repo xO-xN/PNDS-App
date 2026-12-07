@@ -1,0 +1,1961 @@
+<!doctype html>
+<!-- Palette-only prototype: three Stage alternatives on two fixed App samples.
+     A was adopted. The original colors are frozen for comparison. -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stage · PNDS</title>
+    <link rel="stylesheet" href="../../src/theme-variables.css" />
+    <style>
+      :root {
+        color-scheme: dark;
+        font: 14px/1.5 var(--pnds-font-ui);
+        background: #151618;
+        color: #eeefef;
+        --review-muted: #aeb3b7;
+        --review-line: #383c3e;
+        --review-panel: #1e2022;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      .study {
+        inline-size: min(1296px, calc(100% - clamp(28px, 7vw, 112px)));
+        margin-inline: auto;
+        padding-block: clamp(22px, 4.4vh, 44px) 30px;
+      }
+
+      .study-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        justify-content: space-between;
+        gap: 10px 30px;
+        margin-block-end: 21px;
+      }
+
+      .study-header h1 {
+        margin: 0;
+        font-size: clamp(24px, 2.4vw, 30px);
+        font-weight: 650;
+        letter-spacing: -0.025em;
+      }
+
+      .study-header p {
+        margin: 3px 0 0;
+        color: var(--review-muted);
+        font-size: 13px;
+      }
+
+      .review-controls,
+      .scene-choices {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .review-controls {
+        gap: 9px;
+      }
+
+      .scene-choices {
+        gap: 2px;
+        padding: 3px;
+        border: 1px solid var(--review-line);
+        border-radius: 9px;
+        background: var(--review-panel);
+      }
+
+      .study button {
+        padding: 6px 11px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--review-muted);
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+
+      .study button:hover:not(:disabled) {
+        background: #2a2d30;
+        color: #fff;
+      }
+
+      .study button[aria-pressed='true'] {
+        border-color: #4d5556;
+        background: #303536;
+        color: #f6f8f7;
+      }
+
+      .study button:focus-visible {
+        outline: 2px solid #c4dfd2;
+        outline-offset: 2px;
+      }
+
+      .study .compare-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-block-size: 39px;
+        border-color: var(--review-line);
+      }
+
+      .compare-toggle:disabled {
+        cursor: default;
+        opacity: 0.55;
+      }
+
+      .palette-choices {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 7px;
+      }
+
+      .palette-choices button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 10px;
+        min-block-size: 45px;
+        padding-inline: 12px;
+        border-color: var(--review-line);
+        border-radius: 8px;
+        background: var(--review-panel);
+        text-align: start;
+      }
+
+      .palette-name {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 8px;
+        color: #ebeeed;
+        font-weight: 550;
+      }
+
+      .palette-letter {
+        color: var(--review-muted);
+        font-size: 11px;
+        font-weight: 500;
+      }
+
+      .mini-palette {
+        display: flex;
+        flex: none;
+        block-size: 15px;
+        overflow: hidden;
+        border: 1px solid #ffffff25;
+        border-radius: 3px;
+      }
+
+      .mini-palette i {
+        inline-size: clamp(7px, 1.2vw, 14px);
+        background: var(--pnds-performance-nav);
+      }
+
+      .mini-palette i + i {
+        background: var(--pnds-performance-workspace);
+      }
+
+      .mini-palette i:last-child {
+        background: var(--pnds-accent);
+      }
+
+      .specimens {
+        display: grid;
+        gap: 18px;
+        margin-block-start: 16px;
+      }
+
+      @media (min-width: 1110px) {
+        .specimens[data-compare] {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      .panel {
+        min-inline-size: 0;
+        margin: 0;
+        --view-base: var(--pnds-performance-workspace);
+        --view-nav: var(--pnds-performance-nav);
+        --view-toolbar: var(--pnds-performance-toolbar);
+        --view-inset: var(--pnds-performance-inset);
+        --view-selection: var(--pnds-performance-raised);
+        --view-line: var(--pnds-performance-line);
+        --view-hair: var(--pnds-performance-hair);
+      }
+
+      .panel[data-scene='creation'] {
+        --view-base: var(--pnds-creation-workspace);
+        --view-nav: var(--pnds-creation-nav);
+        --view-toolbar: var(--pnds-creation-toolbar);
+        --view-inset: var(--pnds-creation-inset);
+        --view-selection: var(--pnds-selection);
+        --view-line: var(--pnds-creation-line);
+        --view-hair: var(--pnds-creation-hair);
+      }
+
+      .panel figcaption {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 3px 12px;
+        min-block-size: 32px;
+        padding-block-end: 8px;
+        color: var(--review-muted);
+        font-size: 12px;
+      }
+
+      .panel figcaption strong {
+        color: #eff2f0;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .frame {
+        container-type: inline-size;
+        block-size: clamp(474px, 60vh, 620px);
+        overflow: auto;
+        border: 1px solid var(--view-line);
+        border-radius: 13px;
+        background: var(--view-base);
+        box-shadow: 0 12px 34px #0004;
+      }
+
+      .window {
+        display: flex;
+        flex-direction: column;
+        block-size: 100%;
+        background: var(--view-base);
+        color: var(--pnds-text);
+        font-size: 12px;
+      }
+
+      .window :is(h2, h3, p, ol, ul) {
+        margin: 0;
+      }
+
+      .window svg,
+      .compare-toggle svg {
+        flex: none;
+        inline-size: 15px;
+        block-size: 15px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .inline {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .spacer {
+        flex: 1;
+      }
+
+      .muted {
+        color: var(--pnds-text-secondary);
+      }
+
+      .window-lights {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .window-lights i {
+        inline-size: 11px;
+        block-size: 11px;
+        border-radius: 50%;
+        background: #ff5f57;
+        box-shadow: inset 0 0 0 1px #0002;
+      }
+
+      .window-lights i:nth-child(2) {
+        background: #febc2e;
+      }
+
+      .window-lights i:nth-child(3) {
+        background: #28c840;
+      }
+
+      .performance-body {
+        display: grid;
+        flex: 1;
+        grid-template-columns: clamp(148px, 25.5cqi, 344px) minmax(0, 1fr);
+        min-block-size: 0;
+      }
+
+      .performance-sidebar {
+        display: flex;
+        flex-direction: column;
+        min-inline-size: 0;
+        margin: 10px;
+        border: 1px solid var(--view-line);
+        border-radius: 11px;
+        background: var(--view-nav);
+      }
+
+      .performance-sidebar .window-lights {
+        block-size: 40px;
+        padding-inline: 15px;
+      }
+
+      .role-line {
+        min-block-size: 34px;
+        padding-inline: 20px 12px;
+        font-size: 15px;
+      }
+
+      .role-line b {
+        white-space: nowrap;
+      }
+
+      .role-line > .muted {
+        overflow: hidden;
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .folder-label {
+        padding: 11px 20px 6px;
+        color: var(--pnds-text-secondary);
+        font-weight: 550;
+      }
+
+      .projects {
+        display: grid;
+        gap: 3px;
+        padding: 0 12px;
+        list-style: none;
+      }
+
+      .project-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-block-size: 49px;
+        padding-inline: 9px;
+        border: 1px solid transparent;
+        border-radius: 9px;
+      }
+
+      .project-row .project-name {
+        overflow: hidden;
+        font-size: 14px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .project-row .ordinal {
+        flex: none;
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .project-row.is-selected {
+        border-color: var(--view-line);
+        background: var(--view-selection);
+      }
+
+      .error-icon {
+        color: var(--pnds-danger);
+      }
+
+      .folder-controls {
+        display: flex;
+        gap: 6px;
+        margin-block-start: auto;
+        padding: 11px;
+      }
+
+      .folder-control {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-block-size: 36px;
+        padding: 4px 8px;
+        border: 1px solid var(--view-line);
+        border-radius: 7px;
+        background: var(--view-inset);
+        white-space: nowrap;
+      }
+
+      .folder-control:first-child {
+        flex: 1;
+      }
+
+      .reading {
+        overflow: auto;
+        padding: clamp(19px, 5.3cqi, 66px) clamp(14px, 4.3cqi, 54px) 20px;
+      }
+
+      .readme {
+        max-inline-size: 560px;
+        margin-inline: auto;
+      }
+
+      .readme h2 {
+        padding-block-end: 16px;
+        border-block-end: 1px solid var(--view-hair);
+        font-size: clamp(21px, 3cqi, 34px);
+        font-weight: 630;
+        letter-spacing: -0.025em;
+      }
+
+      .readme h3 {
+        margin-block-end: 5px;
+        font-size: 14px;
+      }
+
+      .readme-intro {
+        display: flex;
+        align-items: center;
+        gap: clamp(10px, 2.4cqi, 27px);
+        padding-block: 20px;
+      }
+
+      .readme-intro img {
+        inline-size: clamp(62px, 14cqi, 122px);
+        block-size: auto;
+        border: 1px solid var(--view-line);
+        border-radius: 7px;
+      }
+
+      .readme p,
+      .readme li {
+        color: var(--pnds-text-secondary);
+        font-size: 13px;
+        line-height: 1.65;
+      }
+
+      .readme ul {
+        padding-inline-start: 18px;
+      }
+
+      .readme li + li {
+        margin-block-start: 4px;
+      }
+
+      .guide-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-block-start: 13px;
+        color: var(--pnds-accent-text);
+      }
+
+      .titlebar {
+        flex: none;
+        min-block-size: 32px;
+        padding-inline: 15px;
+        border-block-end: 1px solid var(--view-line);
+        background: var(--pnds-creation-shell);
+      }
+
+      .titlebar .window-lights {
+        margin-inline-end: 14px;
+      }
+
+      .creator-body {
+        display: grid;
+        flex: 1;
+        grid-template-columns: clamp(118px, 20.5cqi, 226px) minmax(0, 1fr) 32%;
+        min-block-size: 0;
+      }
+
+      .file-sidebar,
+      .editor,
+      .monitor-pane {
+        display: flex;
+        flex-direction: column;
+        min-inline-size: 0;
+        min-block-size: 0;
+      }
+
+      .file-sidebar {
+        overflow: hidden;
+        border-inline-end: 1px solid var(--view-line);
+        background: var(--view-nav);
+      }
+
+      .files-header,
+      .resources-header {
+        min-block-size: 35px;
+        padding-inline: 13px 10px;
+      }
+
+      .files-header h2,
+      .resources-header h3,
+      .monitor-pane h3 {
+        font-size: 12px;
+        font-weight: 650;
+      }
+
+      .file-search {
+        min-block-size: 27px;
+        margin: 0 9px 6px;
+        padding-inline: 7px;
+        border: 1px solid var(--pnds-input);
+        border-radius: 6px;
+        background: var(--view-inset);
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+        white-space: nowrap;
+      }
+
+      .clip,
+      .file-line > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .files {
+        flex: 1;
+        overflow: auto;
+        padding: 0 8px 7px;
+        list-style: none;
+      }
+
+      .file-line {
+        min-block-size: 28px;
+        padding-inline: 7px;
+        border-radius: 5px;
+      }
+
+      .file-line.indented {
+        padding-inline-start: 20px;
+      }
+
+      .file-line svg {
+        inline-size: 13px;
+        block-size: 13px;
+      }
+
+      .file-line .system {
+        color: var(--pnds-file-system);
+      }
+
+      .file-line .pages {
+        color: var(--pnds-file-pages);
+      }
+
+      .file-line .audio {
+        color: var(--pnds-file-audio);
+      }
+
+      .file-line .modules {
+        color: var(--pnds-file-modules);
+      }
+
+      .file-line.is-selected {
+        background: var(--view-selection);
+        color: var(--pnds-accent-text);
+      }
+
+      .resources {
+        min-block-size: 82px;
+        border-block-start: 1px solid var(--view-line);
+      }
+
+      .drop-sample {
+        display: grid;
+        justify-items: center;
+        gap: 3px;
+        padding-inline: 7px;
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+        text-align: center;
+      }
+
+      .editor-tabs {
+        display: flex;
+        flex: none;
+        min-block-size: 37px;
+        overflow: hidden;
+        border-block-end: 1px solid var(--view-line);
+        background: var(--view-toolbar);
+        color: var(--pnds-text-secondary);
+      }
+
+      .editor-tabs span {
+        display: grid;
+        flex: 0 1 auto;
+        place-items: center;
+        padding-inline: 9px;
+        border-block-end: 2px solid transparent;
+        white-space: nowrap;
+      }
+
+      .editor-tabs .active-tab {
+        flex: none;
+        border-block-end-color: var(--pnds-accent);
+        background: var(--view-base);
+        color: var(--pnds-text);
+      }
+
+      .editor-caption,
+      .editor-status {
+        flex: none;
+        min-block-size: 30px;
+        padding-inline: 10px;
+        border-block-end: 1px solid var(--view-hair);
+        background: var(--view-toolbar);
+      }
+
+      .editor-status {
+        min-block-size: 24px;
+        border: 0;
+        border-block-start: 1px solid var(--view-hair);
+        color: var(--pnds-text-secondary);
+        font-size: 10px;
+      }
+
+      .editor-status .saved {
+        color: var(--pnds-success);
+      }
+
+      .code {
+        position: relative;
+        flex: 1;
+        min-block-size: 0;
+        overflow: auto;
+        padding: 9px 0;
+        background: linear-gradient(
+          to right,
+          var(--view-inset) 0 37px,
+          var(--view-base) 37px
+        );
+        counter-reset: line;
+        font:
+          11px/1.75 ui-monospace,
+          'SF Mono',
+          Menlo,
+          monospace;
+        list-style: none;
+      }
+
+      .code li {
+        display: flex;
+        min-inline-size: max-content;
+        counter-increment: line;
+      }
+
+      .code li::before {
+        display: inline-block;
+        flex: 0 0 37px;
+        margin-inline-end: 9px;
+        padding-inline-end: 9px;
+        color: var(--pnds-text-secondary);
+        content: counter(line);
+        text-align: end;
+      }
+
+      .code code {
+        white-space: pre;
+      }
+
+      .code .current-line {
+        background: color-mix(in srgb, var(--pnds-selection) 35%, transparent);
+      }
+
+      .code .keyword {
+        color: var(--pnds-syntax-keyword);
+      }
+
+      .code .call {
+        color: var(--pnds-syntax-function);
+      }
+
+      .code .string {
+        color: var(--pnds-syntax-string);
+      }
+
+      .code .number {
+        color: var(--pnds-syntax-number);
+      }
+
+      .code .comment {
+        color: var(--pnds-syntax-comment);
+        font-style: italic;
+      }
+
+      .monitor-pane {
+        gap: 0;
+        border-inline-start: 1px solid var(--view-line);
+        background: var(--pnds-creation-aux);
+      }
+
+      .monitor-placeholder {
+        --monitor-margin: 13px;
+        display: grid;
+        flex: none;
+        place-items: center;
+        inline-size: calc(100% - var(--monitor-margin) * 2);
+        min-block-size: 124px;
+        margin: 14px var(--monitor-margin);
+        padding: 12px;
+        border: 1px solid var(--view-line);
+        border-radius: 7px;
+        aspect-ratio: 16 / 9;
+        background: var(--pnds-bg);
+        color: var(--pnds-text-secondary);
+        text-align: center;
+      }
+
+      .performers {
+        flex: 1;
+        overflow: auto;
+        margin-inline: 13px;
+        padding-block: 11px;
+        border-block-start: 1px solid var(--view-line);
+      }
+
+      .performers p {
+        margin-block: 8px 12px;
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+      }
+
+      .count {
+        padding-inline: 6px;
+        border-radius: 5px;
+        background: var(--pnds-pill);
+        font-size: 10px;
+      }
+
+      .performer-action {
+        justify-content: center;
+        padding: 5px;
+        border: 1px dashed var(--view-line);
+        border-radius: 6px;
+        color: var(--pnds-text-secondary);
+        opacity: 0.65;
+      }
+
+      .test-mode {
+        flex: none;
+        padding: 6px 13px;
+        border-block-start: 1px solid var(--view-line);
+        background: var(--view-toolbar);
+        font-size: 11px;
+      }
+
+      .test-mode .mode-value {
+        gap: 4px;
+        padding: 2px 5px;
+        border: 1px solid var(--pnds-input);
+        border-radius: 5px;
+        background: var(--view-inset);
+      }
+
+      .transport {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: clamp(6px, 1.2cqi, 13px);
+        min-block-size: 50px;
+        padding-inline: 12px;
+        border-block-start: 1px solid var(--view-line);
+        background: var(--pnds-desktop-bar);
+        white-space: nowrap;
+      }
+
+      .transport .glass {
+        position: relative;
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-block-size: 29px;
+        padding-inline: 12px;
+        border: 1px solid
+          color-mix(in srgb, var(--pnds-desktop-control-line) 60%, transparent);
+        border-radius: 999px;
+        background: color-mix(
+          in srgb,
+          var(--pnds-desktop-glass-tint) 2%,
+          transparent
+        );
+        box-shadow: inset 0 1px 1px var(--pnds-desktop-glass-rim);
+        color: var(--pnds-desktop-glass-ink);
+        font-weight: 600;
+      }
+
+      .transport .session {
+        inline-size: clamp(85px, 14cqi, 144px);
+      }
+
+      .session::after {
+        position: absolute;
+        inset: 0;
+        padding: 1px;
+        border-radius: inherit;
+        background: var(--pnds-desktop-rainbow);
+        content: '';
+        mask:
+          linear-gradient(#000 0 0) content-box,
+          linear-gradient(#000 0 0);
+        mask-composite: exclude;
+        opacity: 0.72;
+      }
+
+      .transport .mode-pill {
+        min-inline-size: clamp(76px, 13cqi, 144px);
+      }
+
+      .gain-track {
+        position: relative;
+        inline-size: clamp(29px, 6cqi, 74px);
+        block-size: 3px;
+        border-radius: 2px;
+        background: linear-gradient(
+          to right,
+          var(--pnds-accent) 72%,
+          var(--pnds-border) 72%
+        );
+      }
+
+      .gain-track::after {
+        position: absolute;
+        inset-block-start: -3px;
+        inset-inline-start: calc(72% - 4px);
+        inline-size: 9px;
+        block-size: 9px;
+        border-radius: 50%;
+        background: var(--pnds-text);
+        content: '';
+      }
+
+      .transport-summary {
+        font-size: 11px;
+      }
+
+      .transport .warning {
+        color: var(--pnds-warning-text);
+        font-size: 10px;
+      }
+
+      .swatches {
+        display: grid;
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+        margin: 9px 0 0;
+        padding: 0;
+        border: 1px solid var(--review-line);
+        border-radius: 8px;
+        background: var(--review-panel);
+        list-style: none;
+      }
+
+      .swatches li {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-rows: auto auto;
+        align-items: center;
+        gap: 0 7px;
+        min-inline-size: 0;
+        padding: 7px 8px;
+      }
+
+      .swatches li + li {
+        border-inline-start: 1px solid var(--review-line);
+      }
+
+      .swatches i {
+        grid-row: 1 / -1;
+        inline-size: 15px;
+        block-size: 26px;
+        border: 1px solid #ffffff27;
+        border-radius: 3px;
+      }
+
+      .swatches .swatch-label {
+        color: #ebeeed;
+        font-size: 11px;
+      }
+
+      .swatches code {
+        color: var(--review-muted);
+        font:
+          10px/1.4 ui-monospace,
+          'SF Mono',
+          monospace;
+      }
+
+      .specimens[data-compare] .swatches {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+
+      .specimens[data-compare] .swatches li:nth-child(n + 5) {
+        border-block-start: 1px solid var(--review-line);
+      }
+
+      .specimens[data-compare] .swatches li:nth-child(5) {
+        border-inline-start: 0;
+      }
+
+      @container (width < 830px) {
+        .window .optional {
+          display: none;
+        }
+
+        .editor-tabs span:not(.active-tab) {
+          flex: 0 1 auto;
+          display: block;
+          overflow: hidden;
+          padding-block: 9px;
+          font-size: 10px;
+          text-overflow: ellipsis;
+        }
+      }
+
+      @container (width < 550px) {
+        .performance-sidebar {
+          margin: 7px;
+        }
+
+        .project-row {
+          min-block-size: 42px;
+          gap: 5px;
+          padding-inline: 5px;
+        }
+
+        .project-row .project-name,
+        .role-line {
+          font-size: 12px;
+        }
+
+        .role-line {
+          gap: 4px;
+          padding-inline: 9px;
+        }
+
+        .folder-controls {
+          gap: 4px;
+          padding-inline: 5px;
+        }
+
+        .folder-control {
+          padding-inline: 5px;
+        }
+
+        .readme-intro {
+          flex-wrap: wrap;
+          align-items: start;
+          padding-block: 12px;
+        }
+
+        .readme li + li {
+          margin-block-start: 2px;
+        }
+
+        .readme p,
+        .readme li {
+          font-size: 12px;
+        }
+
+        .creator-body {
+          grid-template-columns: minmax(100px, 25%) minmax(0, 1fr) 27%;
+        }
+
+        .monitor-placeholder {
+          --monitor-margin: 6px;
+          min-block-size: 95px;
+          margin-block: 8px;
+          padding: 5px;
+        }
+
+        .performers {
+          margin-inline: 6px;
+        }
+
+        .test-mode {
+          flex-wrap: wrap;
+          padding-inline: 6px;
+        }
+
+        .transport {
+          padding-inline: 7px;
+        }
+      }
+
+      @container (width < 430px) {
+        .window .compact-hide,
+        .editor-tabs span:not(.active-tab) {
+          display: none;
+        }
+
+        .files-header,
+        .resources-header {
+          padding-inline: 7px;
+        }
+
+        .file-line.indented {
+          padding-inline-start: 11px;
+        }
+
+        .guide-link {
+          margin-block-start: 8px;
+        }
+
+        .window .transport-summary .gain-track {
+          display: none;
+        }
+      }
+
+      @media (max-width: 760px) {
+        .swatches {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+
+        .swatches li:nth-child(n + 5) {
+          border-block-start: 1px solid var(--review-line);
+        }
+
+        .swatches li:nth-child(5) {
+          border-inline-start: 0;
+        }
+      }
+
+      @media (max-width: 520px) {
+        .palette-choices {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .swatches li {
+          gap: 0 4px;
+          padding-inline: 4px;
+        }
+
+        .swatches i {
+          inline-size: 10px;
+        }
+      }
+
+      /* Stage before the Graphite update. Keep the original sample comparable. */
+      [data-palette='current'] {
+        --pnds-bg: #171b1c;
+        --pnds-performance-nav: #192220;
+        --pnds-performance-workspace: #26332e;
+        --pnds-performance-toolbar: #222e2a;
+        --pnds-performance-inset: #1d2823;
+        --pnds-performance-raised: #34453d;
+        --pnds-performance-line: #40564b;
+        --pnds-performance-hair: #36483f;
+        --pnds-creation-shell: #111817;
+        --pnds-creation-nav: var(--pnds-performance-nav);
+        --pnds-creation-workspace: var(--pnds-performance-workspace);
+        --pnds-creation-toolbar: var(--pnds-performance-toolbar);
+        --pnds-creation-inset: var(--pnds-performance-inset);
+        --pnds-creation-aux: #17211e;
+        --pnds-creation-line: var(--pnds-performance-line);
+        --pnds-creation-hair: var(--pnds-performance-hair);
+        --pnds-desktop-bar: #1b2722;
+        --pnds-desktop-glass-ink: #eef8f1;
+        --pnds-desktop-control-line: #b7d0c0;
+        --pnds-border: #46554e;
+        --pnds-pill: #2c3432;
+        --pnds-selection: #354d41;
+        --pnds-input: #7c8f84;
+        --pnds-text: #e7ece9;
+        --pnds-text-secondary: #adbbb4;
+        --pnds-accent: #a5c8b6;
+        --pnds-accent-text: #b7d8c6;
+        --pnds-success: #a5c8b6;
+        --pnds-warning-text: #e4c388;
+        --pnds-danger: #f4a3ac;
+        --pnds-syntax-comment: #adbbb4;
+      }
+
+      /* All candidates use the same roles in both samples. */
+      [data-palette='A'],
+      [data-palette='B'],
+      [data-palette='C'] {
+        --pnds-bg: var(--study-bg);
+        --pnds-performance-nav: var(--study-nav);
+        --pnds-performance-workspace: var(--study-work);
+        --pnds-performance-toolbar: var(--study-toolbar);
+        --pnds-performance-inset: var(--study-inset);
+        --pnds-performance-raised: var(--study-raised);
+        --pnds-performance-line: var(--study-line);
+        --pnds-performance-hair: var(--study-hair);
+        --pnds-creation-shell: var(--study-bg);
+        --pnds-creation-nav: var(--study-nav);
+        --pnds-creation-workspace: var(--study-work);
+        --pnds-creation-toolbar: var(--study-toolbar);
+        --pnds-creation-inset: var(--study-inset);
+        --pnds-creation-aux: var(--study-aux);
+        --pnds-creation-line: var(--study-line);
+        --pnds-creation-hair: var(--study-hair);
+        --pnds-border: var(--study-line);
+        --pnds-pill: var(--study-raised);
+        --pnds-syntax-comment: var(--pnds-text-secondary);
+      }
+
+      [data-palette='A'] {
+        --study-bg: #191d20;
+        --study-nav: #202629;
+        --study-work: #292f32;
+        --study-toolbar: #252b2e;
+        --study-inset: #1e2427;
+        --study-aux: #1d2325;
+        --study-raised: #303a3b;
+        --study-line: #424e51;
+        --study-hair: #3a4346;
+        --pnds-desktop-bar: #232b2d;
+        --pnds-desktop-glass-ink: #e3ede8;
+        --pnds-desktop-control-line: #aec1bc;
+        --pnds-selection: #374741;
+        --pnds-input: #82938f;
+        --pnds-text: #e7eae8;
+        --pnds-text-secondary: #b4bfbc;
+        --pnds-accent: #a9c4b8;
+        --pnds-accent-text: #b7cec3;
+        --pnds-success: #a9c694;
+        --pnds-warning-text: #d9bb86;
+        --pnds-danger: #e5a1aa;
+      }
+
+      [data-palette='B'] {
+        --study-bg: #191f1b;
+        --study-nav: #222b24;
+        --study-work: #2b362d;
+        --study-toolbar: #273128;
+        --study-inset: #202921;
+        --study-aux: #1e261f;
+        --study-raised: #354539;
+        --study-line: #45564a;
+        --study-hair: #3c4b40;
+        --pnds-desktop-bar: #263128;
+        --pnds-desktop-glass-ink: #e7ede2;
+        --pnds-desktop-control-line: #bac7b6;
+        --pnds-selection: #37493a;
+        --pnds-input: #8d9f90;
+        --pnds-text: #e8ece4;
+        --pnds-text-secondary: #b9c4b6;
+        --pnds-accent: #b1c5a4;
+        --pnds-accent-text: #c1d2b5;
+        --pnds-success: #b3ce9f;
+        --pnds-warning-text: #dac182;
+        --pnds-danger: #e5a5a3;
+      }
+
+      [data-palette='C'] {
+        --study-bg: #1e1c1a;
+        --study-nav: #272521;
+        --study-work: #302d28;
+        --study-toolbar: #2b2925;
+        --study-inset: #25231e;
+        --study-aux: #23211d;
+        --study-raised: #3a372f;
+        --study-line: #514b42;
+        --study-hair: #444038;
+        --pnds-desktop-bar: #2d2a24;
+        --pnds-desktop-glass-ink: #eeece2;
+        --pnds-desktop-control-line: #bfb9a8;
+        --pnds-selection: #41483e;
+        --pnds-input: #9b9586;
+        --pnds-text: #ede9df;
+        --pnds-text-secondary: #c3bcaf;
+        --pnds-accent: #bbc4a7;
+        --pnds-accent-text: #c9d0b8;
+        --pnds-success: #afc597;
+        --pnds-warning-text: #d9b982;
+        --pnds-danger: #e6a59c;
+      }
+    </style>
+  </head>
+  <body>
+    <svg
+      aria-hidden="true"
+      width="0"
+      height="0"
+      style="position: absolute"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <symbol id="i-compare" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M12 5v14" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z"
+        />
+      </symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24">
+        <path d="m6 9 6 6 6-6" />
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 24 24">
+        <path
+          d="M6 4.75a.75.75 0 0 1 1.14-.64l12 7.25a.75.75 0 0 1 0 1.28l-12 7.25A.75.75 0 0 1 6 19.25z"
+        />
+      </symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24">
+        <path
+          d="M11 5 6 9H3v6h3l5 4zM15 9a4.25 4.25 0 0 1 0 6m3-9a8.5 8.5 0 0 1 0 12"
+        />
+      </symbol>
+      <symbol id="i-speaker" viewBox="0 0 24 24">
+        <rect x="5" y="2" width="14" height="20" rx="2" />
+        <path d="M12 6h.01" />
+        <circle cx="12" cy="14" r="3" />
+      </symbol>
+      <symbol id="i-network" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18m-9 9a14 14 0 0 0 0-18 14 14 0 0 0 0 18" />
+      </symbol>
+      <symbol id="i-projector" viewBox="0 0 24 24">
+        <rect x="3" y="7" width="18" height="10" rx="2" />
+        <circle cx="15" cy="12" r="2.5" />
+        <path d="M7 12h1m-3 5v2m14-2v2" />
+      </symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24">
+        <path
+          d="M10 3h4l.7 2.6 2 .9 2.4-1.3 2 3.5-1.9 1.9v2.8l1.9 1.9-2 3.5-2.4-1.3-2 .9L14 21h-4l-.7-2.6-2-.9-2.4 1.3-2-3.5 1.9-1.9v-2.8L2.9 8.7l2-3.5 2.4 1.3 2-.9z"
+        />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24">
+        <path d="m4 7 5 5-5 5m8 1h8" />
+      </symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="10.8" cy="10.8" r="6.8" />
+        <path d="m16 16 4.5 4.5" />
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path
+          d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8m-8 4h5"
+        />
+      </symbol>
+      <symbol id="i-code" viewBox="0 0 24 24">
+        <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="i-more" viewBox="0 0 24 24">
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </symbol>
+      <symbol id="i-branch" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2" />
+        <circle cx="6" cy="19" r="2" />
+        <circle cx="18" cy="5" r="2" />
+        <path d="M6 7v10M6 15c1-5 12-1 12-8" />
+      </symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v4m0 4h.01" />
+      </symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="13" rx="2" />
+        <path d="M12 17v4m-4 0h8" />
+      </symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24">
+        <path d="m3 13 3-8h12l3 8v6H3zM3 13h5l2 3h4l2-3h5" />
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M7 17 17 7M7 7h10v10" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m5 12 4 4L19 6" />
+      </symbol>
+    </svg>
+
+    <main class="study">
+      <header class="study-header">
+        <div>
+          <h1 data-copy="title"></h1>
+          <p data-copy="intro"></p>
+        </div>
+        <div class="review-controls">
+          <div class="scene-choices" role="group" data-label="scene">
+            <button
+              type="button"
+              data-scene-choice="performance"
+              data-copy="performance"
+            ></button>
+            <button
+              type="button"
+              data-scene-choice="creation"
+              data-copy="creation"
+            ></button>
+          </div>
+          <button
+            class="compare-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-controls="previews"
+          >
+            <svg aria-hidden="true"><use href="#i-compare"></use></svg>
+            <span data-copy="compare"></span>
+          </button>
+        </div>
+      </header>
+      <div class="palette-choices" role="group" data-label="palettes">
+        <button type="button" data-color-theme="stage" data-palette="current">
+          <span class="palette-name" data-copy="current"></span>
+          <span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button type="button" data-color-theme="stage" data-palette="A">
+          <span class="palette-name"
+            ><span class="palette-letter">A</span
+            ><span data-copy="graphite"></span
+          ></span>
+          <span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button type="button" data-color-theme="stage" data-palette="B">
+          <span class="palette-name"
+            ><span class="palette-letter">B</span><span data-copy="moss"></span
+          ></span>
+          <span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+        <button type="button" data-color-theme="stage" data-palette="C">
+          <span class="palette-name"
+            ><span class="palette-letter">C</span><span data-copy="ember"></span
+          ></span>
+          <span class="mini-palette" aria-hidden="true"
+            ><i></i><i></i><i></i
+          ></span>
+        </button>
+      </div>
+
+      <div id="previews" class="specimens">
+        <figure class="panel" data-color-theme="stage" id="candidate">
+          <figcaption aria-live="polite">
+            <strong></strong><span></span>
+          </figcaption>
+          <div class="frame"></div>
+          <ul class="swatches"></ul>
+        </figure>
+        <figure
+          class="panel"
+          data-color-theme="stage"
+          data-palette="current"
+          id="baseline"
+          hidden
+        >
+          <figcaption><strong></strong><span></span></figcaption>
+          <div class="frame"></div>
+          <ul class="swatches"></ul>
+        </figure>
+      </div>
+    </main>
+
+    <template id="performance">
+      <div class="performance-body">
+        <aside class="performance-sidebar">
+          <div class="window-lights" aria-hidden="true">
+            <i></i><i></i><i></i>
+          </div>
+          <div class="inline role-line">
+            <b data-copy="host"></b
+            ><svg aria-hidden="true"><use href="#i-chevron"></use></svg>
+            <span class="muted" data-copy="node"></span>
+          </div>
+          <div class="inline folder-label">
+            <svg aria-hidden="true"><use href="#i-folder"></use></svg>
+            <span data-copy="projectFolder"></span>
+          </div>
+          <ol class="projects">
+            <li class="project-row is-selected" aria-current="true">
+              <span class="ordinal" aria-hidden="true">01</span
+              ><span class="project-name">PNDS Template</span>
+            </li>
+            <li class="project-row">
+              <span class="ordinal" aria-hidden="true">02</span
+              ><span class="project-name" data-copy="projectTwo"></span>
+            </li>
+            <li class="project-row">
+              <span class="ordinal" aria-hidden="true">03</span
+              ><span class="project-name" data-copy="projectThree"></span>
+              <span class="spacer"></span>
+              <svg class="error-icon" role="img" data-label="projectIssue">
+                <use href="#i-alert"></use>
+              </svg>
+            </li>
+          </ol>
+          <div class="folder-controls">
+            <span class="folder-control">
+              <svg aria-hidden="true"><use href="#i-folder"></use></svg>
+              <span class="clip" data-copy="openProject"></span>
+            </span>
+            <span class="folder-control">
+              <svg aria-hidden="true"><use href="#i-settings"></use></svg>
+              <span class="compact-hide" data-copy="tools"></span>
+            </span>
+          </div>
+        </aside>
+        <section class="reading">
+          <div class="readme">
+            <h2>PNDS Template</h2>
+            <div class="readme-intro">
+              <img
+                src="../../src-tauri/resources/classic-project/source/cover.png"
+                width="122"
+                height="122"
+                alt=""
+              />
+              <div>
+                <h3 data-copy="about"></h3>
+                <p data-copy="aboutText"></p>
+              </div>
+            </div>
+            <h3 data-copy="features"></h3>
+            <ul>
+              <li data-copy="featurePerformer"></li>
+              <li data-copy="featureMonitor"></li>
+              <li data-copy="featureAudio"></li>
+            </ul>
+            <span class="guide-link"
+              ><span data-copy="guide"></span
+              ><svg aria-hidden="true"><use href="#i-arrow"></use></svg
+            ></span>
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <template id="creation">
+      <div class="inline titlebar">
+        <div class="window-lights" aria-hidden="true">
+          <i></i><i></i><i></i>
+        </div>
+        <svg aria-hidden="true"><use href="#i-folder"></use></svg>
+        <b class="clip">PNDS Template</b>
+        <svg class="compact-hide" aria-hidden="true">
+          <use href="#i-branch"></use>
+        </svg>
+        <span class="muted compact-hide">main</span>
+        <span class="spacer"></span>
+        <svg aria-hidden="true"><use href="#i-monitor"></use></svg>
+      </div>
+      <div class="creator-body">
+        <aside class="file-sidebar">
+          <div class="inline files-header">
+            <h2 data-copy="files"></h2>
+            <span class="spacer"></span>
+            <svg aria-hidden="true"><use href="#i-plus"></use></svg>
+            <svg class="compact-hide" aria-hidden="true">
+              <use href="#i-more"></use>
+            </svg>
+          </div>
+          <div class="inline file-search">
+            <svg aria-hidden="true"><use href="#i-search"></use></svg
+            ><span class="clip" data-copy="searchFiles"></span>
+          </div>
+          <ul class="files">
+            <li class="inline file-line">
+              <svg class="system" aria-hidden="true">
+                <use href="#i-file"></use>
+              </svg>
+              <span data-copy="projectSettings"></span>
+            </li>
+            <li class="inline file-line">
+              <svg class="system" aria-hidden="true">
+                <use href="#i-file"></use>
+              </svg>
+              <span data-copy="projectReadme"></span>
+            </li>
+            <li class="inline file-line">
+              <svg class="audio" aria-hidden="true">
+                <use href="#i-folder"></use></svg
+              ><span>audio</span>
+            </li>
+            <li class="inline file-line indented">
+              <svg class="audio" aria-hidden="true">
+                <use href="#i-code"></use></svg
+              ><span>controller.js</span>
+            </li>
+            <li class="inline file-line">
+              <svg class="modules" aria-hidden="true">
+                <use href="#i-folder"></use></svg
+              ><span>modules</span>
+            </li>
+            <li class="inline file-line">
+              <svg class="pages" aria-hidden="true">
+                <use href="#i-folder"></use></svg
+              ><span>public</span>
+            </li>
+            <li
+              class="inline file-line indented is-selected"
+              aria-current="true"
+            >
+              <svg class="pages" aria-hidden="true">
+                <use href="#i-code"></use></svg
+              ><span>monitor.js</span>
+            </li>
+            <li class="inline file-line indented">
+              <svg class="pages" aria-hidden="true">
+                <use href="#i-code"></use></svg
+              ><span>performer.js</span>
+            </li>
+            <li class="inline file-line">
+              <svg class="system" aria-hidden="true">
+                <use href="#i-code"></use></svg
+              ><span>server.js</span>
+            </li>
+          </ul>
+          <div class="resources">
+            <div class="inline resources-header">
+              <h3 data-copy="resources"></h3>
+              <span class="spacer"></span>
+              <svg aria-hidden="true"><use href="#i-plus"></use></svg>
+            </div>
+            <div class="drop-sample">
+              <svg aria-hidden="true"><use href="#i-inbox"></use></svg>
+              <span data-copy="dropResources"></span>
+            </div>
+          </div>
+        </aside>
+
+        <section class="editor">
+          <div class="editor-tabs">
+            <span data-copy="assistant"></span>
+            <span data-copy="versions"></span>
+            <span data-copy="terminal"></span>
+            <span class="active-tab" aria-current="true">monitor.js</span>
+          </div>
+          <div class="inline editor-caption">
+            <svg aria-hidden="true"><use href="#i-code"></use></svg>
+            <span class="muted clip">public/monitor.js</span>
+          </div>
+          <!-- prettier-ignore -->
+          <ol class="code">
+            <li><code><span class="comment">// Monitor for the PNDS score</span></code></li>
+            <li><code><span class="keyword">const</span> socket = <span class="call">io</span>()</code></li>
+            <li><code>&nbsp;</code></li>
+            <li><code><span class="keyword">const</span> players = <span class="keyword">new</span> <span class="call">Map</span>()</code></li>
+            <li class="current-line"><code>socket.<span class="call">on</span>(<span class="string">'monitor:state'</span>, data =&gt; {</code></li>
+            <li><code>  players.<span class="call">clear</span>()</code></li>
+            <li><code>  <span class="keyword">for</span> (<span class="keyword">const</span> p <span class="keyword">of</span> data.players) {</code></li>
+            <li><code>    players.<span class="call">set</span>(p.id, p)</code></li>
+            <li><code>  }</code></li>
+            <li><code>})</code></li>
+            <li><code>&nbsp;</code></li>
+            <li><code><span class="keyword">function</span> <span class="call">setup</span>() {</code></li>
+            <li><code>  <span class="call">createCanvas</span>(<span class="number">800</span>, <span class="number">450</span>)</code></li>
+            <li><code>  <span class="call">frameRate</span>(<span class="number">30</span>)</code></li>
+            <li><code>}</code></li>
+          </ol>
+          <div class="inline editor-status">
+            <span class="inline saved"
+              ><svg aria-hidden="true"><use href="#i-check"></use></svg
+              ><span data-copy="saved"></span
+            ></span>
+            <span class="spacer"></span><span>JavaScript</span>
+          </div>
+        </section>
+
+        <aside class="monitor-pane">
+          <div class="monitor-placeholder" data-copy="monitorIdle"></div>
+          <div class="performers">
+            <div class="inline">
+              <h3 data-copy="performers"></h3>
+              <span class="spacer"></span><span class="count">0</span>
+            </div>
+            <p data-copy="performersEmpty"></p>
+            <div class="inline performer-action">
+              <svg class="compact-hide" aria-hidden="true">
+                <use href="#i-plus"></use>
+              </svg>
+              <span class="clip" data-copy="addPerformer"></span>
+            </div>
+          </div>
+          <div class="inline test-mode">
+            <span data-copy="testAudio"></span><span class="spacer"></span>
+            <span class="inline mode-value"
+              >Internal<svg aria-hidden="true">
+                <use href="#i-chevron"></use></svg
+            ></span>
+          </div>
+        </aside>
+      </div>
+    </template>
+
+    <template id="transport">
+      <footer class="transport">
+        <span class="glass session">
+          <svg aria-hidden="true"><use href="#i-play"></use></svg
+          ><span data-action></span>
+        </span>
+        <span class="inline transport-summary">
+          <svg aria-hidden="true"><use href="#i-volume"></use></svg>
+          <span class="gain-track" aria-hidden="true"></span
+          ><span class="optional muted">72%</span>
+        </span>
+        <span class="inline transport-summary">
+          <svg class="compact-hide" aria-hidden="true">
+            <use href="#i-speaker"></use>
+          </svg>
+          <span class="optional" data-copy="systemDefault"></span
+          ><small class="optional muted">48 kHz</small>
+        </span>
+        <span class="inline transport-summary compact-hide">
+          <svg aria-hidden="true"><use href="#i-network"></use></svg
+          ><span class="optional">192.0.2.24</span>
+        </span>
+        <span class="spacer"></span>
+        <span class="inline transport-summary" data-only="performance">
+          <svg aria-hidden="true"><use href="#i-projector"></use></svg
+          ><span class="optional" data-copy="projection"></span>
+        </span>
+        <span class="inline transport-summary" data-only="creation">
+          <svg aria-hidden="true"><use href="#i-terminal"></use></svg
+          ><span class="optional" data-copy="console"></span>
+          <small class="optional warning" data-copy="pendingRefresh"></small>
+        </span>
+        <span class="inline transport-summary" role="img" data-label="settings">
+          <svg aria-hidden="true"><use href="#i-settings"></use></svg>
+        </span>
+        <span class="glass mode-pill" data-mode-label></span>
+      </footer>
+    </template>
+
+    <script type="application/json" id="prototype-translations">
+      {
+        "zh-CN": {
+          "title": "Stage 配色原型",
+          "intro": "用同一界面对照侧栏、工作区、选中态和底栏控件。",
+          "scene": "预览界面",
+          "performance": "演出",
+          "creation": "创作",
+          "compare": "并排看原版",
+          "compareTitle": "选择新配色后可与原版并排",
+          "palettes": "配色方案",
+          "current": "原版",
+          "currentNote": "Stage 接入石墨灰之前的配色。",
+          "graphite": "石墨灰",
+          "graphiteNote": "冷炭灰铺底，鼠尾草绿集中在操作与选中处。",
+          "moss": "苔灰绿",
+          "mossNote": "统一为低饱和灰绿，延续初版 Stage 的绿色氛围。",
+          "ember": "暖炭灰",
+          "emberNote": "暖炭灰配灰橄榄绿，语义色也带一点暖调。",
+          "workspace": "工作区",
+          "sidebar": "侧栏",
+          "bottomBar": "底栏",
+          "selected": "选中",
+          "accent": "强调",
+          "success": "就绪",
+          "warning": "提醒",
+          "danger": "错误",
+          "host": "池主",
+          "node": "主舞台",
+          "projectFolder": "演出作品",
+          "projectTwo": "潮汐习作",
+          "projectThree": "回声练习",
+          "projectIssue": "工程检查未通过",
+          "openProject": "打开工程",
+          "tools": "工具",
+          "about": "模板简介",
+          "aboutText": "一个可以直接运行的数字乐谱工程。演奏者用双推子控制声音，指挥在 monitor 上查看实时状态。",
+          "features": "功能",
+          "featurePerformer": "双推子演奏界面，分别控制振幅和频率。",
+          "featureMonitor": "Monitor 汇集演奏者的实时状态和输出声道。",
+          "featureAudio": "支持 Internal、External 和 None 三种音频模式。",
+          "guide": "创作指南",
+          "load": "加载",
+          "startTest": "启动测试",
+          "systemDefault": "系统默认",
+          "projection": "投影",
+          "settings": "设置",
+          "performanceMode": "演出模式",
+          "creationMode": "创作模式",
+          "files": "工程文件",
+          "searchFiles": "搜索文件路径",
+          "projectSettings": "工程设置",
+          "projectReadme": "作品说明",
+          "resources": "创作资源",
+          "dropResources": "拖入素材文件",
+          "assistant": "PNDS 创作助手",
+          "versions": "版本历史",
+          "terminal": "终端",
+          "saved": "已保存",
+          "monitorIdle": "启动测试后显示 monitor。",
+          "performers": "演奏端",
+          "performersEmpty": "启动测试后，可添加独立 performer 窗口。",
+          "addPerformer": "添加 performer",
+          "console": "控制台",
+          "pendingRefresh": "待刷新",
+          "testAudio": "测试音频模式"
+        },
+        "en": {
+          "title": "Stage palette study",
+          "intro": "Compare the sidebar, workspace, selection and bottom bar on the same screen.",
+          "scene": "Preview screen",
+          "performance": "Performance",
+          "creation": "Creation",
+          "compare": "Compare with original",
+          "compareTitle": "Select a new palette to compare it with the original",
+          "palettes": "Palette options",
+          "current": "Original",
+          "currentNote": "Stage before the Graphite update.",
+          "graphite": "Graphite",
+          "graphiteNote": "Cool charcoal surfaces with sage green for actions and selection.",
+          "moss": "Moss gray",
+          "mossNote": "Low-saturation greens throughout, keeping Stage’s green cast.",
+          "ember": "Warm charcoal",
+          "emberNote": "Warm charcoal and gray olive, with a warmer set of status colors.",
+          "workspace": "Workspace",
+          "sidebar": "Sidebar",
+          "bottomBar": "Bottom bar",
+          "selected": "Selected",
+          "accent": "Accent",
+          "success": "Ready",
+          "warning": "Warning",
+          "danger": "Error",
+          "host": "Host",
+          "node": "Main Stage",
+          "projectFolder": "Performance projects",
+          "projectTwo": "Tidal Study",
+          "projectThree": "Echo Study",
+          "projectIssue": "Project check failed",
+          "openProject": "Open project",
+          "tools": "Tools",
+          "about": "About the template",
+          "aboutText": "A ready-to-run digital score. Performers control sound with two faders while the conductor follows their live state in the monitor.",
+          "features": "Features",
+          "featurePerformer": "Two faders for amplitude and frequency.",
+          "featureMonitor": "The monitor shows live performer state and output channels.",
+          "featureAudio": "Internal, External and None audio modes.",
+          "guide": "Creation guide",
+          "load": "Load",
+          "startTest": "Start test",
+          "systemDefault": "System default",
+          "projection": "Projection",
+          "settings": "Settings",
+          "performanceMode": "Performance mode",
+          "creationMode": "Creation mode",
+          "files": "Project files",
+          "searchFiles": "Search file paths",
+          "projectSettings": "Project settings",
+          "projectReadme": "Piece introduction",
+          "resources": "Creation resources",
+          "dropResources": "Drop resource files here",
+          "assistant": "PNDS creation assistant",
+          "versions": "Version history",
+          "terminal": "Terminal",
+          "saved": "Saved",
+          "monitorIdle": "Start a test to view the monitor.",
+          "performers": "Performers",
+          "performersEmpty": "Start a test, then add independent performer windows.",
+          "addPerformer": "Add performer",
+          "console": "Console",
+          "pendingRefresh": "Refresh pending",
+          "testAudio": "Test audio mode"
+        }
+      }
+    </script>
+    <script>
+      const params = new URLSearchParams(location.search)
+      for (const [key, value] of new URLSearchParams(location.hash.slice(1))) {
+        params.set(key, value)
+      }
+      const language = params.get('lang') === 'en' ? 'en' : 'zh-CN'
+      const copy = JSON.parse(
+        document.querySelector('#prototype-translations').textContent
+      )[language]
+      document.documentElement.lang = language
+      document.title = copy.title + ' · PNDS'
+
+      const paletteNames = {
+        current: 'current',
+        A: 'graphite',
+        B: 'moss',
+        C: 'ember',
+      }
+      const palettes = Object.keys(paletteNames)
+      const candidate = document.querySelector('#candidate')
+      const baseline = document.querySelector('#baseline')
+      const previews = document.querySelector('#previews')
+      const compareButton = document.querySelector('.compare-toggle')
+      const paletteButtons = Array.from(
+        document.querySelectorAll('.palette-choices button')
+      )
+      const sceneButtons = Array.from(
+        document.querySelectorAll('[data-scene-choice]')
+      )
+      const swatchRoles = [
+        ['workspace', '--view-base'],
+        ['sidebar', '--view-nav'],
+        ['bottomBar', '--pnds-desktop-bar'],
+        ['selected', '--view-selection'],
+        ['accent', '--pnds-accent'],
+        ['success', '--pnds-success'],
+        ['warning', '--pnds-warning-text'],
+        ['danger', '--pnds-danger'],
+      ]
+
+      let variant = palettes.includes(params.get('variant'))
+        ? params.get('variant')
+        : 'A'
+      let scene =
+        params.get('scene') === 'creation' ? 'creation' : 'performance'
+      let compare = variant !== 'current' && params.get('compare') === '1'
+
+      function translate(root) {
+        for (const node of root.querySelectorAll('[data-copy]')) {
+          node.textContent = copy[node.dataset.copy]
+        }
+        for (const node of root.querySelectorAll('[data-label]')) {
+          node.setAttribute('aria-label', copy[node.dataset.label])
+        }
+      }
+
+      function mountScene(panel) {
+        if (panel.dataset.scene === scene) return
+        panel.dataset.scene = scene
+        const content = document.getElementById(scene).content.cloneNode(true)
+        const transport = document
+          .querySelector('#transport')
+          .content.cloneNode(true)
+        const isCreation = scene === 'creation'
+        transport.querySelector('[data-action]').dataset.copy = isCreation
+          ? 'startTest'
+          : 'load'
+        transport.querySelector('[data-mode-label]').dataset.copy = isCreation
+          ? 'creationMode'
+          : 'performanceMode'
+        for (const entry of transport.querySelectorAll('[data-only]')) {
+          entry.hidden = entry.dataset.only !== scene
+        }
+        const windowSample = document.createElement('div')
+        windowSample.className = 'window'
+        windowSample.append(content, transport)
+        translate(windowSample)
+        panel.querySelector('.frame').replaceChildren(windowSample)
+      }
+
+      function describePalette(panel, key) {
+        panel.dataset.palette = key
+        mountScene(panel)
+        const name = paletteNames[key]
+        panel.querySelector('figcaption strong').textContent =
+          key === 'current' ? copy[name] : key + ' ' + copy[name]
+        panel.querySelector('figcaption span').textContent = copy[name + 'Note']
+        const style = getComputedStyle(panel)
+        const rows = swatchRoles.map(([label, role]) => {
+          const value = style.getPropertyValue(role).trim().toUpperCase()
+          const li = document.createElement('li')
+          const chip = document.createElement('i')
+          chip.style.backgroundColor = value
+          chip.setAttribute('aria-hidden', 'true')
+          const name = document.createElement('span')
+          name.className = 'swatch-label'
+          name.textContent = copy[label]
+          const hex = document.createElement('code')
+          hex.textContent = value
+          li.append(chip, name, hex)
+          return li
+        })
+        panel.querySelector('.swatches').replaceChildren(...rows)
+      }
+
+      function render() {
+        for (const button of paletteButtons) {
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.palette === variant)
+          )
+        }
+        for (const button of sceneButtons) {
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.sceneChoice === scene)
+          )
+        }
+        compareButton.disabled = variant === 'current'
+        compareButton.title = compareButton.disabled ? copy.compareTitle : ''
+        compareButton.setAttribute('aria-pressed', String(compare))
+        previews.toggleAttribute('data-compare', compare)
+        baseline.hidden = !compare
+        describePalette(candidate, variant)
+        if (compare) describePalette(baseline, 'current')
+      }
+
+      function selectPalette(key) {
+        variant = key
+        if (variant === 'current') compare = false
+        render()
+        saveLocation()
+      }
+
+      function saveLocation() {
+        const selection = new URLSearchParams({
+          variant,
+          scene,
+          compare: compare ? '1' : '0',
+        })
+        // A fragment update works when the prototype is opened as a local file.
+        const fragment = '#' + selection
+        if (location.hash !== fragment) location.replace(fragment)
+      }
+
+      for (const button of paletteButtons) {
+        button.addEventListener('click', () =>
+          selectPalette(button.dataset.palette)
+        )
+      }
+      for (const button of sceneButtons) {
+        button.addEventListener('click', () => {
+          scene = button.dataset.sceneChoice
+          render()
+          saveLocation()
+        })
+      }
+      compareButton.addEventListener('click', () => {
+        compare = !compare
+        render()
+        saveLocation()
+      })
+
+      document.addEventListener('keydown', event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+          return
+        const focused = document.activeElement
+        if (focused !== document.body && !paletteButtons.includes(focused))
+          return
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        event.preventDefault()
+        const step = event.key === 'ArrowLeft' ? -1 : 1
+        const index =
+          (palettes.indexOf(variant) + step + palettes.length) % palettes.length
+        selectPalette(palettes[index])
+        if (paletteButtons.includes(focused)) paletteButtons[index].focus()
+      })
+
+      translate(document)
+      render()
+    </script>
+  </body>
+</html>

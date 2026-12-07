@@ -1,0 +1,1146 @@
+<!doctype html>
+<html lang="zh-CN" data-color-theme="pond">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PNDS</title>
+    <link rel="stylesheet" href="../../src/theme-variables.css" />
+    <link
+      rel="stylesheet"
+      href="../../src/components/shell/performance-role.css"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 14px/1.45 var(--pnds-font-ui);
+        color: var(--pnds-text);
+        background: var(--pnds-performance-shell);
+      }
+      button,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+      }
+      button:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--pnds-accent-text);
+        outline-offset: -2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .shell {
+        position: relative;
+        isolation: isolate;
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+        height: 100dvh;
+        overflow: hidden;
+      }
+      aside {
+        position: absolute;
+        z-index: 2;
+        inset-block: 12px calc(var(--bar-height, 50px) + 12px);
+        inset-inline-start: 12px;
+        width: min(320px, calc(100% - 24px));
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+        background: var(--pnds-sidebar-bg);
+        border: 1px solid var(--pnds-border);
+        border-radius: var(--app-corner-radius, 16px);
+        box-shadow: var(--pnds-popover-shadow);
+        transition:
+          opacity 200ms ease-out,
+          transform 200ms ease-out;
+      }
+      aside[inert] {
+        opacity: 0;
+        transform: translateX(-20px);
+        pointer-events: none;
+      }
+      #edge {
+        position: absolute;
+        z-index: 1;
+        inset-inline-start: 0;
+        inset-block: 0 var(--bar-height, 50px);
+        width: 14px;
+      }
+      .library {
+        position: relative;
+        flex: none;
+        margin: 5px 20px 0;
+        z-index: 2;
+      }
+      #directory {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        height: 28px;
+        padding: 0 8px;
+        border-radius: 7px;
+        font-size: 13px;
+        font-weight: 550;
+        color: var(--pnds-text-secondary);
+      }
+      #directory:hover,
+      #directory[aria-expanded='true'] {
+        color: var(--pnds-text);
+      }
+      #directory svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+      }
+      #directory span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #directory::after {
+        content: '↔';
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--pnds-text-secondary);
+      }
+      #folders {
+        display: flex;
+        position: relative;
+        width: 100%;
+        min-height: 28px;
+        mask-image: linear-gradient(
+          to right,
+          transparent,
+          black 14%,
+          black 86%,
+          transparent
+        );
+        overflow-x: auto;
+        overflow-y: hidden;
+        overscroll-behavior-x: contain;
+        scroll-snap-type: x mandatory;
+        touch-action: pan-y pinch-zoom;
+        -webkit-user-select: none;
+        user-select: none;
+        scrollbar-width: none;
+        border-radius: 7px;
+        isolation: isolate;
+      }
+      #folders::-webkit-scrollbar {
+        display: none;
+      }
+      #folders:focus {
+        outline: none;
+      }
+      .library[data-keyboard] #folders:focus-visible {
+        outline: 1px solid var(--pnds-accent-text);
+        outline-offset: 1px;
+      }
+      #folders[data-moving] {
+        scroll-snap-type: none;
+      }
+      .folder {
+        position: relative;
+        --name-limit: 132px;
+        --name-inset: 10px;
+        flex: none;
+        inline-size: max-content;
+        min-inline-size: min-content;
+        max-inline-size: calc(var(--name-limit) + 2 * var(--name-inset));
+        padding: 4px var(--name-inset);
+        min-height: 28px;
+        display: grid;
+        place-items: center;
+        scroll-snap-align: center;
+        cursor: grab;
+        user-select: none;
+      }
+      .folder::after {
+        content: '';
+        position: absolute;
+        inset-inline-end: -1.5px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 3px;
+        height: 3px;
+        border-radius: 50%;
+        pointer-events: none;
+        background: var(--pnds-text-secondary);
+        opacity: 0.36;
+      }
+      #folders[data-dragging] .folder {
+        cursor: grabbing;
+      }
+      .folder-label {
+        position: relative;
+        display: block;
+        justify-self: stretch;
+        font-size: 12px;
+        line-height: 16px;
+        text-align: center;
+        white-space: normal;
+        overflow-wrap: normal;
+        word-break: normal;
+        hyphens: none;
+        pointer-events: none;
+      }
+      .folder[aria-selected='true'] .folder-label {
+        text-shadow:
+          0.25px 0 currentColor,
+          -0.25px 0 currentColor;
+      }
+      /* Blend sharp and soft copies across the viewport as the names scroll. */
+      .folder-ink,
+      .folder-label::after {
+        display: block;
+        mask-image: linear-gradient(
+          to right,
+          var(--outer) calc(var(--focus-x) - var(--soft)),
+          var(--inner) calc(var(--focus-x) - var(--sharp)),
+          var(--inner) calc(var(--focus-x) + var(--sharp)),
+          var(--outer) calc(var(--focus-x) + var(--soft))
+        );
+      }
+      .folder-ink {
+        --outer: transparent;
+        --inner: black;
+      }
+      .folder-label::after {
+        --outer: black;
+        --inner: transparent;
+        position: absolute;
+        inset: 0;
+        content: attr(data-name);
+        filter: blur(1.15px);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        aside {
+          transition: none;
+        }
+      }
+      .panel {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 4px 20px 12px;
+      }
+      .empty {
+        font-size: 13px;
+        color: var(--pnds-text-secondary);
+        padding: 16px 8px;
+      }
+      main {
+        position: relative;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        background: var(--pnds-performance-workspace);
+        padding: 28px;
+      }
+      main h1 {
+        font-size: clamp(24px, 4.5vw, 68px);
+        font-weight: 530;
+        letter-spacing: -0.045em;
+        line-height: 1.12;
+        overflow-wrap: anywhere;
+        margin: 10px 0;
+      }
+      main small,
+      main p {
+        color: var(--pnds-text-secondary);
+        font-size: 12px;
+      }
+      main p {
+        font-variant-numeric: tabular-nums;
+      }
+      footer {
+        min-height: 50px;
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        padding-inline: 14px;
+        border-block-start: 1px solid var(--pnds-border);
+        background: var(--pnds-sidebar-bg);
+        font-size: 12px;
+      }
+      footer button,
+      footer select {
+        font-size: 12px;
+        background: var(--pnds-card);
+        border: 1px solid var(--pnds-border);
+        border-radius: 7px;
+        padding: 5px 9px;
+      }
+      footer button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      #sample {
+        margin-inline-start: auto;
+      }
+      #liveFact {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      footer button {
+        flex: none;
+      }
+      @media (max-width: 660px) {
+        footer {
+          flex-wrap: wrap;
+          gap: 6px;
+          padding: 7px;
+        }
+        #liveFact {
+          flex: 1 1 120px;
+        }
+      }
+      .lights {
+        display: flex;
+        gap: 6px;
+        padding: 15px 16px 6px;
+      }
+      .lights i {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: #ee6d65;
+      }
+      .lights i:nth-child(2) {
+        background: #eabc53;
+      }
+      .lights i:nth-child(3) {
+        background: #64be72;
+      }
+      .performance-role-switch {
+        cursor: default;
+      }
+      .dot {
+        width: 16px;
+        height: 16px;
+        border: 1px solid #7aa9d6;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+      }
+      .dot::after {
+        content: '';
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #5c92c5;
+      }
+      .node {
+        font-size: 18px;
+        font-weight: 300;
+      }
+      .cards {
+        display: grid;
+        gap: 4px;
+      }
+      .card {
+        position: relative;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        min-width: 0;
+        padding: 0 8px;
+        border: 1px solid transparent;
+        border-radius: 12px;
+      }
+      .card:hover {
+        background: var(--pnds-pill-hover);
+      }
+      .card.selected {
+        background: var(--pnds-project-selection);
+        border-color: var(--pnds-project-selection-border);
+        box-shadow: var(--pnds-project-selection-shadow);
+      }
+      .card.live::before {
+        content: '';
+        position: absolute;
+        inset-inline-start: 2px;
+        inset-block: 10px;
+        width: 3px;
+        border-radius: 2px;
+        background: var(--pnds-project-selection-marker);
+      }
+      .choose {
+        display: flex;
+        align-items: center;
+        text-align: start;
+        gap: 9px;
+        min-width: 0;
+        min-height: 38px;
+        padding: 2px 3px;
+      }
+      .order,
+      .ver,
+      .source,
+      .detail,
+      .hint {
+        font-size: 11px;
+        color: var(--pnds-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+      .order {
+        min-width: 17px;
+      }
+      .name {
+        font-weight: 570;
+        font-size: 13px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ver {
+        min-width: 0;
+        max-width: 85px;
+        padding: 2px;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        cursor: pointer;
+      }
+      .ver option {
+        background: var(--pnds-card);
+        color: var(--pnds-text);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div id="edge" aria-hidden="true"></div>
+      <aside id="sidebar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="performance-sidebar-identity">
+          <div class="performance-role-navigation">
+            <span class="performance-role-switch"
+              ><i class="dot"></i><b id="host"></b>⌄</span
+            ><span class="node" id="node"></span>
+          </div>
+        </div>
+        <div class="library">
+          <button id="directory" aria-expanded="false" aria-controls="folders">
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+            >
+              <path d="M3 6a1 1 0 0 1 1-1h6l2 2h8a1 1 0 0 1 1 1v11H3Z" /></svg
+            ><span id="folder-name"></span>
+          </button>
+          <div
+            hidden
+            id="folders"
+            role="listbox"
+            aria-orientation="horizontal"
+            tabindex="0"
+          ></div>
+        </div>
+        <section class="panel" id="panel" aria-labelledby="folder-name">
+          <div class="cards" id="projects"></div>
+          <div class="empty" id="empty" hidden></div>
+        </section>
+      </aside>
+      <main>
+        <div>
+          <small id="projectPreview"></small>
+          <h1 id="piece"></h1>
+          <p id="version"></p>
+        </div>
+      </main>
+      <footer>
+        <button id="peek" aria-controls="sidebar" aria-expanded="true">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            style="display: block"
+          >
+            <rect x="2" y="3" width="16" height="14" rx="3" />
+            <path d="M8 3v14" />
+          </svg></button
+        ><button id="load"></button><output id="liveFact"></output
+        ><select id="sample"></select
+        ><select id="theme"></select
+        ><button id="reset"></button>
+      </footer>
+    </div>
+    <script type="application/json" id="prototype-translations">
+      {
+        "title": "演奏模式 · 工程文件夹",
+        "theme": "主题",
+        "themes": ["池塘", "沙地", "暗场", "Brutal"],
+        "host": "池主",
+        "node": "排练室",
+        "folders": ["主页", "上半场", "下半场", "返场备选", "排练", "工具"],
+        "running": "演奏中",
+        "preview": "已选",
+        "version": "版本",
+        "load": "模拟加载",
+        "reset": "复位",
+        "empty": "暂无工程",
+        "catalog": [
+          ["Orbital Fugue", "1.2.0", "1.1.0"],
+          ["Runes", "1.4.0", "1.3.0"],
+          ["Inarticulate III", "1.4.1"],
+          ["Co here-Co hear", "1.0.0"],
+          ["Splash Ink", "1.1.0"],
+          ["潮间带的声响档案与多声部实验", "0.1.0"],
+          ["Inarticulate IV", "1.4.1"],
+          ["Sensor Meter", "1.0.0"],
+          ["Telematic Diagnostics", "1.0.0"]
+        ],
+        "library": "文件夹",
+        "noSelection": "请选择工程",
+        "projectPreview": "工程预览",
+        "showSidebar": "显示工程侧栏",
+        "hideSidebar": "收起工程侧栏",
+        "sample": "原型样例",
+        "smallSample": "6 个中文文件夹",
+        "largeSample": "24 个英文文件夹",
+        "longFolders": [
+          "Home",
+          "Opening Set — Improvised Electronics and Prepared Piano",
+          "Opening Set — Improvised Electronics and String Quartet",
+          "International Contemporary Music Festival · Afternoon Programme",
+          "International Contemporary Music Festival · Evening Programme",
+          "Workshop — Movement and Gesture Studies",
+          "Workshop — Breath, Voice and Resonance",
+          "MultiChannelSpatialAudioRehearsalArchive",
+          "Field Recordings from the Northern Coast",
+          "Audience Participation Studies",
+          "Percussion Ensemble — First Rehearsal",
+          "Percussion Ensemble — Final Rehearsal",
+          "Projection and Lighting Cues",
+          "Microphone and Sensor Calibration",
+          "Dress Rehearsal — Main Hall",
+          "Dress Rehearsal — Studio Theatre",
+          "Friday Evening Programme",
+          "Saturday Afternoon Programme",
+          "Saturday Evening Programme",
+          "Sunday Closing Concert",
+          "Alternate Endings and Encores",
+          "Tour Archive — Spring",
+          "Tour Archive — Autumn",
+          "Utilities"
+        ],
+        "switchFolder": "切换文件夹",
+        "browseFolders": "左右拖动或点击名称切换文件夹，点击中间名称或按 Esc 收起"
+      }
+    </script>
+    <script>
+      const el = id => document.getElementById(id)
+      const t = JSON.parse(el('prototype-translations').textContent)
+      document.title = t.title
+      for (const key of [
+        'host',
+        'node',
+        'empty',
+        'projectPreview',
+        'reset',
+        'load',
+      ])
+        el(key).textContent = t[key]
+      const theme = el('theme')
+      theme.setAttribute('aria-label', t.theme)
+      ;['pond', 'sand', 'stage', 'brutal'].forEach((v, i) =>
+        theme.add(new Option(t.themes[i], v))
+      )
+      theme.onchange = () => {
+        document.documentElement.dataset.colorTheme = theme.value
+        updateDepth()
+      }
+      const baseGroups = [
+        [0, 1, 2, 3, 4, 5, 6],
+        [0, 1, 2],
+        [3, 4, 6],
+        [],
+        [5, 1],
+        [7, 8],
+      ]
+      const sample = el('sample'),
+        directory = el('directory')
+      sample.setAttribute('aria-label', t.sample)
+      sample.add(new Option(t.smallSample, 'small'))
+      sample.add(new Option(t.largeSample, 'large'))
+      sample.value =
+        new URLSearchParams(location.search).get('sample') === 'large'
+          ? 'large'
+          : 'small'
+      let labels,
+        groups,
+        folder,
+        selected,
+        live,
+        liveVersion,
+        versions,
+        selections,
+        expanded = false
+      const current = id => versions.get(id) || t.catalog[id][1]
+      function reset() {
+        labels = sample.value === 'large' ? t.longFolders : t.folders
+        groups = labels.map((_, i) =>
+          i === labels.length - 1 ? baseGroups.at(-1) : baseGroups[i % 5]
+        )
+        clearDrag()
+        suppressClick = false
+        queuedSteps = 0
+        stopSlide()
+        expanded = false
+        buildFolders()
+        folder = 0
+        selected = 1
+        live = 0
+        versions = new Map()
+        selections = new Map([[0, 1]])
+        liveVersion = current(0)
+        el('panel').scrollTop = 0
+        clearTimeout(settleTimer)
+        render()
+      }
+      function visit(index) {
+        if (index === folder) return
+        selections.set(folder, selected)
+        folder = index
+        selected = selections.get(index) ?? null
+        el('panel').scrollTop = 0
+        render()
+        animate(el('projects'), [
+          { opacity: 0.48, transform: 'translateY(3px)' },
+          { opacity: 1, transform: 'none' },
+        ])
+      }
+      const rail = el('folders')
+      rail.setAttribute('aria-label', t.browseFolders)
+      let copyCount
+      let settleTimer,
+        slideFrame,
+        slideTarget,
+        queuedSteps = 0
+      const library = directory.parentElement
+      const reducedMotion = () =>
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const motionOptions = {
+        duration: 240,
+        easing: 'cubic-bezier(.22,.75,.28,1)',
+      }
+      const animate = (element, frames) => {
+        if (!reducedMotion()) element.animate(frames, motionOptions)
+      }
+      function updateFolderList() {
+        directory.setAttribute('aria-expanded', expanded)
+        el('folder-name').textContent = labels[folder]
+        directory.title = t.switchFolder + ' · ' + labels[folder]
+        directory.setAttribute('aria-label', directory.title)
+        directory.hidden = expanded
+        rail.hidden = !expanded
+        rail.setAttribute(
+          'aria-label',
+          labels[folder] + ' · ' + t.browseFolders
+        )
+        rail.setAttribute(
+          'aria-activedescendant',
+          'slot-' + (folder + copyCount)
+        )
+        for (const [i, item] of Array.from(rail.children).entries())
+          item.setAttribute('aria-selected', String(i === folder + copyCount))
+      }
+      // Repeat one full cycle on each side for seamless movement across Home.
+      function buildFolders() {
+        rail.replaceChildren()
+        const n = labels.length
+        copyCount = n
+        for (let i = -copyCount; i < n + copyCount; i++) {
+          const index = (i + n) % n,
+            name = labels[index]
+          const item = document.createElement('span')
+          item.className = 'folder'
+          item.setAttribute('role', 'option')
+          item.id = 'slot-' + (i + copyCount)
+          item.dataset.index = index
+          item.title = name
+          item.setAttribute('aria-label', name)
+          const label = document.createElement('span')
+          label.className = 'folder-label'
+          label.dataset.name = name
+          label.setAttribute('aria-hidden', 'true')
+          const ink = document.createElement('span')
+          ink.className = 'folder-ink'
+          ink.textContent = name
+          label.append(ink)
+          item.append(label)
+          item.onclick = () => {
+            queuedSteps = 0
+            if (index === folder && !slideTarget) {
+              setBrowsing(false, true)
+              return
+            }
+            slideTo(item)
+          }
+          rail.append(item)
+        }
+      }
+      function centeredPosition(left = rail.scrollLeft) {
+        let nearest = 0
+        for (let i = 1; i < rail.children.length; i++) {
+          if (
+            Math.abs(targetLeft(rail.children[i]) - left) >=
+            Math.abs(targetLeft(rail.children[nearest]) - left)
+          )
+            break
+          nearest = i
+        }
+        return nearest
+      }
+      function updateDepth() {
+        if (!expanded || !rail.clientWidth) return
+        const half = rail.clientWidth / 2
+        rail.style.setProperty('--sharp', half * 0.32 + 'px')
+        rail.style.setProperty('--soft', half * 0.92 + 'px')
+        for (const item of rail.children) {
+          const left = item.offsetLeft - rail.scrollLeft
+          if (left + item.offsetWidth < 0 || left > 2 * half) continue
+          const label = item.firstElementChild
+          label.style.setProperty(
+            '--focus-x',
+            half - left - label.offsetLeft + 'px'
+          )
+        }
+      }
+      function targetLeft(item) {
+        return item.offsetLeft + (item.offsetWidth - rail.clientWidth) / 2
+      }
+      function alignTo(item) {
+        rail.scrollTo({ left: targetLeft(item), behavior: 'instant' })
+        updateDepth()
+      }
+      function stopSlide(releaseSnap = true) {
+        cancelAnimationFrame(slideFrame)
+        slideFrame = undefined
+        slideTarget = null
+        if (releaseSnap) delete rail.dataset.moving
+        clearTimeout(settleTimer)
+      }
+      function slideTo(item, glideDistance) {
+        const start = rail.scrollLeft
+        stopSlide(false)
+        rail.focus({ preventScroll: true })
+        const gliding = glideDistance !== undefined
+        const end = gliding ? start + glideDistance : targetLeft(item)
+        const duration = gliding
+          ? Math.min(580, 180 + Math.abs(glideDistance) * 0.6)
+          : Math.abs(end - start) > rail.clientWidth * 0.3
+            ? 190
+            : 160
+        function finish() {
+          alignTo(item)
+          stopSlide()
+          settle()
+          if (queuedSteps) {
+            const direction = Math.sign(queuedSteps)
+            queuedSteps -= direction
+            slideTo(rail.children[folder + copyCount + direction])
+          }
+        }
+        if (reducedMotion() || Math.abs(end - start) < 1) {
+          finish()
+          return
+        }
+        rail.dataset.moving = ''
+        slideTarget = item
+        const started = performance.now()
+        function frame(now) {
+          const t = Math.min(1, (now - started) / duration)
+          const eased = 1 - (1 - t) ** (gliding ? 3 : 2.4)
+          const position = start + (end - start) * eased
+          rail.scrollLeft = gliding ? wrapOffset(position) : position
+          updateDepth()
+          if (t < 1) {
+            slideFrame = requestAnimationFrame(frame)
+            return
+          }
+          finish()
+        }
+        slideFrame = requestAnimationFrame(frame)
+      }
+      function settle() {
+        if (!expanded || !rail.clientWidth || slideTarget || drag?.active)
+          return
+        const position = centeredPosition(),
+          index = Number(rail.children[position].dataset.index)
+        visit(index)
+        if (position !== index + copyCount)
+          alignTo(rail.children[index + copyCount])
+        else updateDepth()
+      }
+      rail.addEventListener(
+        'wheel',
+        () => {
+          queuedSteps = 0
+          if (slideTarget) stopSlide()
+        },
+        { passive: true }
+      )
+      let drag = null,
+        suppressClick = false
+      // Scroll through the duplicate end slots, then rebase by a whole cycle.
+      function wrapOffset(x) {
+        const first = targetLeft(rail.children[copyCount])
+        const period =
+          targetLeft(rail.children[copyCount + labels.length]) - first
+        return first + ((((x - first) % period) + period) % period)
+      }
+      function clearDrag() {
+        const id = drag?.id
+        drag = null
+        delete rail.dataset.dragging
+        if (id !== undefined && rail.hasPointerCapture(id))
+          rail.releasePointerCapture(id)
+      }
+      rail.onpointerdown = e => {
+        if (!expanded || drag || !e.isPrimary || e.button !== 0) return
+        suppressClick = false
+        const catching = !!slideTarget
+        if (catching) stopSlide(false)
+        queuedSteps = 0
+        drag = {
+          id: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          left: rail.scrollLeft,
+          lastX: e.clientX,
+          lastTime: e.timeStamp,
+          velocity: 0,
+          active: false,
+          catching,
+        }
+      }
+      window.addEventListener('pointermove', e => {
+        if (!drag || e.pointerId !== drag.id) return
+        const dx = e.clientX - drag.x,
+          dy = e.clientY - drag.y
+        if (!drag.active) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 5) return
+          if (Math.abs(dy) > Math.abs(dx)) {
+            endDrag(e, true)
+            return
+          }
+          drag.active = true
+          stopSlide(false)
+          rail.dataset.dragging = ''
+          rail.dataset.moving = ''
+          if (e.isTrusted) rail.setPointerCapture(e.pointerId)
+          rail.focus({ preventScroll: true })
+        }
+        const dt = Math.max(1, e.timeStamp - drag.lastTime)
+        const velocity = Math.max(
+          -4,
+          Math.min(4, (drag.lastX - e.clientX) / dt)
+        )
+        const weight = 1 - Math.exp(-dt / 32)
+        drag.velocity += (velocity - drag.velocity) * weight
+        drag.lastTime = e.timeStamp
+        drag.lastX = e.clientX
+        rail.scrollLeft = wrapOffset(drag.left - dx)
+        updateDepth()
+      })
+      function endDrag(e, cancelled = false) {
+        if (!drag || (e && e.pointerId !== drag.id)) return
+        const gesture = drag
+        clearDrag()
+        if (!gesture.active && !gesture.catching) return
+        suppressClick = true
+        if (!rail.clientWidth) return
+        const age = e ? Math.max(0, e.timeStamp - gesture.lastTime) : Infinity
+        const velocity =
+          cancelled || reducedMotion()
+            ? 0
+            : gesture.velocity * Math.exp(-age / 48)
+        const travel = velocity * 150
+        const projected = wrapOffset(rail.scrollLeft + travel)
+        const item = rail.children[centeredPosition(projected)]
+        slideTo(item, travel + targetLeft(item) - projected)
+      }
+      window.addEventListener('pointerup', e => endDrag(e))
+      window.addEventListener('pointercancel', e => endDrag(e, true))
+      rail.onlostpointercapture = e => {
+        if (e.target === rail) endDrag(e, true)
+      }
+      rail.addEventListener(
+        'click',
+        e => {
+          if (suppressClick) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            suppressClick = false
+          }
+        },
+        true
+      )
+      rail.onscroll = () => {
+        if (slideTarget || drag?.active) return
+        updateDepth()
+        clearTimeout(settleTimer)
+        settleTimer = setTimeout(settle, 140)
+      }
+      function setBrowsing(open, restore = false) {
+        if (expanded === open) return
+        clearDrag()
+        const center = rail.children[folder + copyCount]
+        const heading = el('folder-name')
+        const midpoint = el => {
+          const r = el.getBoundingClientRect()
+          return r.left + r.width / 2
+        }
+        const from = open ? midpoint(heading) : midpoint(center)
+        library.getAnimations({ subtree: true }).forEach(a => a.cancel())
+        queuedSteps = 0
+        stopSlide()
+        expanded = open
+        updateFolderList()
+        if (open) {
+          alignTo(center)
+          rail.focus({ preventScroll: true })
+          animate(center.firstChild, [
+            { transform: 'translateX(' + (from - midpoint(center)) + 'px)' },
+            { transform: 'none' },
+          ])
+          for (const sign of [-2, -1, 1, 2]) {
+            const side = rail.children[folder + copyCount + sign]
+            animate(side.firstChild, [
+              { opacity: 0, transform: 'translateX(' + sign * 16 + 'px)' },
+              { opacity: 1, transform: 'none' },
+            ])
+          }
+        } else {
+          animate(directory, [
+            { transform: 'translateX(' + (from - midpoint(heading)) + 'px)' },
+            { transform: 'none' },
+          ])
+          if (restore) directory.focus({ preventScroll: true })
+        }
+      }
+      document.addEventListener(
+        'pointerdown',
+        () => delete library.dataset.keyboard,
+        true
+      )
+      library.addEventListener('keydown', () => {
+        library.dataset.keyboard = ''
+      })
+      directory.onclick = () => setBrowsing(true)
+      directory.onkeydown = e => {
+        if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault()
+          setBrowsing(true)
+        }
+      }
+      rail.onkeydown = e => {
+        if (['Escape', 'Enter', ' '].includes(e.key)) {
+          e.preventDefault()
+          setBrowsing(false, true)
+          return
+        }
+        const delta = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+        if (delta) {
+          e.preventDefault()
+          if (slideTarget) queuedSteps += delta
+          else slideTo(rail.children[folder + copyCount + delta])
+        }
+      }
+      rail.onmousedown = e => {
+        if (e.button === 0) e.preventDefault()
+      }
+      rail.onfocusout = e => {
+        if (expanded && e.relatedTarget && !rail.contains(e.relatedTarget))
+          setBrowsing(false)
+      }
+      document.addEventListener('pointerdown', e => {
+        if (expanded && !e.target.closest('.library')) setBrowsing(false)
+      })
+      sample.onchange = () => {
+        reset()
+        reveal(true)
+      }
+      function versionControl(id) {
+        const values = t.catalog[id].slice(1)
+        if (values.length === 1) {
+          const s = document.createElement('span')
+          s.className = 'source'
+          s.textContent = current(id)
+          return s
+        }
+        const s = document.createElement('select')
+        s.className = 'ver'
+        s.setAttribute('aria-label', t.catalog[id][0] + ' · ' + t.version)
+        values.forEach(v => s.add(new Option(v, v)))
+        s.value = current(id)
+        s.onchange = () => {
+          versions.set(id, s.value)
+          selected = id
+          const panel = el('projects')
+          render()
+          panel
+            .querySelector('[data-id="' + id + '"] select')
+            ?.focus({ preventScroll: true })
+        }
+        return s
+      }
+      function card(id, i) {
+        const active = id === selected,
+          playing = id === live
+        const row = document.createElement('div')
+        row.className =
+          'card' + (active ? ' selected' : '') + (playing ? ' live' : '')
+        row.dataset.id = id
+        const b = document.createElement('button')
+        b.className = 'choose'
+        b.title = t.catalog[id][0]
+        b.setAttribute('aria-pressed', active)
+        b.setAttribute(
+          'aria-label',
+          t.catalog[id][0] + (playing ? ' · ' + t.running : '')
+        )
+        b.innerHTML =
+          '<span class="order">' +
+          String(i + 1).padStart(2, '0') +
+          '</span><span class="name"></span>'
+        b.lastChild.textContent = t.catalog[id][0]
+        b.onclick = () => {
+          selected = id
+          const panel = el('projects')
+          render()
+          panel
+            .querySelector('[data-id="' + id + '"] .choose')
+            .focus({ preventScroll: true })
+        }
+        row.append(b)
+        row.append(versionControl(id))
+        row.onclick = event => {
+          if (!event.target.closest('button, select')) b.click()
+        }
+        return row
+      }
+      function render() {
+        updateFolderList()
+        el('projects').replaceChildren(...groups[folder].map(card))
+        el('empty').hidden = groups[folder].length > 0
+        el('piece').textContent =
+          selected === null ? t.noSelection : t.catalog[selected][0]
+        el('version').textContent =
+          selected === null ? '' : t.version + ' ' + current(selected)
+        el('liveFact').textContent =
+          t.running + ' · ' + t.catalog[live][0] + ' ' + liveVersion
+        el('load').disabled =
+          selected === null ||
+          (selected === live && liveVersion === current(selected))
+      }
+      el('load').onclick = () => {
+        if (selected !== null) {
+          live = selected
+          liveVersion = current(selected)
+          render()
+        }
+      }
+      const sidebar = el('sidebar'),
+        peek = el('peek'),
+        edge = el('edge')
+      let hovered = false,
+        cmd = false
+      function reveal(open) {
+        if (!open && expanded) setBrowsing(false)
+        if (!open && sidebar.contains(document.activeElement))
+          peek.focus({ preventScroll: true })
+        sidebar.toggleAttribute('inert', !open)
+        peek.setAttribute('aria-expanded', open)
+        peek.title = open ? t.hideSidebar : t.showSidebar
+        peek.setAttribute('aria-label', peek.title)
+      }
+      function release() {
+        if (
+          !expanded &&
+          !hovered &&
+          !cmd &&
+          !sidebar.querySelector(':focus-visible') &&
+          (selected === null || selected === live)
+        )
+          reveal(false)
+      }
+      edge.onpointerenter = () => reveal(true)
+      edge.onclick = () => reveal(true)
+      sidebar.onpointerenter = () => {
+        hovered = true
+      }
+      sidebar.onpointerleave = () => {
+        hovered = false
+        release()
+      }
+      peek.onclick = () => reveal(sidebar.hasAttribute('inert'))
+      document.querySelector('main').onclick = () => reveal(false)
+      window.addEventListener('keydown', e => {
+        if (e.key === 'Meta') {
+          cmd = true
+          reveal(true)
+        }
+        if (
+          e.key === 'Escape' &&
+          !e.defaultPrevented &&
+          !(e.target instanceof HTMLSelectElement)
+        )
+          reveal(false)
+      })
+      window.addEventListener('keyup', e => {
+        if (e.key === 'Meta') {
+          cmd = false
+          release()
+        }
+      })
+      window.addEventListener('blur', () => {
+        endDrag(null, true)
+        cmd = false
+        hovered = false
+      })
+      const footer = document.querySelector('footer')
+      const syncBar = () =>
+        document
+          .querySelector('.shell')
+          .style.setProperty('--bar-height', footer.offsetHeight + 'px')
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(syncBar).observe(footer)
+        new ResizeObserver(() => {
+          if (expanded && !slideTarget && !drag)
+            alignTo(rail.children[folder + copyCount])
+        }).observe(library)
+      }
+      syncBar()
+      reveal(true)
+      el('reset').onclick = () => {
+        reset()
+        reveal(true)
+      }
+      reset()
+    </script>
+  </body>
+</html>

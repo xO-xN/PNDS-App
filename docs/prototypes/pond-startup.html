@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PNDS</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #f1f5f8;
+        --ink: #293541;
+        --quiet: #495b68;
+        --pond: #285a8d;
+        --rail: #d4e3f0;
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          'Helvetica Neue',
+          'PingFang SC',
+          sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100svh;
+        display: grid;
+        grid-template-rows: 1fr auto;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+      }
+      button,
+      summary,
+      select {
+        cursor: pointer;
+      }
+      button,
+      summary {
+        color: var(--quiet);
+        background: none;
+        border: 0;
+      }
+      button:focus-visible,
+      summary:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--pond);
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
+      main {
+        display: grid;
+        place-items: center;
+        min-height: 230px;
+        text-align: center;
+        padding: 24px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        line-height: 28px;
+        font-weight: 520;
+        letter-spacing: -0.025em;
+      }
+      #progress {
+        height: 2px;
+        width: 144px;
+        margin: 20px auto 14px;
+        position: relative;
+        border-radius: 1px;
+        overflow: hidden;
+      }
+      #progress::after {
+        content: '';
+        display: block;
+        height: 100%;
+        background: var(--pond);
+        border-radius: inherit;
+      }
+      #progress[data-design='line'] {
+        background: var(--rail);
+      }
+      #progress[data-design='line']::after {
+        transform-origin: left;
+        transform: scaleX(var(--fraction));
+        transition: transform 0.24s ease-out;
+      }
+      #progress[data-design='drift']::after {
+        width: 24px;
+        animation: drift 2.8s ease-in-out infinite alternate;
+      }
+      @keyframes drift {
+        from {
+          transform: translateX(0);
+        }
+        to {
+          transform: translateX(120px);
+        }
+      }
+      #progress[data-design='drift'][data-state='done']::after {
+        animation: none;
+        transform: translateX(120px);
+      }
+      #progress:not([data-state='waiting'])::after {
+        animation-play-state: paused;
+      }
+      :root[data-reduced='true'] #progress::after {
+        animation: none;
+        transition: none;
+      }
+      :root[data-reduced='true'] #progress[data-design='drift']::after {
+        margin-inline: auto;
+        transform: none;
+      }
+      #status {
+        color: var(--quiet);
+        font-size: 12px;
+        margin: 0;
+        min-height: 18px;
+      }
+      #status[data-state='timedOut'] {
+        color: #755015;
+      }
+      #status-message {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .status-glyph {
+        display: inline-block;
+        white-space: pre;
+      }
+      :root[data-reduced='false'] .status-glyph {
+        animation: status-wave 480ms ease-in-out backwards;
+        animation-delay: calc(var(--wave-index) * 100ms);
+      }
+      @keyframes status-wave {
+        0%,
+        100% {
+          transform: translateY(0);
+        }
+        50% {
+          transform: translateY(-6px);
+        }
+      }
+      .action-slot {
+        height: 34px;
+      }
+      #action {
+        padding: 6px 12px;
+        font-size: 12px;
+        color: var(--pond);
+      }
+      footer {
+        justify-self: center;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        position: relative;
+        margin: 0 12px 20px;
+        font-size: 12px;
+      }
+      footer button,
+      summary {
+        min-height: 32px;
+        padding: 6px 9px;
+        line-height: 20px;
+      }
+      footer button:hover,
+      summary:hover,
+      #action:hover {
+        color: var(--ink);
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      .variants {
+        display: flex;
+        gap: 4px;
+        padding-inline-end: 10px;
+        border-inline-end: 1px solid #bdcbd6;
+      }
+      .variants [aria-pressed='true'] {
+        color: var(--pond);
+        text-decoration: underline;
+        text-underline-offset: 5px;
+        text-decoration-thickness: 2px;
+      }
+      summary {
+        list-style: none;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary::after {
+        content: '';
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        margin-inline-start: 6px;
+        border-inline-end: 1px solid;
+        border-block-end: 1px solid;
+        transform: translateY(-2px) rotate(45deg);
+      }
+      details[open] summary::after {
+        transform: rotate(225deg);
+      }
+      .panel {
+        position: absolute;
+        inset-inline-end: 0;
+        bottom: calc(100% + 7px);
+        width: 224px;
+        padding: 14px;
+        background: #fcfdff;
+        border: 1px solid #bdcbd6;
+        border-radius: 8px;
+        box-shadow: 0 3px 12px #29354112;
+        display: grid;
+        gap: 10px;
+        text-align: start;
+      }
+      .field {
+        display: grid;
+        gap: 3px;
+        color: var(--quiet);
+      }
+      select {
+        width: 100%;
+        min-height: 28px;
+        border-radius: 4px;
+        border: 1px solid #bdcbd6;
+        color: var(--ink);
+        background: #fcfdff;
+      }
+      input {
+        accent-color: var(--pond);
+      }
+      #language {
+        justify-self: start;
+        padding: 2px 0;
+      }
+      @media (max-width: 380px) {
+        footer {
+          gap: 2px;
+        }
+        .variants {
+          padding-inline-end: 3px;
+        }
+        footer button,
+        summary {
+          padding-inline: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section aria-labelledby="score">
+        <h1 id="score">Inarticulate III</h1>
+        <div id="progress" role="progressbar"></div>
+        <p id="status" role="status" aria-atomic="true">
+          <span id="status-message"></span
+          ><span id="status-visual" aria-hidden="true"></span>
+        </p>
+        <div class="action-slot">
+          <button type="button" id="action"></button>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="variants" id="variants" role="group">
+        <button type="button" data-copy="line" data-design="line"></button
+        ><button type="button" data-copy="drift" data-design="drift"></button>
+      </div>
+      <button id="replay" type="button" data-copy="replay"></button>
+      <details id="options">
+        <summary data-copy="controls"></summary>
+        <div class="panel">
+          <label class="field"
+            ><span data-copy="scenario"></span
+            ><select id="scenario">
+              <option value="normal" data-copy="normal"></option>
+              <option value="fast" data-copy="fast"></option>
+              <option value="slow" data-copy="slow"></option>
+              <option value="timeout" data-copy="timeout"></option></select
+          ></label>
+          <label class="field"
+            ><span data-copy="audio"></span
+            ><select id="audio">
+              <option value="internal" data-copy="internal"></option>
+              <option value="external" data-copy="external"></option>
+              <option value="none" data-copy="none"></option></select
+          ></label>
+          <label class="field"
+            ><span data-copy="inspect"></span
+            ><select id="stage"></select
+          ></label>
+          <label
+            ><input type="checkbox" id="reduced" />
+            <span data-copy="motion"></span
+          ></label>
+          <button type="button" id="language" data-copy="language"></button>
+        </div>
+      </details>
+    </footer>
+    <script type="application/json" id="prototype-translations">
+      {
+        "zh-CN": {
+          "title": "工程启动",
+          "choose": "选择加载条",
+          "controls": "预览选项",
+          "scenario": "模拟场景",
+          "normal": "常规启动",
+          "fast": "快速启动",
+          "slow": "监视器慢响应",
+          "timeout": "监视器超时",
+          "audio": "工程音频模式",
+          "internal": "内部音频",
+          "external": "外部音频",
+          "none": "无音频",
+          "inspect": "查看启动阶段",
+          "project": "工程准备",
+          "engine": "音频引擎",
+          "service": "工程服务",
+          "monitor": "监视器页面",
+          "projectLive": "正在准备工程",
+          "engineLive": "正在启动音频引擎",
+          "serviceLive": "正在启动工程服务",
+          "monitorLive": "正在等待监视器页面",
+          "done": "监视器已就绪",
+          "timedOut": "监视器页面响应超时",
+          "cancelled": "已取消启动",
+          "cancel": "取消",
+          "retry": "重试",
+          "replay": "重播",
+          "motion": "减少动态效果",
+          "language": "English",
+          "stagesDone": "已完成 {done} / {total} 个阶段",
+          "line": "细线",
+          "drift": "短划"
+        },
+        "en": {
+          "title": "Project startup",
+          "choose": "Choose an indicator",
+          "controls": "Preview options",
+          "scenario": "Simulated startup",
+          "normal": "Typical startup",
+          "fast": "Fast startup",
+          "slow": "Slow monitor",
+          "timeout": "Monitor timeout",
+          "audio": "Project audio mode",
+          "internal": "Internal",
+          "external": "External",
+          "none": "None",
+          "inspect": "Inspect a stage",
+          "project": "Project setup",
+          "engine": "Audio engine",
+          "service": "Score server",
+          "monitor": "Monitor page",
+          "projectLive": "Preparing project",
+          "engineLive": "Starting audio engine",
+          "serviceLive": "Starting score server",
+          "monitorLive": "Waiting for the monitor page",
+          "done": "Monitor ready",
+          "timedOut": "Monitor page timed out",
+          "cancelled": "Startup cancelled",
+          "cancel": "Cancel",
+          "retry": "Retry",
+          "replay": "Replay",
+          "motion": "Reduce motion",
+          "language": "简体中文",
+          "stagesDone": "{done} of {total} stages complete",
+          "line": "Line",
+          "drift": "Dash"
+        }
+      }
+    </script>
+    <script>
+      'use strict'
+      const get = id => document.getElementById(id)
+      const catalog = JSON.parse(get('prototype-translations').textContent)
+      const motion = matchMedia('(prefers-reduced-motion: reduce)')
+      const buttons = [...document.querySelectorAll('.variants button')]
+      let lang = 'zh-CN',
+        design = 'line',
+        stage = 2,
+        state = 'waiting',
+        timer
+      const t = key => catalog[lang][key]
+      const steps = () =>
+        get('audio').value === 'internal'
+          ? ['project', 'engine', 'service', 'monitor']
+          : ['project', 'service', 'monitor']
+
+      const characters = new Intl.Segmenter(undefined, {
+        granularity: 'grapheme',
+      })
+      function renderStatus(message) {
+        const announcement = get('status-message')
+        if (announcement.textContent === message) return
+        announcement.textContent = message
+        const glyphs = Array.from(
+          characters.segment(message),
+          part => part.segment
+        )
+        let beat = 0
+        get('status-visual').replaceChildren(
+          ...glyphs.map(text => {
+            if (!text.trim()) return document.createTextNode(text)
+            const glyph = document.createElement('span')
+            glyph.className = 'status-glyph'
+            glyph.textContent = text
+            glyph.style.setProperty('--wave-index', String(beat++))
+            return glyph
+          })
+        )
+      }
+
+      function render() {
+        const sequence = steps(),
+          completed = state === 'done' ? sequence.length : stage
+        const progress = get('progress')
+        const status =
+          state === 'waiting' ? t(sequence[stage] + 'Live') : t(state)
+        progress.dataset.design = design
+        progress.dataset.state = state
+        progress.style.setProperty(
+          '--fraction',
+          String(completed / sequence.length)
+        )
+        progress.setAttribute('aria-label', t('title'))
+        progress.setAttribute('aria-valuemin', '0')
+        progress.setAttribute('aria-valuemax', String(sequence.length))
+        if (design === 'line' || state === 'done')
+          progress.setAttribute('aria-valuenow', String(completed))
+        else progress.removeAttribute('aria-valuenow')
+        progress.setAttribute(
+          'aria-valuetext',
+          design === 'line'
+            ? status +
+                ' · ' +
+                t('stagesDone')
+                  .replace('{done}', completed)
+                  .replace('{total}', sequence.length)
+            : status
+        )
+        get('status').dataset.state = state
+        renderStatus(status)
+        get('action').hidden = state === 'done' || state === 'cancelled'
+        get('action').textContent = t(state === 'timedOut' ? 'retry' : 'cancel')
+        get('stage').value = sequence[stage]
+        for (const button of buttons)
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.design === design)
+          )
+      }
+      function stageOptions() {
+        get('stage').replaceChildren(
+          ...steps().map(key => new Option(t(key), key))
+        )
+      }
+      function localize() {
+        document.documentElement.lang = lang
+        document.title = 'PNDS · ' + t('title')
+        for (const node of document.querySelectorAll('[data-copy]'))
+          node.textContent = t(node.dataset.copy)
+        get('variants').setAttribute('aria-label', t('choose'))
+        stageOptions()
+        render()
+      }
+      function replay() {
+        clearTimeout(timer)
+        stage = 0
+        state = 'waiting'
+        const scenario = get('scenario').value
+        function advance() {
+          render()
+          if (state !== 'waiting') return
+          const last = stage === steps().length - 1
+          let delay = scenario === 'fast' ? 160 : 1000
+          if (last && scenario === 'slow') delay = 6500
+          if (last && scenario === 'timeout') delay = 10000
+          timer = setTimeout(() => {
+            if (last) state = scenario === 'timeout' ? 'timedOut' : 'done'
+            else stage++
+            advance()
+          }, delay)
+        }
+        advance()
+      }
+      function motionSetting(value) {
+        get('reduced').checked = value
+        document.documentElement.dataset.reduced = String(value)
+      }
+      function closeOptions() {
+        get('options').open = false
+        get('options').querySelector('summary').focus()
+      }
+      motionSetting(motion.matches)
+      motion.addEventListener('change', event => motionSetting(event.matches))
+      get('reduced').onchange = event => motionSetting(event.target.checked)
+      get('replay').onclick = replay
+      get('action').onclick = () => {
+        if (state === 'timedOut') return replay()
+        clearTimeout(timer)
+        state = 'cancelled'
+        render()
+        get('replay').focus()
+      }
+      get('scenario').onchange = () => {
+        closeOptions()
+        replay()
+      }
+      get('audio').onchange = () => {
+        stageOptions()
+        closeOptions()
+        replay()
+      }
+      get('stage').onchange = event => {
+        clearTimeout(timer)
+        stage = steps().indexOf(event.target.value)
+        state = 'waiting'
+        closeOptions()
+        render()
+      }
+      get('language').onclick = () => {
+        lang = lang === 'zh-CN' ? 'en' : 'zh-CN'
+        localize()
+      }
+      for (const button of buttons)
+        button.onclick = () => {
+          design = button.dataset.design
+          render()
+        }
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && get('options').open) closeOptions()
+      })
+      document.addEventListener('pointerdown', event => {
+        if (!get('options').contains(event.target)) get('options').open = false
+      })
+      localize()
+    </script>
+  </body>
+</html>

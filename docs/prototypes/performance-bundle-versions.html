@@ -1,0 +1,910 @@
+<!doctype html>
+<!-- PNDS review prototype. Compact version menu on the 57px Host card.
+     Project versions and runtime data are illustrative. -->
+<html lang="zh-CN" data-color-theme="pond">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PNDS · 工程包版本下拉原型</title>
+    <link rel="stylesheet" href="../../src/theme-variables.css" />
+    <link rel="stylesheet" href="../../src/components/readme/cover-page.css" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color: var(--pnds-text);
+        background: var(--pnds-performance-shell);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+      }
+      body {
+        display: grid;
+        grid-template-rows: minmax(540px, 1fr) auto;
+        gap: 12px;
+        margin: 0;
+        min-height: 100dvh;
+        padding: 12px;
+      }
+      button {
+        padding: 0;
+        border: 0;
+        color: inherit;
+        background: none;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--pnds-accent-text);
+        outline-offset: 2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .window {
+        display: grid;
+        grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) 50px;
+        overflow: hidden;
+        border: 1px solid var(--pnds-border);
+        border-radius: 14px;
+        background: var(--pnds-performance-shell);
+        box-shadow: var(--pnds-popover-shadow);
+      }
+      .sidebar {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        border-inline-start: 1px solid transparent;
+        border-inline-end: 1px solid var(--pnds-border);
+        background: var(--pnds-sidebar-bg);
+      }
+      .titlebar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding-inline: 16px;
+      }
+      .light {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #f26057;
+      }
+      .light:nth-child(2) {
+        background: #e9b53c;
+      }
+      .light:nth-child(3) {
+        background: #49bd5a;
+      }
+      .identity {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 0 16px 17px;
+        font-size: 18px;
+      }
+      .identity strong {
+        font-weight: 600;
+      }
+      .identity span {
+        font-weight: 300;
+      }
+      .folderbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 0 16px 8px;
+        color: var(--pnds-text-secondary);
+        font-size: 13px;
+      }
+      .folderbar h1 {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        font: inherit;
+        font-weight: 550;
+      }
+      .folder-icon {
+        width: 13px;
+        height: 9px;
+        border: 1px solid currentColor;
+        border-radius: 2px;
+        box-shadow: -1px -3px 0 -1px currentColor;
+      }
+      .folders {
+        display: flex;
+        align-items: center;
+        border: 1px solid var(--pnds-border);
+        border-radius: 9px;
+      }
+      .folders button {
+        padding: 4px 8px;
+        border-radius: 8px;
+        font-size: 11px;
+      }
+      .folders button[aria-pressed='true'] {
+        color: var(--pnds-text);
+        background: var(--pnds-project-selection);
+      }
+      .projects {
+        display: grid;
+        align-content: start;
+        gap: 4px;
+        overflow-y: auto;
+        padding: 0 12px 8px;
+      }
+      .project {
+        position: relative;
+        display: flex;
+        align-items: center;
+        height: 57px;
+        min-height: 57px;
+        margin: 0;
+        padding-inline: 16px 10px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+      }
+      .project:hover {
+        background: var(--pnds-pill-hover);
+      }
+      .project[data-selected] {
+        border-color: var(--pnds-project-selection-border);
+        background: var(--pnds-project-selection);
+        box-shadow: var(--pnds-project-selection-shadow);
+      }
+      .project[data-running]::before {
+        position: absolute;
+        inset-block: 14px;
+        inset-inline-start: 5px;
+        width: 3px;
+        border-radius: 2px;
+        background: var(--pnds-project-selection-marker);
+        content: '';
+      }
+      .project-number {
+        flex: 0 0 22px;
+        margin-inline-end: 8px;
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      .project-name {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding-block: 9px;
+        overflow: hidden;
+        border-radius: 4px;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: start;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .version-trigger,
+      .remove-single {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-width: 26px;
+        height: 28px;
+        margin-inline-start: 4px;
+        padding-inline: 6px;
+        border-radius: 6px;
+        color: var(--pnds-text-secondary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      :is(.version-trigger, .remove-single):is(:hover, [aria-expanded='true']) {
+        color: var(--pnds-text);
+        background: var(--pnds-pill-hover);
+      }
+      .chevron {
+        width: 6px;
+        height: 6px;
+        border-inline-end: 1px solid currentColor;
+        border-block-end: 1px solid currentColor;
+        transform: translateY(-2px) rotate(45deg);
+      }
+      .remove-single {
+        opacity: 0;
+        font-size: 15px;
+      }
+      :is(.project:hover, .project:focus-within) .remove-single {
+        opacity: 1;
+      }
+      .main {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
+        background: var(--pnds-performance-workspace);
+      }
+      .cover-metadata:has(#cover-version) {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+      }
+      #cover-version {
+        font-variant-numeric: tabular-nums;
+      }
+      .readme-document {
+        height: 100%;
+        overflow-y: auto;
+        padding: 32px;
+      }
+      .readme-document article {
+        max-width: 672px;
+        padding-block-end: 64px;
+        margin-inline: auto;
+        font-size: 14px;
+        line-height: 1.7;
+      }
+      .readme-document h1 {
+        margin-block: 0;
+        font-size: 26px;
+        line-height: 1.3;
+      }
+      .readme-document h2 {
+        font-size: 18px;
+      }
+      .readme-document .document-version {
+        display: block;
+        margin-block: 6px 18px;
+        color: var(--pnds-text-secondary);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .footer {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-inline: 16px;
+        border-block-start: 1px solid var(--pnds-border);
+        background: var(--pnds-sidebar-bg);
+        font-size: 12px;
+      }
+      .footer output {
+        overflow: hidden;
+        color: var(--pnds-text-secondary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .footer-status {
+        display: flex;
+        min-width: 0;
+        flex-wrap: wrap;
+        column-gap: 16px;
+        row-gap: 3px;
+        color: var(--pnds-text-secondary);
+      }
+      .footer-status strong {
+        margin-inline-start: 5px;
+        color: var(--pnds-text);
+        font-weight: 600;
+      }
+      .load {
+        flex: none;
+        min-width: 80px;
+        height: 32px;
+        padding-inline: 12px;
+        border-radius: 7px;
+        color: var(--pnds-accent-foreground);
+        background: var(--pnds-accent);
+        font-weight: 600;
+      }
+      .load:hover:not(:disabled) {
+        background: var(--pnds-accent-hover);
+      }
+      .menu {
+        position: fixed;
+        z-index: 10;
+        width: 176px;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - 16px);
+        overflow-y: auto;
+        padding: 4px;
+        border: 1px solid var(--pnds-border);
+        border-radius: 9px;
+        background: var(--pnds-card);
+        box-shadow: var(--pnds-popover-shadow);
+      }
+      .menu button {
+        min-height: 28px;
+        border-radius: 5px;
+      }
+      .menu .version-option {
+        display: grid;
+        grid-template-columns: 13px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        padding-inline: 5px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        text-align: start;
+      }
+      .menu button:focus-visible {
+        outline-offset: -2px;
+      }
+      .menu > .version-option:is(:hover, :focus-visible) {
+        background: var(--pnds-pill-hover);
+      }
+      .menu .checkmark {
+        color: var(--pnds-accent-text);
+        text-align: center;
+      }
+      .menu .note {
+        color: var(--pnds-text-secondary);
+        font-size: 10px;
+      }
+      .menu .menu-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .menu hr {
+        margin: 3px 4px;
+        border: 0;
+        border-block-start: 1px solid var(--pnds-border);
+      }
+      .version-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 28px;
+        gap: 2px;
+        border-radius: 5px;
+      }
+      .version-row:is(:hover, :has(:focus-visible)) {
+        background: var(--pnds-pill-hover);
+      }
+      .menu .remove-version {
+        font-size: 16px;
+        line-height: 1;
+        color: var(--pnds-text-secondary);
+        opacity: 0;
+      }
+      .version-row:hover .remove-version:not(:disabled),
+      .menu .remove-version:focus-visible {
+        opacity: 1;
+      }
+      .version-row:hover .remove-version:disabled {
+        opacity: 0.45;
+      }
+      .menu .remove-version:is(:hover, :focus-visible):not(:disabled) {
+        color: var(--pnds-danger);
+      }
+      .review {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 5px;
+        justify-self: center;
+        padding: 5px;
+        border: 1px solid var(--pnds-border);
+        border-radius: 11px;
+        background: var(--pnds-card);
+        box-shadow: var(--pnds-card-shadow);
+        font-size: 12px;
+      }
+      .review button {
+        padding: 6px 9px;
+        border-radius: 6px;
+      }
+      .review button:hover {
+        background: var(--pnds-pill-hover);
+      }
+      @media (max-width: 650px) {
+        .window {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: auto minmax(195px, 1fr) 50px;
+        }
+        .sidebar {
+          border-inline: 0;
+          border-block-end: 1px solid var(--pnds-border);
+        }
+        .readme-document {
+          padding: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="window">
+      <aside class="sidebar" aria-label="池主侧栏">
+        <div class="titlebar" aria-hidden="true">
+          <i class="light"></i><i class="light"></i><i class="light"></i>
+        </div>
+        <div class="identity"><strong>池主</strong><span>排练室</span></div>
+        <div class="folderbar">
+          <h1>
+            <i class="folder-icon" aria-hidden="true"></i
+            ><span id="folder-name">Home</span>
+          </h1>
+          <nav class="folders" aria-label="工程列表">
+            <button type="button" data-folder="home" aria-pressed="true">
+              Home
+            </button>
+            <button type="button" data-folder="rehearsal" aria-pressed="false">
+              排练
+            </button>
+          </nav>
+        </div>
+        <div class="projects" id="projects"></div>
+      </aside>
+      <main class="main">
+        <div id="readme-cover" class="project-cover-page">
+          <div id="cover-stage" class="cover-content-stage">
+            <div class="cover-fog" aria-hidden="true">
+              <div class="cover-fog-color cover-fog-mid"></div>
+              <div class="cover-fog-color cover-fog-primary"></div>
+            </div>
+            <div class="cover-grain" aria-hidden="true"></div>
+            <div class="cover-guides" aria-hidden="true">
+              <i class="cover-guide-v"></i><i class="cover-guide-h"></i>
+            </div>
+            <dl class="cover-metadata" id="cover-metadata"></dl>
+            <div class="cover-brand">
+              <span class="cover-wordmark">PNDS池谱</span>
+              <span class="cover-diamond" aria-hidden="true"
+                ><span id="cover-palette"></span
+              ></span>
+            </div>
+            <header class="cover-heading">
+              <h1 class="cover-title" id="cover-title"></h1>
+            </header>
+            <section class="cover-band">
+              <img class="cover-band-image" id="cover-image" alt="" hidden />
+              <div class="cover-band-text">
+                <h2 class="cover-section-label">作品简介</h2>
+                <div class="cover-section-markdown" id="cover-intro"></div>
+              </div>
+            </section>
+          </div>
+        </div>
+        <section class="readme-document" id="readme-document" hidden>
+          <article>
+            <h1 id="document-title"></h1>
+            <span class="document-version" id="document-version"></span>
+            <div id="document-copy"></div>
+          </article>
+        </section>
+      </main>
+      <footer class="footer">
+        <div class="footer-status" aria-live="polite">
+          <span>正在演出<strong id="running"></strong></span>
+          <span>待加载<strong id="target"></strong></span>
+          <output id="notice"></output>
+        </div>
+        <button type="button" class="load" id="load">加载</button>
+      </footer>
+    </div>
+    <nav class="review" aria-label="原型核对">
+      <button type="button" id="theme">深色预览</button>
+      <button type="button" id="install">模拟导入 1.5.0</button>
+      <button type="button" id="reset">重置样例</button>
+    </nav>
+    <div
+      class="menu"
+      id="version-menu"
+      role="menu"
+      aria-label="工程包版本"
+      hidden
+    ></div>
+    <script>
+      const $ = id => document.getElementById(id)
+      const rows = $('projects')
+      const menu = $('version-menu')
+      const root = document.documentElement
+      const titles = {
+        runes: 'Runes',
+        nameless: 'Nameless Nightmare',
+        draft: '潮间带的声响档案与多声部实验',
+        classic: 'PNDS Template',
+      }
+      const metadataLabels = ['作者', '时长', '演奏者', '联系方式']
+      const readmes = {
+        runes: {
+          metadata: ['肖翔', '5’00′', 'Zylork', 'xO-xN'],
+          intro:
+            'Runes 基于画布上的有控制的随机生成符号创作。演奏者获分配 0 到 9 的十个序号。乐谱随机为不同序号分配圆形、五角星和花形等元素，演奏者触摸这些形状，生成对应的声音。',
+        },
+        classic: {
+          metadata: ['PNDS池谱', '—', '—', '—'],
+          image: '../../src-tauri/resources/classic-project/source/cover.png',
+          intro:
+            'PNDS 池谱的创作起点。演奏者用触控页上的两个推子演奏，指挥在 Monitor 查看现场，乐谱服务器负责分配座位、恢复连接并处理音频。',
+        },
+        nameless: {
+          document: `<p>xO-xN 的立体声采样粒子乐器。八个行星发声层可叠加，本地控制器可操作各层参数。</p>
+            <h2>在 PNDS 演奏</h2>
+            <ul><li>在 Monitor 选择行星、调整参数、载入样本或录音。</li>
+            <li>演奏者通过池主提供的二维码打开演奏端。</li>
+            <li>开演后，投影显示各行星的活动图层、样本与录音状态。</li></ul>`,
+        },
+        draft: {
+          document:
+            '<h2>作品简介</h2><p>以潮间带采集的环境声为素材，探索多人如何交替组织同一份声音档案。</p>',
+        },
+      }
+      const palette = ['#000000', '#c9d8b6', '#f1ecc3', '#57837b']
+      const cover = $('readme-cover')
+      const stage = $('cover-stage')
+      cover.style.setProperty('--cover-fog-primary', 'hsl(168 100% 45%)')
+      cover.style.setProperty('--cover-fog-mid', 'hsl(196 100% 79%)')
+      $('cover-palette').innerHTML = palette
+        .map(color => `<span style="background-color:${color}"></span>`)
+        .join('')
+
+      function fitCover() {
+        const { clientWidth, clientHeight } = cover
+        if (!clientWidth || !clientHeight) return
+        const scale = Math.min(
+          Math.max(1, clientWidth - 48) / 1200,
+          Math.max(1, clientHeight - 48) / 800
+        )
+        stage.style.setProperty('--cover-scale', String(scale))
+      }
+      new ResizeObserver(fitCover).observe(cover)
+
+      function renderReadme(project, current) {
+        const readme = project && readmes[project.id]
+        const title = project ? titles[project.id] : '请选择工程'
+        const number = current ?? project?.manifestVersion
+        const label = number ? `版本 ${number}` : ''
+        cover.hidden = !readme?.metadata
+        $('readme-document').hidden = !cover.hidden
+        if (cover.hidden) {
+          $('document-title').textContent = title
+          $('document-version').textContent = label
+          $('document-version').hidden = !label
+          $('document-copy').innerHTML = readme?.document ?? ''
+          return
+        }
+        $('cover-title').textContent = title
+        const metadata = readme.metadata.map((value, index) => ({
+          label: metadataLabels[index],
+          value,
+        }))
+        if (number)
+          metadata.splice(2, 0, {
+            label: '版本',
+            value: number,
+            id: 'cover-version',
+          })
+        $('cover-metadata').innerHTML = metadata
+          .map(
+            field =>
+              `<div class="cover-meta-field"><dt>${field.label}</dt><dd class="cover-meta-value"${field.id ? ` id="${field.id}"` : ''}>${field.value}</dd></div>`
+          )
+          .join('')
+        $('cover-intro').textContent = readme.intro
+        const coverImage = $('cover-image')
+        coverImage.hidden = !readme.image
+        if (readme.image) coverImage.src = readme.image
+        fitCover()
+      }
+      let lists
+      let folder
+      let selected
+      let manual
+      let running
+      let loadArmed
+      let notice
+      let openId = null
+      let anchor = null
+
+      function version(project) {
+        const fixed = manual.get(`${folder}/${project.id}`)
+        return project.versions?.includes(fixed) ? fixed : project.versions?.[0]
+      }
+
+      function isRunning(project, number) {
+        return project.id === running.id && number === running.version
+      }
+
+      function reset() {
+        lists = {
+          home: [
+            { id: 'runes', versions: ['1.4.0', '1.3.0', '1.2.0'] },
+            { id: 'nameless', versions: ['2.0.0', '1.8.0'] },
+            { id: 'draft', manifestVersion: '0.1.0' },
+            { id: 'classic', versions: ['1.0.0'] },
+          ],
+          rehearsal: [
+            { id: 'runes', versions: ['1.1.0'] },
+            { id: 'nameless', versions: ['1.7.0'] },
+          ],
+        }
+        folder = 'home'
+        selected = 'runes'
+        manual = new Map()
+        running = { id: 'runes', version: '1.2.0' }
+        loadArmed = false
+        notice = ''
+        closeMenu()
+        render()
+      }
+
+      function render() {
+        $('folder-name').textContent = folder === 'home' ? 'Home' : '排练'
+        document.querySelectorAll('[data-folder]').forEach(button => {
+          button.setAttribute(
+            'aria-pressed',
+            String(button.dataset.folder === folder)
+          )
+        })
+        rows.innerHTML = lists[folder]
+          .map((project, index) => {
+            const title = titles[project.id]
+            const current = version(project)
+            const live = project.versions
+              ? project.versions.some(number => isRunning(project, number))
+              : isRunning(project, undefined)
+            const multiple = project.versions?.length > 1
+            return `<div class="project" data-id="${project.id}" ${project.id === selected ? 'data-selected' : ''} ${live ? 'data-running' : ''}>
+            <span class="project-number" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>
+            <button type="button" class="project-name" title="${title}" aria-pressed="${project.id === selected}">${title}</button>
+            ${
+              multiple
+                ? `<button type="button" class="version-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="version-menu" aria-label="${title}，已选版本 ${current}" title="${current}"><i class="chevron" aria-hidden="true"></i></button>`
+                : current && !live
+                  ? `<button type="button" class="remove-single" aria-label="移除 ${title} ${current}" title="移除 ${current}">×</button>`
+                  : ''
+            }
+          </div>`
+          })
+          .join('')
+        const project = lists[folder].find(entry => entry.id === selected)
+        const current = project && version(project)
+        renderReadme(project, current)
+        $('running').textContent = [titles[running.id], running.version]
+          .filter(Boolean)
+          .join(' ')
+        const matches = project && isRunning(project, current)
+        $('target').textContent =
+          project && !matches ? (current ?? titles[project.id]) : '—'
+        $('load').disabled = !project || !!matches
+        $('load').textContent = loadArmed ? '确认切换' : '加载'
+        $('notice').textContent = loadArmed
+          ? `切换到 ${[titles[selected], current].filter(Boolean).join(' ')}`
+          : notice
+        $('install').disabled = !!lists.home
+          .find(entry => entry.id === 'runes')
+          ?.versions.includes('1.5.0')
+      }
+
+      function closeMenu(restore = false) {
+        menu.hidden = true
+        anchor?.setAttribute('aria-expanded', 'false')
+        if (restore) anchor?.focus()
+        openId = null
+        anchor = null
+      }
+
+      function openMenu(project, trigger) {
+        closeMenu()
+        anchor = trigger
+        openId = project.id
+        trigger.setAttribute('aria-expanded', 'true')
+        const fixed = manual.get(`${folder}/${project.id}`)
+        const item = (
+          label,
+          value,
+          checked,
+          note = ''
+        ) => `<button type="button" class="version-option" role="menuitemradio" tabindex="-1"
+          aria-checked="${checked}" data-version="${value}">
+          <span class="checkmark" aria-hidden="true">${checked ? '✓' : ''}</span>
+          <span class="menu-label">${label}</span><span class="note">${note}</span>
+        </button>`
+        menu.setAttribute('aria-label', `${titles[project.id]} 工程包版本`)
+        menu.innerHTML = [
+          item('使用最新版', 'auto', !fixed, project.versions[0]),
+          '<hr role="separator" />',
+          ...project.versions.map(number => {
+            const live = isRunning(project, number)
+            const removeLabel = live
+              ? `先结束演出再移除 ${number}`
+              : `移除 ${number}`
+            return `<div class="version-row" role="presentation">
+              ${item(number, number, number === fixed, live ? '演出中' : '')}
+              <button type="button" role="menuitem" tabindex="-1" data-remove="${number}"
+                class="remove-version" aria-label="${removeLabel}" title="${removeLabel}" ${live ? 'disabled' : ''}>×</button>
+            </div>`
+          }),
+        ].join('')
+        menu.hidden = false
+        const bounds = trigger.getBoundingClientRect()
+        menu.style.left = `${Math.max(8, Math.min(bounds.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`
+        const below = bounds.bottom + 4
+        const above = bounds.top - menu.offsetHeight - 4
+        menu.style.top = `${below + menu.offsetHeight <= innerHeight - 8 ? below : Math.max(8, above)}px`
+        menu
+          .querySelector('[aria-checked="true"]')
+          ?.focus({ preventScroll: true })
+      }
+
+      function select(project) {
+        selected = project.id
+        notice = ''
+        loadArmed = false
+      }
+
+      function focusCard(id) {
+        const card = rows.querySelector(`[data-id="${id}"]`)
+        ;(
+          card?.querySelector('.version-trigger') ??
+          card?.querySelector('.project-name')
+        )?.focus()
+      }
+
+      function remove(project, number) {
+        if (isRunning(project, number)) return
+        const wasOpen = openId === project.id
+        project.versions = project.versions.filter(
+          candidate => candidate !== number
+        )
+        const key = `${folder}/${project.id}`
+        if (manual.get(key) === number) manual.delete(key)
+        if (!project.versions.length) {
+          lists[folder] = lists[folder].filter(entry => entry.id !== project.id)
+          if (selected === project.id) selected = lists[folder][0]?.id
+        }
+        loadArmed = false
+        notice = `已移除 ${titles[project.id]} ${number}`
+        closeMenu()
+        render()
+        if (wasOpen && project.versions.length > 1) {
+          const trigger = rows.querySelector(
+            `[data-id="${project.id}"] .version-trigger`
+          )
+          openMenu(project, trigger)
+          return
+        }
+        focusCard(project.versions.length ? project.id : selected)
+      }
+
+      rows.addEventListener('click', event => {
+        const card = event.target.closest('[data-id]')
+        if (!card) return
+        const project = lists[folder].find(
+          entry => entry.id === card.dataset.id
+        )
+        const trigger = event.target.closest('.version-trigger')
+        if (trigger) {
+          if (openId === project.id) closeMenu(true)
+          else openMenu(project, trigger)
+        } else if (event.target.closest('.remove-single')) {
+          remove(project, version(project))
+        } else {
+          select(project)
+          render()
+          rows.querySelector(`[data-id="${project.id}"] .project-name`)?.focus()
+        }
+      })
+
+      rows.addEventListener('keydown', event => {
+        const trigger = event.target.closest('.version-trigger')
+        if (!trigger || event.key !== 'ArrowDown') return
+        event.preventDefault()
+        trigger.click()
+      })
+
+      menu.addEventListener('click', event => {
+        const button = event.target.closest('button')
+        if (!button || button.disabled) return
+        const project = lists[folder].find(entry => entry.id === openId)
+        if (button.hasAttribute('data-remove')) {
+          remove(project, button.dataset.remove)
+          return
+        }
+        const key = `${folder}/${project.id}`
+        if (button.dataset.version === 'auto') manual.delete(key)
+        else manual.set(key, button.dataset.version)
+        select(project)
+        closeMenu()
+        render()
+        focusCard(project.id)
+      })
+
+      menu.addEventListener('keydown', event => {
+        if (event.key === 'Escape' || event.key === 'Tab') {
+          if (event.key === 'Escape') event.preventDefault()
+          closeMenu(true)
+          return
+        }
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          const row = event.target.closest('.version-row')
+          const selector =
+            event.key === 'ArrowRight'
+              ? '[data-remove]:not(:disabled)'
+              : '[data-version]'
+          if (row) {
+            event.preventDefault()
+            row.querySelector(selector)?.focus()
+          }
+          return
+        }
+        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+        event.preventDefault()
+        const items = [...menu.querySelectorAll('button:not(:disabled)')]
+        const current = items.indexOf(document.activeElement)
+        const destination =
+          event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? items.length - 1
+              : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+                items.length
+        items[destination]?.focus()
+      })
+
+      document.addEventListener('pointerdown', event => {
+        if (
+          !menu.hidden &&
+          !menu.contains(event.target) &&
+          !anchor?.contains(event.target)
+        )
+          closeMenu()
+      })
+      window.addEventListener('resize', () => closeMenu(true))
+      rows.addEventListener('scroll', () => closeMenu(true))
+
+      document.querySelectorAll('[data-folder]').forEach(button => {
+        button.addEventListener('click', () => {
+          folder = button.dataset.folder
+          selected = lists[folder][0]?.id
+          loadArmed = false
+          notice = ''
+          render()
+        })
+      })
+
+      $('theme').addEventListener('click', () => {
+        const stage = root.dataset.colorTheme !== 'stage'
+        root.dataset.colorTheme = stage ? 'stage' : 'pond'
+        $('theme').textContent = stage ? '浅色预览' : '深色预览'
+      })
+      $('install').addEventListener('click', () => {
+        let project = lists.home.find(entry => entry.id === 'runes')
+        if (!project) {
+          project = { id: 'runes', versions: [] }
+          lists.home.unshift(project)
+        }
+        project.versions.unshift('1.5.0')
+        folder = 'home'
+        selected = 'runes'
+        loadArmed = false
+        notice = '已导入 Runes 1.5.0'
+        render()
+      })
+      $('reset').addEventListener('click', reset)
+      $('load').addEventListener('click', () => {
+        const project = lists[folder].find(entry => entry.id === selected)
+        if (!project) return
+        if (loadArmed) {
+          running = { id: project.id, version: version(project) }
+          notice = ''
+        }
+        loadArmed = !loadArmed
+        render()
+      })
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !event.defaultPrevented && loadArmed) {
+          loadArmed = false
+          render()
+        }
+      })
+
+      reset()
+    </script>
+  </body>
+</html>

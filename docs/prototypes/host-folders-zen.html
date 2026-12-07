@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PNDS</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: dark;
+        font:
+          13px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'PingFang SC',
+          sans-serif;
+        color: #edf3f4;
+        background: #7896a1;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: clamp(8px, 3vw, 44px);
+        background: linear-gradient(
+          161deg,
+          #90b1be,
+          #71909b 46%,
+          #435759 70%,
+          #66706b
+        );
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+        border: 0;
+        background: transparent;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid #b3d7df;
+        outline-offset: -2px;
+      }
+      .window {
+        width: min(1280px, 100%);
+        height: min(860px, calc(100dvh - clamp(16px, 6vw, 88px)));
+        display: grid;
+        grid-template-columns: 212px minmax(0, 1fr);
+        background: linear-gradient(
+          145deg,
+          #455e69eb,
+          #435963ed 20%,
+          #303d46 64%,
+          #2d3940
+        );
+        border: 1px solid #455b65;
+        border-radius: 12px;
+        box-shadow:
+          0 18px 60px #19252c45,
+          0 1px 6px #293b4655;
+        overflow: hidden;
+      }
+      aside {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 0 8px 8px;
+        gap: 0;
+      }
+      header {
+        height: 42px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding-inline: 7px;
+        color: #c5d5d9;
+      }
+      header i {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #ffffff26;
+      }
+      header strong {
+        margin-inline-start: auto;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .node {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 37px;
+        flex: none;
+        padding: 0 11px;
+        border-radius: 8px;
+        background: #ffffff12;
+        box-shadow: inset 0 1px 0 #ffffff0a;
+        font-weight: 530;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        display: block;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .node svg {
+        color: #c2d3da;
+      }
+      .pins {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 5px;
+        margin-block: 7px 4px;
+      }
+      .pin {
+        height: 46px;
+        border-radius: 9px;
+        background: #ffffff14;
+        display: grid;
+        place-items: center;
+        position: relative;
+      }
+      .pin:hover,
+      .pin:focus-visible {
+        background: #ffffff26;
+      }
+      .pin svg {
+        width: 18px;
+        height: 18px;
+      }
+      .pin .tip {
+        pointer-events: none;
+        display: none;
+        position: absolute;
+        z-index: 2;
+        inset-block-start: 100%;
+        white-space: nowrap;
+        border-radius: 5px;
+        background: #20282e;
+        color: #edf3f4;
+        padding: 3px 7px;
+        font-size: 11px;
+      }
+      .pin:nth-child(3n + 1) .tip {
+        inset-inline-start: 0;
+      }
+      .pin:nth-child(3n) .tip {
+        inset-inline-end: 0;
+      }
+      .pin:is(:hover, :focus-visible) .tip {
+        display: block;
+      }
+      .scroller {
+        flex: 0 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      .row {
+        width: 100%;
+        min-height: 39px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px;
+        text-align: start;
+        border-radius: 7px;
+      }
+      .row:hover {
+        background: #ffffff0e;
+      }
+      .folder {
+        color: #d9e3e5;
+        font-size: 12px;
+        font-weight: 560;
+      }
+      .folder svg {
+        width: 14px;
+        height: 14px;
+        fill: var(--tint);
+        color: var(--tint);
+        stroke-width: 1;
+      }
+      .project {
+        font-size: 13px;
+        padding-inline-start: 12px;
+      }
+      .project[aria-pressed='true'] {
+        background: #ffffff18;
+      }
+      .project .mark {
+        margin-inline-start: auto;
+        color: #bcd7ce;
+        font-size: 12px;
+      }
+      .empty {
+        color: #c0cdd3;
+        margin: 6px 12px 12px;
+        font-size: 12px;
+      }
+      hr {
+        height: 1px;
+        background: #ffffff16;
+        border: 0;
+        margin: 8px 4px;
+      }
+      .add {
+        color: #c6d3d8;
+      }
+      .active {
+        background: #ffffff14;
+      }
+      .active .track {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      form {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 5px;
+      }
+      input {
+        background: #243139;
+        border: 1px solid #738892;
+        border-radius: 5px;
+        min-width: 0;
+        width: 100%;
+        padding: 5px;
+      }
+      form button {
+        padding: 4px 7px;
+      }
+      main {
+        position: relative;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        margin: 7px 7px 7px 0;
+        overflow: hidden;
+        border-radius: 9px;
+        background: #202328;
+        box-shadow: 0 0 5px #13202a40;
+      }
+      .stage {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        text-align: center;
+        padding: 12px;
+      }
+      .stage svg {
+        width: clamp(62px, 10vw, 130px);
+        height: auto;
+        color: #91a2ac;
+        stroke-width: 0.7;
+      }
+      .stage h1 {
+        font:
+          450 clamp(19px, 3vw, 42px)/1.15 Georgia,
+          serif;
+        letter-spacing: -0.03em;
+        margin: 18px 0 5px;
+      }
+      .stage small,
+      .meta {
+        color: #b3bfc5;
+        font-size: 11px;
+      }
+      footer {
+        min-height: 49px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 14px;
+        color: #cfdbdf;
+        background: #24292e;
+        font-size: 12px;
+      }
+      #load,
+      #reset {
+        border-radius: 6px;
+        background: #ffffff12;
+        padding: 5px 9px;
+      }
+      #load:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .meta {
+        margin-block-start: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 3px 0;
+        font-size: 11px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 540px) {
+        body {
+          padding: 5px;
+        }
+        .window {
+          grid-template-columns: min(202px, 58vw) minmax(0, 1fr);
+          height: calc(100dvh - 10px);
+        }
+        footer {
+          flex-wrap: wrap;
+        }
+        .stage h1 {
+          overflow-wrap: anywhere;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="window">
+      <aside>
+        <header><i></i><i></i><i></i><strong id="host"></strong></header>
+        <div class="node">
+          <span id="node"></span><span id="node-icon"></span>
+        </div>
+        <div class="pins" role="group" id="pins"></div>
+        <nav class="scroller" id="folders"></nav>
+        <div class="actions">
+          <hr />
+          <button class="row add" id="add"></button>
+          <form hidden>
+            <input required maxlength="48" /><button
+              type="submit"
+              id="create"
+            ></button
+            ><button type="button" id="cancel"></button>
+          </form>
+          <button class="row active" id="active"></button>
+        </div>
+        <div class="meta">
+          <span id="review"></span><button id="reset"></button>
+        </div>
+      </aside>
+      <main>
+        <div class="stage">
+          <svg aria-hidden="true" viewBox="0 0 120 76">
+            <g transform="translate(60 38) rotate(-23)">
+              <ellipse rx="53" ry="19" />
+              <ellipse rx="46" ry="24" />
+              <ellipse rx="34" ry="28" />
+              <circle r="2.5" fill="currentColor" />
+              <circle cx="51" cy="5" r="3" fill="currentColor" />
+            </g>
+          </svg>
+          <h1 id="piece"></h1>
+          <small id="running"></small>
+        </div>
+        <footer>
+          <output id="status"></output><button id="load"></button>
+        </footer>
+      </main>
+    </div>
+    <script type="application/json" id="prototype-translations">
+      {
+        "title": "PNDS · Zen 侧栏原型",
+        "host": "池主",
+        "node": "演出 Mac",
+        "pinned": "固定工程",
+        "library": "工程文件夹",
+        "folders": ["上半场", "下半场", "返场备选", "主页", "实用工具"],
+        "projects": [
+          ["Orbital Fugue", "Runes"],
+          ["Splash Ink", "Inarticulate IV"],
+          [],
+          ["Co here-Co hear", "Inarticulate III"],
+          ["Sensor Meter", "Telematic Diagnostics"]
+        ],
+        "empty": "暂无工程",
+        "running": "演奏中",
+        "ready": "待加载",
+        "load": "模拟加载",
+        "add": "新建文件夹",
+        "name": "文件夹名称",
+        "create": "创建",
+        "cancel": "取消",
+        "review": "侧栏交互原型",
+        "reset": "复位"
+      }
+    </script>
+    <script>
+      const el = id => document.getElementById(id)
+      const t = JSON.parse(el('prototype-translations').textContent)
+      document.title = t.title
+      for (const key of [
+        'host',
+        'node',
+        'running',
+        'review',
+        'reset',
+        'load',
+        'create',
+        'cancel',
+      ])
+        el(key).textContent = t[key]
+      const form = document.querySelector('form'),
+        input = form.querySelector('input')
+      input.placeholder = t.name
+      input.setAttribute('aria-label', t.name)
+      el('pins').setAttribute('aria-label', t.pinned)
+      el('folders').setAttribute('aria-label', t.library)
+      const symbols = [
+        '<ellipse cx="10" cy="10" rx="8" ry="4" transform="rotate(-35 10 10)"/><circle cx="10" cy="10" r="2"/>',
+        '<path d="m10 2 6 4v8l-6 4-6-4V6Z M4 6l12 8 M10 2v16"/>',
+        '<path d="M10 2c-2 4-6 7-6 11a6 6 0 0 0 12 0c0-4-4-7-6-11Z"/>',
+        '<path d="M2 12h3l2-8 4 13 2-9 2 4h3"/>',
+        '<circle cx="7" cy="10" r="5"/><circle cx="13" cy="10" r="5"/>',
+        '<path d="M3 13V7m4 9V4m4 10V6m4 6V8"/>',
+        '<path d="M2 15h16M4 13V8m5 5V4m6 9V6"/>',
+        '<circle cx="10" cy="10" r="2"/><circle cx="10" cy="10" r="6"/><path d="M10 1v2m0 14v2"/>',
+      ]
+      const colors = [
+        '#beb4ff',
+        '#90d5c5',
+        '#a5d6eb',
+        '#efa38b',
+        '#d5bded',
+        '#f396a6',
+        '#a4d5b3',
+        '#b8cfe2',
+      ]
+      const catalog = t.projects.flat()
+      function svg(path, color = 'currentColor') {
+        return (
+          '<svg aria-hidden="true" viewBox="0 0 20 20" style="color:' +
+          color +
+          '">' +
+          path +
+          '</svg>'
+        )
+      }
+      function glyph(name) {
+        const i = catalog.indexOf(name)
+        return svg(symbols[i], colors[i])
+      }
+      el('node-icon').innerHTML = svg(
+        '<rect x="3" y="4" width="14" height="10" rx="2"/><path d="M7 17h6"/>'
+      )
+      el('add').innerHTML = svg('<path d="M10 4v12M4 10h12"/>')
+      el('add').append(t.add)
+      let names, opened, playing, selected
+      function reset() {
+        names = [...t.folders]
+        opened = new Set([0])
+        playing = catalog[0]
+        selected = playing
+        form.hidden = true
+        input.value = ''
+        render()
+      }
+      function select(name, id) {
+        selected = name
+        render(id)
+      }
+      function render(focusId) {
+        const pins = el('pins')
+        pins.replaceChildren()
+        catalog.slice(0, 6).forEach((name, i) => {
+          const b = document.createElement('button')
+          b.className = 'pin'
+          b.id = 'pin-' + i
+          b.setAttribute('aria-label', name)
+          b.setAttribute('aria-pressed', name === selected)
+          b.innerHTML = glyph(name)
+          const tip = document.createElement('span')
+          tip.className = 'tip'
+          tip.textContent = name
+          b.append(tip)
+          b.onclick = () => select(name, b.id)
+          pins.append(b)
+        })
+        const nav = el('folders')
+        nav.replaceChildren()
+        names.forEach((name, i) => {
+          const expanded = opened.has(i),
+            entries = t.projects[i] || []
+          const b = document.createElement('button')
+          b.className = 'row folder'
+          b.id = 'folder-' + i
+          b.setAttribute('aria-expanded', expanded)
+          b.setAttribute('aria-controls', 'items-' + i)
+          b.style.setProperty(
+            '--tint',
+            ['#e9be65', '#9ab8de', '#c4a7cd', '#aecbc0', '#b2c4cb'][i % 5]
+          )
+          b.innerHTML = svg(
+            expanded
+              ? '<path d="M2 6V4h6l2 2h7v2H5l-2 7H2Z"/><path d="M5 9h13l-2 7H3Z"/>'
+              : '<path d="M2 4h6l2 2h7a1 1 0 0 1 1 1v9H2Z"/>'
+          )
+          b.append(name)
+          b.onclick = () => {
+            if (expanded) opened.delete(i)
+            else opened.add(i)
+            render(b.id)
+          }
+          const list = document.createElement('div')
+          list.id = 'items-' + i
+          list.hidden = !expanded
+          entries.forEach((title, index) => {
+            const item = document.createElement('button')
+            item.id = 'project-' + i + '-' + index
+            item.className = 'row project'
+            item.setAttribute('aria-pressed', title === selected)
+            item.innerHTML = glyph(title)
+            item.append(title)
+            if (title === playing) {
+              const mark = document.createElement('span')
+              mark.className = 'mark'
+              mark.textContent = '♪'
+              mark.setAttribute('aria-label', t.running)
+              item.append(mark)
+            }
+            item.onclick = () => select(title, item.id)
+            list.append(item)
+          })
+          if (!entries.length) {
+            const p = document.createElement('p')
+            p.className = 'empty'
+            p.textContent = t.empty
+            list.append(p)
+          }
+          nav.append(b, list)
+        })
+        const active = el('active')
+        active.innerHTML = glyph(playing)
+        const name = document.createElement('span')
+        name.className = 'track'
+        name.textContent = playing
+        active.append(name)
+        active.title = t.running + ' · ' + playing
+        active.setAttribute('aria-label', active.title)
+        el('piece').textContent = playing
+        el('load').disabled = selected === playing
+        el('status').textContent =
+          selected === playing
+            ? t.running + ' · ' + playing
+            : t.ready + ' · ' + selected
+        if (focusId) el(focusId)?.focus({ preventScroll: true })
+      }
+      el('active').onclick = () => {
+        const group = t.projects.findIndex(items => items.includes(playing))
+        opened.add(group)
+        const id = 'project-' + group + '-' + t.projects[group].indexOf(playing)
+        select(playing, id)
+        el(id).scrollIntoView({ block: 'nearest' })
+      }
+      el('load').onclick = () => {
+        playing = selected
+        render()
+      }
+      el('add').onclick = () => {
+        form.hidden = false
+        input.focus()
+      }
+      function dismiss() {
+        form.hidden = true
+        input.value = ''
+        el('add').focus()
+      }
+      form.onsubmit = e => {
+        e.preventDefault()
+        const name = input.value.trim()
+        if (!name) {
+          input.focus()
+          return
+        }
+        names.push(name)
+        const i = names.length - 1
+        opened.add(i)
+        dismiss()
+        render('folder-' + i)
+        el('folder-' + i).scrollIntoView({ block: 'nearest' })
+      }
+      input.onkeydown = e => {
+        if (e.key === 'Escape') dismiss()
+      }
+      el('cancel').onclick = dismiss
+      el('reset').onclick = reset
+      reset()
+    </script>
+  </body>
+</html>
