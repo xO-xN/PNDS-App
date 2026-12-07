@@ -36,8 +36,10 @@ import type { ProjectReadmePreview } from './project-readme-preview'
  */
 export function ProjectReadme({
   preview: read,
+  version,
 }: {
   preview: ProjectReadmePreview | null
+  version?: string
 }) {
   const { t } = useTranslation()
   const coverPage = read?.coverPage
@@ -72,7 +74,11 @@ export function ProjectReadme({
         onClick={onRootClick}
         className="readme-cover-host absolute inset-0 flex flex-col"
       >
-        <ProjectCoverPage page={coverPage} cover={read.cover} />
+        <ProjectCoverPage
+          page={coverPage}
+          cover={read.cover}
+          version={version}
+        />
         <PreflightDock />
       </div>
     )
@@ -84,6 +90,11 @@ export function ProjectReadme({
       onClick={onRootClick}
       className="performance-reading-surface relative flex min-h-full flex-col bg-(--pnds-bg) p-8"
     >
+      {version && (
+        <p className="mx-auto mb-3 w-full max-w-2xl text-xs tabular-nums text-(--pnds-text-secondary)">
+          {t('projectReadme.version', { version })}
+        </p>
+      )}
       {read !== null && read.error !== null ? (
         // A README that exists but cannot be served (oversized, invalid
         // UTF-8, unreadable) — a readable failure, never dressed up as

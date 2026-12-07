@@ -43,6 +43,9 @@
   font-size: 12px;
   line-height: 1.6;
 }
+.cover-metadata[data-bundle-version] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
 .cover-meta-field {
   display: flex;
   flex-direction: column;

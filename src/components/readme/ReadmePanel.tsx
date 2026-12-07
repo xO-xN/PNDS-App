@@ -18,13 +18,16 @@ import { ReadingTransition } from './ReadingTransition'
 type HostReading =
   | { kind: 'welcome' }
   | { kind: 'folder' | 'utility'; id: string }
-  | { kind: 'project'; preview: ProjectReadmePreview | null }
+  | { kind: 'project'; preview: ProjectReadmePreview | null; version?: string }
 
 function sameReading(previous: HostReading, next: HostReading): boolean {
   if (previous.kind !== next.kind) return false
   if ('id' in previous && 'id' in next) return previous.id === next.id
   if (previous.kind === 'project' && next.kind === 'project') {
-    return sameProjectReadme(previous.preview, next.preview)
+    return (
+      previous.version === next.version &&
+      sameProjectReadme(previous.preview, next.preview)
+    )
   }
   return true
 }
@@ -38,7 +41,9 @@ function showReading(content: HostReading) {
     case 'utility':
       return <UtilityIntro id={content.id} />
     case 'project':
-      return <ProjectReadme preview={content.preview} />
+      return (
+        <ProjectReadme preview={content.preview} version={content.version} />
+      )
   }
 }
 
@@ -72,13 +77,16 @@ export function ReadmePanel({
   const selectedPath = useProjectStore(selectSelectedPath)
   const activeFolder = useActiveFolder()
   const path = showSelection ? selectedPath : null
+  const version = useProjectStore(state =>
+    path === null ? undefined : state.bundleIdentities[path]?.version
+  )
   const utilityId = path === null ? null : utilityIdFromPath(path)
   const preview = useProjectReadme(utilityId === null ? path : null)
   const content: HostReading | null =
     utilityId !== null
       ? { kind: 'utility', id: utilityId }
       : path !== null
-        ? preview && { kind: 'project', preview }
+        ? preview && { kind: 'project', preview, version }
         : showSelection && activeFolder !== null
           ? { kind: 'folder', id: activeFolder.id }
           : { kind: 'welcome' }

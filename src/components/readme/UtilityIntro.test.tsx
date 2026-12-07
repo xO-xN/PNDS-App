@@ -60,7 +60,9 @@ describe('UtilityIntro', () => {
       screen.getByRole('heading', { name: 'Sensor Meter' })
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/^A live meter for the phones/u)
+      screen.getByText(
+        /microphone levels and camera hand tracking from the performer page/u
+      )
     ).toBeInTheDocument()
   })
 

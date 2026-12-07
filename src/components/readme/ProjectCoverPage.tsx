@@ -32,6 +32,7 @@ export function ProjectCoverPage({
   surface = 'app',
   zoom = 100,
   headerNote,
+  version,
   centerBandText,
   renderEditor,
   editorActive = false,
@@ -41,6 +42,7 @@ export function ProjectCoverPage({
   surface?: 'app' | 'projection'
   zoom?: number
   headerNote?: string
+  version?: string
   centerBandText?: boolean
   editorActive?: boolean
   renderEditor?: (field: CoverEditableField) => ReactNode
@@ -173,6 +175,9 @@ export function ProjectCoverPage({
       value: composer === 'PNDS' ? t('projectReadme.cover.brand') : composer,
     },
     { field: 'duration', label: 'duration', value: page.duration },
+    ...(version
+      ? ([{ field: 'version', label: 'version', value: version }] as const)
+      : []),
     { field: 'performers', label: 'performers', value: page.performers },
     { field: 'contact', label: 'contact', value: page.contact },
   ] as const
@@ -207,7 +212,11 @@ export function ProjectCoverPage({
           <i className="cover-guide-h" />
         </div>
         {headerNote === undefined ? (
-          <dl data-testid="cover-metadata" className="cover-metadata">
+          <dl
+            data-testid="cover-metadata"
+            data-bundle-version={version ? '' : undefined}
+            className="cover-metadata"
+          >
             {metadata.map(({ field, label, value }) => (
               <div key={field} className="cover-meta-field">
                 <dt>{t(`projectReadme.cover.${label}`)}</dt>
@@ -215,10 +224,12 @@ export function ProjectCoverPage({
                   data-testid={`cover-${field}`}
                   className="cover-meta-value"
                   dir="auto"
-                  data-cover-editable={renderEditor ? field : undefined}
+                  data-cover-editable={
+                    renderEditor && field !== 'version' ? field : undefined
+                  }
                 >
                   {value || '—'}
-                  {renderEditor?.(field)}
+                  {field !== 'version' && renderEditor?.(field)}
                 </dd>
               </div>
             ))}
